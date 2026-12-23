@@ -5,6 +5,7 @@
 pub mod again;
 mod block;
 mod capital;
+mod object;
 pub use block::BlockInsert;
 
 use alloc::string::String;
@@ -12,9 +13,10 @@ use alloc::vec::Vec;
 
 use crate::macros::Made;
 use crate::operator::{Extent, Operator, Span, Took};
+use crate::tree::Answer;
 use crate::{
-    Effect, Key, Kind, Mode, Motion, Put, Register, SELECTION, Vim, VisualPut,
-    span, window,
+    Effect, Key, Kind, Mode, Motion, Pos, Put, Register, SELECTION, Vim,
+    VisualPut, span, window,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,15 +116,13 @@ impl Vim {
     /// one is the last from then on.
     pub(crate) fn reselect(&mut self) -> Effect {
         let Some(last) = self.buffer_state.last_visual else {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         };
         let (Some(&lo), Some(&hi)) = (
             self.buffer_state.marks.local.get(&'<'),
             self.buffer_state.marks.local.get(&'>'),
         ) else {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         };
         let (lo, hi) = (self.byte_at(lo), self.byte_at(hi));
         let (anchor, cursor) = if last.backward { (hi, lo) } else { (lo, hi) };
@@ -137,6 +137,15 @@ impl Vim {
         self.window.want = last.want;
         self.keep_want = true;
         Effect::Moved
+    }
+
+    /// After a put over a selection, that is what `gv` selects.
+    pub(crate) fn select_put(&mut self, (first, last): (Pos, Pos)) {
+        self.buffer_state.marks.local.insert('<', first);
+        self.buffer_state.marks.local.insert('>', last);
+        if let Some(last) = &mut self.buffer_state.last_visual {
+            last.backward = false;
+        }
     }
 
     /// One key in visual mode `kind`, on `.`'s record.
@@ -185,8 +194,7 @@ impl Vim {
                 first @ ('g' | 'f' | 't' | 'F' | 'T' | 'i' | 'a' | 'r' | '"'
                 | '\'' | '`' | 'z' | 'm' | '@' | '[' | ']' | 'Z'),
             ) => self.wait(first, count),
-            // A terminal may name it by the digit of its code.
-            Key::Ctrl('\\' | '4') => self.wait('\\', count),
+            Key::Ctrl('\\') => self.wait('\\', count),
             Key::Char('q') => self.visual_q(count),
             Key::Esc | Key::Ctrl('c') => self.leave_visual(),
             Key::Char('v') => self.enter_visual(Visual::Char),
@@ -263,13 +271,19 @@ impl Vim {
         let motion = self.pair(first, key, count);
         match motion {
             Some(motion) => self.visual_motion(motion, n),
+            None if crate::macros::is_quiet(first, key) => {
+                self.given_up();
+                Effect::Nothing
+            }
             None => self.unknown(),
         }
     }
 
-    /// A motion moves the cursor end of the selection; `$` takes the
-    /// line's end itself, newline included.
+    /// A motion moves the cursor end of the selection.
     pub(crate) fn visual_motion(&mut self, motion: Motion, n: usize) -> Effect {
+        if let Motion::Star { forward } = motion {
+            return self.star_selected(forward, n);
+        }
         if matches!(motion, Motion::SearchAgain { .. }) {
             // As nvim, kept when it finds nothing, as a mark is.
             self.repeat.selected = self.repeat.record.len();
@@ -285,18 +299,11 @@ impl Vim {
         if let Some(effect) = self.wanting(motion, n) {
             return effect;
         }
-        if motion == Motion::LineEnd {
-            self.repeat(n - 1, |v| v.vertical(true));
-            let effect = self.go(self.line_end(self.window.cursor));
-            self.window.want = usize::MAX;
-            self.keep_want = true;
-            return effect;
-        }
         self.move_by(motion, n)
     }
 
-    /// `iw`, `a(` and the like: the object under the cursor joins the
-    /// selection.
+    /// `iw`, `a(` and the like: the object under the cursor, or beside
+    /// or around what is selected, joins the selection.
     pub(crate) fn extend(
         &mut self,
         inner: bool,
@@ -309,66 +316,48 @@ impl Vim {
         if kind == 'p' {
             return self.extend_paragraph(inner, n);
         }
-        let (lo, hi) = self.ends();
-        let word = matches!(kind, 'w' | 'W');
-        let lines = !word && self.mode == Mode::Visual(Visual::Line);
-        // A selection already made grows by the object after it: the
-        // line after its last when it holds whole lines, else the
-        // char after its end.
-        let at = match (lo == hi, lines) {
-            (true, _) => self.window.cursor,
-            (false, true) => self.line_end(hi) + 1,
-            (false, false) => self.forward_char(hi),
-        };
-        let at = at.min(self.bound());
-        // A line's end is no char: past it is the next line.
-        let ends =
-            word && lo != hi && at < self.bound() && self.line_end(at) == at;
-        let at = if ends && !self.empty_line(at) { at + 1 } else { at };
-        if word && lo != hi && at == self.bound() && !self.empty_line(at) {
-            return self.unselectable(true);
+        if let Answer::Ready(Some(span)) = self.tree_answer {
+            return self.extend_node(span);
         }
-        let here = core::mem::replace(&mut self.window.cursor, at);
-        let span = self.object_span(inner, kind, n);
-        self.window.cursor = here;
-        let Some((from, to, span_kind)) = span else {
-            return self.unselectable(word);
-        };
-        let last = if span_kind == Extent::Linewise {
-            // Whole lines leave the cursor at the last line's start.
-            self.line_start(to)
-        } else if to > from {
-            self.prev_char(to)
-        } else if word {
-            // An empty line, or the end of a text with no last newline.
-            from
-        } else {
-            // As nvim: brackets around nothing leave the selection.
-            return self.unselectable(false);
-        };
-        if word {
-            return self.extend_word(from, last, at);
+        if matches!(kind, 'w' | 'W') {
+            return self.extend_words(inner, kind == 'W', n);
         }
+        let ends = match kind {
+            '"' | '\'' | '`' => self.quotes_selected(inner, kind, n),
+            '(' | ')' | 'b' => self.block_selected(inner, (b'(', b')'), n),
+            '[' | ']' => self.block_selected(inner, (b'[', b']'), n),
+            '{' | '}' | 'B' => self.block_selected(inner, (b'{', b'}'), n),
+            '<' | '>' => self.block_selected(inner, (b'<', b'>'), n),
+            _ => None,
+        };
+        let Some((anchor, cursor)) = ends else { return self.objectless() };
         // As nvim, a quote or a bracket is chars, whatever was selected.
-        self.mode = Mode::Visual(if span_kind == Extent::Linewise {
-            Visual::Line
-        } else {
-            Visual::Char
-        });
-        self.window.anchor = if lo == hi { from } else { lo.min(from) };
-        self.window.cursor = if lo == hi { last } else { hi.max(last) };
+        self.mode = Mode::Visual(Visual::Char);
+        (self.window.anchor, self.window.cursor) = (anchor, cursor);
         Effect::Moved
     }
 
-    /// No such object, or fewer than were counted. As nvim, too few
-    /// words after a selection still take it to the end of the text.
-    /// Turned round it stays: words before it are not looked for.
-    fn unselectable(&mut self, word: bool) -> Effect {
-        if word && self.window.cursor < self.window.anchor {
-            return Effect::Nothing;
-        }
+    /// As nvim, no object there still sets the wanted column.
+    const fn objectless(&mut self) -> Effect {
         self.ring();
-        self.go(if word { self.bound() } else { self.window.cursor })
+        Effect::Nothing
+    }
+
+    /// The syntax node at `span` joins the selection.
+    fn extend_node(&mut self, (from, to, extent): Span) -> Effect {
+        let (lo, hi) = self.ends();
+        let (last, kind) = if extent == Extent::Linewise {
+            // Whole lines leave the cursor at the last line's start.
+            (self.line_start(to), Visual::Line)
+        } else if to > from {
+            (self.prev_char(to), Visual::Char)
+        } else {
+            return self.objectless();
+        };
+        self.mode = Mode::Visual(kind);
+        self.window.anchor = if lo == hi { from } else { lo.min(from) };
+        self.window.cursor = if lo == hi { last } else { hi.max(last) };
+        Effect::Moved
     }
 
     /// `ip` and `ap`, as nvim's `current_par` takes them: on one line
@@ -382,7 +371,7 @@ impl Vim {
             return self.past_paragraphs(here < anchor, inner, n);
         }
         let Some((from, to, _)) = self.paragraph_object(inner, n) else {
-            return self.unselectable(false);
+            return self.objectless();
         };
         if self.mode == Mode::Visual(Visual::Line) && from == here {
             return self.past_paragraphs(false, inner, n);
@@ -405,7 +394,7 @@ impl Vim {
         let (line, left) = self.past_runs(self.position().0, up, runs);
         let Some(at) = self.line_at(line) else { return Effect::Nothing };
         if at == self.window.cursor {
-            return self.unselectable(false);
+            return self.objectless();
         }
         if left > usize::from(!inner) {
             self.ring();
@@ -431,23 +420,6 @@ impl Vim {
                 (lo, self.forward_char(hi).min(self.bound()), Extent::Exclusive)
             }
         }
-    }
-
-    /// The word `from` to `last`, found at `at`, joins the selection.
-    /// From an empty last line it lies behind `at`, which nvim leaves
-    /// the anchor on. A selection of words is never whole lines.
-    fn extend_word(&mut self, from: usize, last: usize, at: usize) -> Effect {
-        let (lo, hi) = self.ends();
-        let behind = from < at && self.empty_line(at);
-        (self.window.anchor, self.window.cursor) = match (lo == hi, behind) {
-            (true, true) => (at, from),
-            (true, false) => (from, last),
-            (false, _) => (lo.min(from), hi.max(last).max(at)),
-        };
-        if self.mode == Mode::Visual(Visual::Line) {
-            self.mode = Mode::Visual(Visual::Char);
-        }
-        Effect::Moved
     }
 
     /// Where an operator over the selection puts the cursor: the
@@ -556,6 +528,11 @@ impl Vim {
             self.repeat.made = Made::Keys;
             self.reselected_by("");
         }
+        // As nvim, a register that was never filled leaves no line.
+        if kind == Visual::Line && self.is_unfilled() {
+            self.pending.register = (!lowercase).then_some('_');
+            return self.visual_operate(kind, Operator::Delete, 1);
+        }
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
             let over = Some(kind);
@@ -575,8 +552,23 @@ impl Vim {
             if nearby.contains(&origin.line) { origin.line } else { first };
         let start = self.line_at(origin.line).unwrap_or(0);
         let cell = self.cells(start, self.byte_at(origin));
+        let ends = (origin, origin);
         self.buffer_state.undone.put =
-            Some(VisualPut { origin, cell, redo_line, unchanged });
+            Some(VisualPut { origin, cell, redo_line, unchanged, ends });
+    }
+
+    /// `put` is what the selection gave way to.
+    pub(super) fn put_ended(&mut self, put: &Effect) {
+        let ends = self.batch_span(crate::effect_edits(put), false);
+        if let Some(ends) = ends {
+            self.put_spans(ends);
+        }
+    }
+
+    pub(super) const fn put_spans(&mut self, ends: (Pos, Pos)) {
+        if let Some(put) = &mut self.buffer_state.undone.put {
+            put.ends = ends;
+        }
     }
 
     /// `register`, `n` times, in place of the selection.
@@ -632,6 +624,7 @@ impl Vim {
         } else {
             self.replace(at, end - at, put)
         };
+        self.put_ended(&effect);
         if lines {
             self.begin(at);
             return effect;

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use common::cat;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
-use reovim_client_api::{Key, NONE};
+use reovim_client_api::NONE;
 use reovim_client_region::{Region, drafted};
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::{Error, Rd};
@@ -147,7 +147,7 @@ fn b_takes_a_buffer_by_its_name_in_the_tree() {
 fn ctrl_6_is_ctrl_caret() {
     let mut s = Scene::new("buffers-control", Some("a"));
     s.go("jl:e b<CR>");
-    s.tui.key(Key::Ctrl('6')).unwrap();
+    s.go("<C-6>");
     assert_eq!(lines(&mut s.tui)[..2], ["abc", "def"]);
     assert_eq!(s.editor.position(), (1, 1));
 }

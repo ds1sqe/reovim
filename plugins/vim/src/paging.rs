@@ -364,7 +364,8 @@ impl Vim {
         {
             return None;
         }
-        if key == Key::Char('z') {
+        // `<C-\>` takes the key after it, as in the text view.
+        if matches!(key, Key::Char('z') | Key::Ctrl('\\')) {
             return None;
         }
         if matches!(self.pending.key, Some('r' | '\u{17}')) {

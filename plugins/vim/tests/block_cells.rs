@@ -462,7 +462,7 @@ fn a_line_ending_at_the_left_edge_shows_a_cell_only_at_a_corner() {
         ("ab\nab\nabcd\n", "3G2l<C-v>2ko", vec![(2, 3), (5, 5), (8, 9)]),
         ("abcd\nab\na\n", "2l<C-v>jl", vec![(2, 3), (7, 8)]),
         ("\n\n\n", "<C-v>2j", vec![(0, 1), (1, 1), (2, 3)]),
-        ("ab\nabcd\n", "2G2l<C-v>k$", vec![(2, 2), (5, 7)]),
+        ("ab\nabcd\n", "2G2l<C-v>k$", vec![(2, 3), (5, 7)]),
         ("ab\na\nabcd\n", "3G2l<C-v>2kjj", vec![(7, 8)]),
         ("abcd\na\nabcd\n", "2l<C-v>2j", vec![(2, 3), (6, 6), (9, 10)]),
     ] {
@@ -633,12 +633,18 @@ fn a_block_yank_flashes_every_character_it_touches() {
 
 #[test]
 fn a_word_past_the_end_of_the_text_keeps_the_selection() {
-    for select in ["$vliw", "$v$iw", "$vliW", "$v5liw", "$vloiwo", "$v$2iw"] {
+    for select in ["$vliw", "$v$iw", "$vliW", "$v5liw", "$v$2iw"] {
         for (op, after) in [("d", "ab"), ("~", "abC"), ("y", "abc")] {
             let mut vim = on("abc");
             typed(&mut vim, &format!("{select}{op}"));
             assert_eq!(vim.text(), after, "{select}{op}");
         }
+    }
+    // Backwards from there it takes the word.
+    for (op, after) in [("d", "\n"), ("~", "ABC"), ("y", "abc")] {
+        let mut vim = on("abc");
+        typed(&mut vim, &format!("$vloiwo{op}"));
+        assert_eq!(vim.text(), after, "{op}");
     }
     let mut vim = on("abé");
     typed(&mut vim, "$<C-v>liwd");

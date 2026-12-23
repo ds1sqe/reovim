@@ -1,7 +1,16 @@
 //! Window-top commands retain a continuation until layout can answer.
 
-use crate::windows::PointerPlace;
 use crate::{Effect, RowWant, Scroll, Vim, rows::Waiting};
+
+#[derive(Clone, Copy)]
+pub struct PointerPlace {
+    pub cursor: usize,
+    pub top: usize,
+    pub place: crate::Pos,
+    pub want: usize,
+    pub row_top: usize,
+    pub row_want: u64,
+}
 
 impl Vim {
     /// Scroll only far enough to keep the cursor in the visible rows.
@@ -151,6 +160,7 @@ impl Vim {
             Some(Waiting::scroll(request.clone(), self.window.cursor));
         // The reply reads it.
         self.keep_want = true;
+        self.pending.register = None;
         Effect::Rows(request)
     }
 }

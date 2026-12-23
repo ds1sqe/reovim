@@ -360,15 +360,15 @@ fn a_put_after_a_start_with_no_room_is_a_normal_put() {
     ]);
 }
 
-/// A `:` line starts at its range, as the `undo-column` cases hold.
+/// The cursor goes back to where the line was typed.
 #[test]
-fn an_undo_of_a_colon_line_goes_to_its_range() {
+fn an_undo_of_a_colon_line_goes_to_the_cursor() {
     let mut vim = after("jl:1,2d<CR>");
     vim.ran(|vim| vim.delete((0, 1), ""));
     assert_eq!(vim.text(), "ij kl m\nop\n");
     assert_eq!(typed(&mut vim, "u"), Effect::Undo);
     vim.loaded(TEXT.as_bytes());
-    assert_eq!(vim.position(), (0, 1));
+    assert_eq!(vim.position(), (1, 1));
 }
 
 /// Undone and done again, lines changed in place keep their marks.
@@ -487,5 +487,18 @@ fn a_count_puts_the_clipboard_that_many_times() {
             error: 0,
         });
         assert_eq!(vim.text(), text, "{keys}");
+    }
+}
+
+/// `*` looks for the text itself, whatever it means in a pattern.
+#[test]
+fn a_star_over_signs_looks_for_the_signs() {
+    for (text, pattern) in
+        [("a.b", "a\\.b"), ("a*\\", "a\\*\\\\"), ("[x]", "\\[x\\]")]
+    {
+        let mut vim = on(text);
+        let effect = typed(&mut vim, "v$h*");
+        let Effect::Search(want) = effect else { panic!("{effect:?}") };
+        assert_eq!(want.pattern, pattern, "{text}");
     }
 }

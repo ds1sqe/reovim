@@ -8,6 +8,27 @@ use alloc::vec::Vec;
 
 use crate::Key;
 
+impl Key {
+    /// Control and `c`. A terminal names the keys of `\`, `]`, `^` and
+    /// `_` by the digits `4` to `7`, which it sends alike.
+    ///
+    /// ```
+    /// use reovim_client_api::Key;
+    /// assert_eq!(Key::control('W'), Key::Ctrl('w'));
+    /// assert_eq!(Key::control('6'), Key::Ctrl('^'));
+    /// ```
+    #[must_use]
+    pub const fn control(c: char) -> Self {
+        Self::Ctrl(match c {
+            '4' => '\\',
+            '5' => ']',
+            '6' => '^',
+            '7' => '_',
+            _ => c.to_ascii_lowercase(),
+        })
+    }
+}
+
 /// The keys of `text`, as Vim writes them.
 ///
 /// `<Esc>`, `<CR>`, `<BS>`, `<Tab>`, `<Left>`, `<Right>`, `<Up>`,
@@ -60,7 +81,7 @@ fn named(name: &str) -> Option<Key> {
             let letter = name.strip_prefix("C-")?;
             let mut chars = letter.chars();
             match (chars.next(), chars.next()) {
-                (Some(c), None) => Key::Ctrl(c.to_ascii_lowercase()),
+                (Some(c), None) => Key::control(c),
                 _ => return None,
             }
         }

@@ -17,6 +17,7 @@ pub use progress::FoldStep;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FOLDS: usize = 4096;
+const NOT_UTF8: &str = "E: this text is not UTF-8 and is not folded";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Candidate {
@@ -307,7 +308,7 @@ impl Vim {
 
     pub(crate) fn fold_command(&mut self, close: bool, count: usize) -> Effect {
         if self.buffer_state.raw.is_some() {
-            return self.error("E: this text is not UTF-8 and is not folded");
+            return self.error(NOT_UTF8);
         }
         self.window
             .folds

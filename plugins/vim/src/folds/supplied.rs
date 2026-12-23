@@ -59,12 +59,17 @@ impl Vim {
         if self.syntax_fold_request(window)?.map(|v| v.0) != Some(epoch) {
             return Err(Error::Stale);
         }
+        let raw =
+            self.retained_buffer(self.retained_window(window)?)?.raw.is_some();
         let state = if self.window_id == Some(window) {
             &mut self.window
         } else {
             self.windows.get_mut(&window).ok_or(Error::Gone)?
         };
-        if let Some(message) = state.folds.supplied(answer) {
+        let said = state.folds.supplied(answer);
+        if raw && said.is_some() {
+            self.error(super::NOT_UTF8);
+        } else if let Some(message) = said {
             self.error(message);
         }
         Ok(())

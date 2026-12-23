@@ -326,3 +326,41 @@ fn paged_hints_keep_shared_commands_and_omit_whole_file_commands() {
         assert!(!rows.iter().any(|b| b.doc == whole));
     }
 }
+
+/// `<C-\>` takes the key after it in a paged view too.
+#[test]
+fn a_paged_view_runs_no_key_after_ctrl_backslash() {
+    use reovim_plugin_vim::{PageWant, Paging};
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), Some(Rd(30)), b"aaa\nbbb\n", 1, 0, None);
+    vim.loaded_page(
+        Paging { first: 100, rows: 1000, stride: 4 },
+        b"aaa\nbbb\n",
+        &PageWant { line: 101, want: 1, top: 101 },
+    )
+    .unwrap();
+    let before = vim.position();
+    for keys in ["<C-\\>G", "<C-\\>h", "<C-\\><C-n>", "<C-4>x"] {
+        typed(&mut vim, keys);
+        assert_eq!(vim.position(), before, "{keys}");
+        assert_eq!(vim.text(), "aaa\nbbb\n", "{keys}");
+    }
+    typed(&mut vim, "h");
+    assert_ne!(vim.position(), before);
+}
+
+/// The text may be read again, and shorter, before the window is put
+/// back.
+#[test]
+fn a_window_put_back_over_a_shorter_text_stays_inside_it() {
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, &b"line\n".repeat(50), 5, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    typed(&mut vim, "40G");
+    let _ = vim.view(5);
+    let saved = vim.checkpoint_window();
+    vim.loaded(b"line\nlast\n");
+    vim.restore_window(saved).unwrap();
+    let view = vim.window_view(Rd(1)).unwrap();
+    assert!(view.top <= 5 && view.cursor <= 9, "{view:?}");
+}

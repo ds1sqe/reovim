@@ -1,0 +1,211 @@
+//! The engine with what a host does for it, for whole runs of keys.
+
+use std::collections::VecDeque;
+
+use reovim_client_api::resolver::{Input, Reply};
+use reovim_client_api::{NONE, keyboard::Press, origin, reply};
+use reovim_plugin_vim::notation::keys;
+use reovim_plugin_vim::{Edit, Effect, Fed, Filled, Key, Want, ex_parts};
+use reovim_search_api::search::Match;
+
+use super::{Vim, on};
+
+/// The host's part: the queue, the clipboard, searches and history.
+pub struct Host {
+    pub vim: Vim,
+    text: String,
+    steps: Vec<String>,
+    at: usize,
+    queue: VecDeque<Input>,
+}
+
+impl Host {
+    pub fn new(text: &str) -> Self {
+        Self::with(on(text), text)
+    }
+
+    /// `vim` shows `text` already.
+    pub fn with(vim: Vim, text: &str) -> Self {
+        let text = text.to_string();
+        let steps = vec![text.clone()];
+        Self { vim, text, steps, at: 0, queue: VecDeque::new() }
+    }
+
+    /// How many changes an undo can take back.
+    pub const fn changes(&self) -> usize {
+        self.at
+    }
+
+    pub fn typed(&mut self, key: Key) {
+        self.queue.push_back(coded(key.code(), origin::TYPED));
+        // A macro may run itself without end.
+        let mut left = 200;
+        while let Some(input) = self.queue.pop_front().filter(|_| left > 0) {
+            self.ran(input);
+            left -= 1;
+        }
+        self.queue.clear();
+    }
+
+    fn ran(&mut self, input: Input) {
+        let effect = self.vim.key(input);
+        self.answered(effect);
+        let released = self.vim.released();
+        self.first(released);
+        if self.vim.rung() {
+            self.queue.clear();
+            self.vim.cancel();
+        }
+        self.shown();
+    }
+
+    /// `inputs` before everything that waits.
+    fn first(&mut self, inputs: Vec<Input>) {
+        for input in inputs.into_iter().rev() {
+            self.queue.push_front(input);
+        }
+    }
+
+    fn answered(&mut self, mut effect: Effect) {
+        while let Some(next) = self.answer(effect) {
+            effect = next;
+        }
+    }
+
+    /// Does what `effect` asks, and what the answer to it asks next.
+    fn answer(&mut self, effect: Effect) -> Option<Effect> {
+        match effect {
+            Effect::Tree(want) => Some(self.vim.tree_found(want.epoch, None)),
+            Effect::Search(want) => Some(self.found(&want)),
+            Effect::Clipboard(continuation) => Some(self.vim.reply(&Reply {
+                continuation,
+                kind: reply::PASTED,
+                text: String::from("p\n\nq"),
+                error: 0,
+            })),
+            Effect::Command(command) => Some(self.ex(&command.line)),
+            other => {
+                self.take(other);
+                None
+            }
+        }
+    }
+
+    fn take(&mut self, effect: Effect) {
+        match effect {
+            Effect::Undo => self.walked(self.at.saturating_sub(1)),
+            Effect::Redo => {
+                self.walked((self.at + 1).min(self.steps.len() - 1));
+            }
+            Effect::Fed(fed) => self.fed(&fed),
+            Effect::Edits(edits) => edits.iter().for_each(|e| self.edit(e)),
+            _ => {}
+        }
+    }
+
+    fn fed(&mut self, fed: &Fed) {
+        let from = if fed.repeat { origin::REPEAT } else { origin::FED };
+        self.first(fed.keys.iter().map(|&k| coded(k, from)).collect());
+    }
+
+    fn edit(&mut self, edit: &Edit) {
+        let at = usize::try_from(edit.at).unwrap();
+        let end = at + usize::try_from(edit.len).unwrap();
+        self.text.replace_range(at..end, &edit.text);
+        if !edit.join {
+            self.steps.truncate(self.at + 1);
+            self.steps.push(String::new());
+            self.at += 1;
+        }
+        self.steps[self.at].clone_from(&self.text);
+    }
+
+    /// `:d`, `:s` and `:g`, as their commands run them.
+    fn ex(&mut self, line: &str) -> Effect {
+        let (mut range, name, _, rest) = ex_parts(line);
+        if name == "g" && range.is_empty() {
+            range = "%";
+        }
+        let Ok(lines) = self.vim.lines_of(range) else {
+            return Effect::Nothing;
+        };
+        match name {
+            "d" => self.vim.ran(|vim| vim.delete(lines, "")),
+            "s" => {
+                let rest = rest.strip_prefix('/').unwrap_or(rest);
+                self.vim.ran(|vim| vim.substitute(lines, rest))
+            }
+            "g" => self.each(lines, rest),
+            _ => Effect::Nothing,
+        }
+    }
+
+    /// `:g`: its command on every line it picked.
+    fn each(&mut self, lines: (usize, usize), rest: &str) -> Effect {
+        if !self.vim.picked(lines, rest, false) {
+            return Effect::Nothing;
+        }
+        while let Some(effect) = self.vim.next_marked() {
+            self.answered(effect);
+        }
+        self.vim.unpicked();
+        Effect::Nothing
+    }
+
+    fn found(&mut self, want: &Want) -> Effect {
+        let found: Vec<_> = self
+            .text
+            .match_indices(want.pattern.as_str())
+            .filter(|(_, m)| !m.is_empty())
+            .map(|(at, m)| Match {
+                over: NONE,
+                at: at as u64,
+                len: m.len() as u64,
+            })
+            .collect();
+        self.vim.matched(want.epoch, &found, Filled::Whole)
+    }
+
+    fn walked(&mut self, to: usize) {
+        self.at = to;
+        self.text.clone_from(&self.steps[self.at]);
+        self.vim.loaded(self.text.as_bytes());
+    }
+
+    /// What a host reads after every key.
+    fn shown(&mut self) {
+        assert_eq!(self.vim.text(), self.text, "the edits make the text");
+        let view = self.vim.view(3);
+        for at in view.spans.iter().flat_map(|s| [s.from, s.to]) {
+            assert!(at <= self.text.len() as u64 + 1, "a span past the text");
+        }
+        let cursor = usize::try_from(view.cursor).unwrap();
+        assert!(self.text.is_char_boundary(cursor), "a cursor in a char");
+        let _ = self.vim.status();
+    }
+}
+
+const fn coded(key: u64, origin: u64) -> Input {
+    let press = Press { key, when: 1, source: NONE };
+    Input { press, origin, released: false }
+}
+
+pub type Row = (&'static str, &'static str, (usize, usize), &'static str);
+
+/// Each row's keys typed over `text`, and what they leave: the text, the
+/// cursor and the unnamed register. `|` ends a line.
+pub fn check(text: &str, rows: &[Row]) {
+    let lines = |text: &str| text.replace('|', "\n");
+    for (typed, left, cursor, register) in rows {
+        let mut host = Host::new(&(lines(text) + "\n"));
+        for key in keys(typed).unwrap() {
+            host.typed(key);
+        }
+        let held = host.vim.stored('"');
+        let held = held.strip_suffix('\n').unwrap_or(&held);
+        let text = host.vim.text();
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let got = (text, host.vim.position(), held);
+        assert_eq!(got, (&*lines(left), *cursor, &*lines(register)), "{typed}");
+    }
+}

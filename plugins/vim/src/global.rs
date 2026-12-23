@@ -15,6 +15,8 @@ pub struct Global {
     pub(crate) lines: VecDeque<usize>,
     pub(crate) command: String,
     pub(crate) busy: bool,
+    /// The cursor and the wanted column an undo of the run goes back to.
+    from: (Option<(usize, usize)>, usize),
 }
 
 impl Vim {
@@ -77,7 +79,11 @@ impl Vim {
             self.noted(4, format!("Pattern {word}: {source}"));
             return false;
         }
-        self.global = Global { lines, command: command.into(), busy: true };
+        self.undo_to_typed();
+        let undone = &mut self.buffer_state.undone;
+        let from = (undone.saved.take(), undone.want);
+        self.global =
+            Global { lines, command: command.into(), busy: true, from };
         self.set_previous();
         true
     }
@@ -97,6 +103,19 @@ impl Vim {
         Some(self.ex(&command))
     }
 
+    /// An undo goes back to where the line was typed, or to where the
+    /// selection it was typed over was started.
+    pub(crate) fn undo_to_typed(&mut self) {
+        if self.global.busy {
+            let undone = &mut self.buffer_state.undone;
+            (undone.saved, undone.want) = self.global.from;
+        } else if self.prompt.selected {
+            self.undo_to_selection();
+        } else {
+            self.buffer_state.undone.saved = Some(self.position());
+        }
+    }
+
     /// Delete whole lines, using the normal operator's register policy.
     pub fn delete(&mut self, range: (usize, usize), register: &str) -> Effect {
         let mut chars = register.chars();
@@ -111,6 +130,7 @@ impl Vim {
         let Some(from) = self.line_at(range.0) else { return Effect::Nothing };
         let to = self.line_at(range.1).unwrap_or_else(|| self.bound());
         self.pending.register = name;
+        self.undo_to_typed();
         let effect =
             self.apply(Operator::Delete, (from, to, Extent::Linewise), false);
         self.window.cursor =

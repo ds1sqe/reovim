@@ -9,7 +9,9 @@ use super::{
 pub struct BlockInsert {
     block: Block,
     append: bool,
-    cursor: usize,
+    /// Where the cursor goes once text is copied. As nvim, `c` leaves
+    /// it on the last char typed.
+    cursor: Option<usize>,
     from: usize,
 }
 
@@ -29,7 +31,7 @@ impl Vim {
         } else {
             0
         };
-        self.begin_block_insert(block, append, from + pad);
+        self.begin_block_insert(block, append, Some(row.left.at), from + pad);
         if pad == 0 {
             return Effect::Moved;
         }
@@ -40,9 +42,9 @@ impl Vim {
         &mut self,
         block: Block,
         append: bool,
+        cursor: Option<usize>,
         from: usize,
     ) {
-        let cursor = self.window.cursor;
         self.window.block = Some(BlockInsert { block, append, cursor, from });
         self.window.cursor = from;
         self.mode = Mode::Insert;
@@ -62,11 +64,14 @@ impl Vim {
         if typed.contains('\n') {
             return None;
         }
-        self.window.cursor = text.floor_char_boundary(insert.cursor);
+        self.window.cursor = self.stepped_back();
         let from = self.copied_from(insert).min(end);
         let typed = String::from(&self.buffer_state.text[from..end]);
         if typed.is_empty() {
             return Some(Effect::Moved);
+        }
+        if let Some(at) = insert.cursor {
+            self.window.cursor = self.buffer_state.text.floor_char_boundary(at);
         }
         let columns: Vec<_> = self
             .block_rows(insert.block)

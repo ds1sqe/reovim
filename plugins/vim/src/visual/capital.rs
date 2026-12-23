@@ -2,8 +2,10 @@
 //! than their Normal mode key: the capitals, `O`, a second key after
 //! `g`, and what leaves the selection as it is.
 
+use alloc::string::String;
+
 use super::Visual;
-use crate::operator::{Extent, Operator};
+use crate::operator::{Extent, Motion, Operator};
 use crate::{Effect, Key, Kind, Mode, Register, Vim};
 
 impl Vim {
@@ -81,8 +83,7 @@ impl Vim {
         }
         // Neovim runs a macro on each of the lines, not over them.
         if first == '@' && self.mode == Mode::Visual(Visual::Line) {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         }
         self.unrecorded();
         let record = core::mem::take(&mut self.repeat.record);
@@ -95,6 +96,33 @@ impl Vim {
         effect
     }
 
+    /// `*` and `#`, as nvim maps them: the selection is left, and what
+    /// it held is searched for.
+    pub(super) fn star_selected(&mut self, forward: bool, n: usize) -> Effect {
+        let Mode::Visual(kind) = self.mode else { return Effect::Nothing };
+        let (from, to, _) = self.selection(kind);
+        let text = match kind {
+            Visual::Char => self.buffer_state.text[from..to].into(),
+            Visual::Line => {
+                self.buffer_state.text[from..self.line_end(to)].into()
+            }
+            Visual::Block => self.block_text(),
+        };
+        // Backwards the first one found is what was selected, unless
+        // the cursor stood at its start.
+        let block = kind == Visual::Block;
+        let start = if block { self.line_start(from) } else { from };
+        let own = usize::from(!forward && self.window.cursor != start);
+        self.leave_visual();
+        if text.is_empty() {
+            self.error("E348: No string under cursor");
+            return Effect::Nothing;
+        }
+        self.search.pattern = literal(&text);
+        self.search.forward = forward;
+        self.motion(Motion::SearchAgain { reversed: false }, n + own)
+    }
+
     /// `q`: a recording ends, or waits for its name.
     pub(super) fn visual_q(&mut self, count: usize) -> Effect {
         if self.macros.fed {
@@ -103,15 +131,29 @@ impl Vim {
         if self.macros.recording.is_none() {
             return self.wait('q', count);
         }
+        self.unrecorded();
         self.recorded()
     }
 
-    /// Keys that do nothing here are left out of what `.` types: a
-    /// `q` it types waits for no name, and the next key would run.
+    /// Keys that do nothing here are refused, and left out of what `.`
+    /// types: a `q` it types waits for no name, and the next key would
+    /// run.
     pub(super) fn unknown(&mut self) -> Effect {
         self.unrecorded();
-        Effect::Nothing
+        self.declined()
     }
+}
+
+/// The pattern that matches `text` and nothing else.
+fn literal(text: &str) -> String {
+    let mut pattern = String::new();
+    for c in text.chars() {
+        if "\\.*[]^$~\n".contains(c) {
+            pattern.push('\\');
+        }
+        pattern.push(if c == '\n' { 'n' } else { c });
+    }
+    pattern
 }
 
 impl Register {

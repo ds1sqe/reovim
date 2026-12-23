@@ -34,12 +34,16 @@ impl Vim {
         if self.repeat.made != Made::Keys {
             self.reselected_by("1v");
         }
-        // An undo goes back to where the selection was started.
+        self.undo_to_selection();
+        self.leave_visual();
+    }
+
+    /// An undo goes back to where the selection was started.
+    pub(crate) fn undo_to_selection(&mut self) {
         let origin = self.byte_at(self.window.visual_origin);
         self.buffer_state.undone.saved = Some(self.position_of(origin));
         self.buffer_state.undone.want =
             self.cells(self.line_start(origin), origin);
-        self.leave_visual();
     }
 
     /// `keys` in the record for the ones that made the selection. The

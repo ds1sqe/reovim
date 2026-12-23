@@ -12,6 +12,7 @@
 //! vim.close_window(Rd(1)).unwrap();
 //! ```
 
+use crate::scrolling::PointerPlace;
 use crate::{
     BLOCK, Effect, Error, Found, Held, Mode, NONE, Pending, Rd, Vim, window,
 };
@@ -591,11 +592,15 @@ impl Vim {
         }
         let old = core::mem::replace(&mut self.window, saved.state);
         self.mode = saved.mode;
-        if self.window.reclaimed(&old) {
-            self.resettled();
-        } else {
+        if !self.window.reclaimed(&old) {
             self.switch_buffer(old.buffer);
         }
+        // The text may have been read again since, with fewer lines.
+        let (text, origin) = (&self.buffer_state.text, self.origin());
+        let held = |at: &usize| text.is_char_boundary(at.wrapping_sub(origin));
+        self.window.row_top = self.window.row_top.filter(held);
+        self.window.top = self.window.top.min(self.line_count() - 1);
+        self.resettled();
         Ok(())
     }
 
@@ -1038,16 +1043,6 @@ fn moved_window(
             .window_position(crate::Pos { line: place.top, column: 0 }, edit)
             .line;
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct PointerPlace {
-    pub cursor: usize,
-    pub top: usize,
-    pub place: crate::Pos,
-    pub want: usize,
-    pub row_top: usize,
-    pub row_want: u64,
 }
 
 fn pointer_place(

@@ -92,13 +92,15 @@ impl Vim {
         if done == n || (done > 0 && self.pending.running) {
             return moved(done > 0);
         }
-        if done == 0 || self.word_refused(motion) {
-            self.ring();
-        }
         let forward = matches!(
             motion,
             Motion::WordForward { .. } | Motion::WordEnd { .. }
         );
+        // As nvim, an operator takes what is ahead, be it nothing.
+        let taken = forward && self.pending.running;
+        if !taken && (done == 0 || self.word_refused(motion)) {
+            self.ring();
+        }
         match self.mode {
             _ if !forward || self.pending.running => {}
             Mode::Visual(_) => self.window.cursor = self.bound(),

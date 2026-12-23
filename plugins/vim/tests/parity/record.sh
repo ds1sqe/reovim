@@ -11,11 +11,35 @@
 # (`:e other`, say); each is copied to `NAME` beside `file`, and after
 # the run each `NAME` back out as `out.NAME`. A case that holds a
 # `count` file gets nvim's own `searchcount()` at exit written back
-# into it, as `current/total`.
+# into it, as `current/total`. The keys of a case that holds a
+# `typed` file, which says so, go through a terminal (needs tmux), with
+# `<CR>` their only named key: nvim undoes a `:` line that `feedkeys` ran
+# with another cursor than one a person typed.
 #
 #   plugins/vim/tests/parity/record.sh CASE...     directories
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# The exit code of nvim in a terminal, its keys sent one at a time.
+typed() {
+    local work="$1" leave="$2" keys="${3//<CR>/$'\r'}" i
+    local tmux=(tmux -L "record-$$" -f /dev/null)
+    printf '%s\n' "$leave" >"$work/leave.vim"
+    "${tmux[@]}" new-session -d -x 80 -y 24 -c "$work" "bash -c 'nvim \
+        --clean -i NONE -n --cmd \"set laststatus=0\" -S leave.vim file; \
+        echo \$? >code.new; mv code.new code'"
+    sleep 1
+    for ((i = 0; i < ${#keys}; i++)); do
+        "${tmux[@]}" send-keys -l "${keys:i:1}"
+        sleep 0.1
+    done
+    for ((i = 0; i < 100; i++)); do
+        [[ -e "$work/code" ]] && break
+        sleep 0.05
+    done
+    cat "$work/code"
+}
+
 for case in "$@"; do
     case="${case%/}"
     [[ -f "$case/in" && -f "$case/keys" ]] \
@@ -51,12 +75,16 @@ for case in "$@"; do
             | call writefile([g:n.current . '/' . g:n.total], \
             '$work/count')"
     fi
-    set +e
-    (cd "$work" && nvim --headless --clean -i NONE -n file \
-        --cmd "set laststatus=0" --cmd "$leave" \
-        -c "call feedkeys(\"$keys\", 'tx')" -c 'cquit 2' 2>/dev/null)
-    code=$?
-    set -e
+    if [[ -f "$case/typed" ]]; then
+        code="$(typed "$work" "$leave" "$(<"$case/keys")")"
+    else
+        set +e
+        (cd "$work" && nvim --headless --clean -i NONE -n file \
+            --cmd "set laststatus=0" --cmd "$leave" \
+            -c "call feedkeys(\"$keys\", 'tx')" -c 'cquit 2' 2>/dev/null)
+        code=$?
+        set -e
+    fi
     if [[ "$code" == 2 ]]; then
         rm -rf "$work"
         echo "record.sh: $case did not quit; keys must end in a quit" >&2

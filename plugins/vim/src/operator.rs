@@ -9,13 +9,15 @@ use reovim_kernel_interface::Rd;
 
 use crate::jumps::Jump;
 use crate::{
-    Effect, Key, Kind, Land, Mode, Pos, Put, Register, Vim, Visual, edited,
-    going, moved,
+    Effect, Key, Kind, Land, Mode, Pos, Put, Register, Vim, Visual, going,
+    moved,
 };
 
 mod block_put;
 mod case;
+mod delete;
 mod join;
+mod register;
 
 pub use case::recase;
 
@@ -359,8 +361,7 @@ impl Vim {
     /// beside, which is the one place `stop` is false.
     fn find_again(&mut self, n: usize, reversed: bool) -> Effect {
         let Some((kind, c)) = self.find else {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         };
         let kind = if reversed { kind.reversed() } else { kind };
         self.repeat_find(n, kind, c, !(n == 1 && kind.before()))
@@ -380,8 +381,7 @@ impl Vim {
         stop: bool,
     ) -> Effect {
         let Some(to) = self.found(n, kind, c, stop) else {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         };
         self.go(to);
         // A `t` already sitting before its char finds it and stays:
@@ -447,8 +447,7 @@ impl Vim {
     /// to the one it pairs with.
     fn percent(&mut self) -> Effect {
         let Some(to) = self.matching_bracket() else {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         };
         self.set_previous();
         self.go(to)
@@ -489,6 +488,7 @@ impl Vim {
         } else if let Some(source) = self.window.source {
             self.files.insert(name, (source, pos));
         }
+        self.keep_want = true;
         Effect::Moved
     }
 
@@ -582,8 +582,7 @@ impl Vim {
         };
         let newest = self.window.jumps.at == self.window.jumps.list.len();
         let Some(jump) = self.window.jumps.walk(back, n, here) else {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         };
         if newest {
             self.buffer_state.marks.local.insert('\'', here.pos);
@@ -636,14 +635,22 @@ impl Vim {
         let end = self.window.cursor;
         (self.window.cursor, self.window.want, self.keep_want) =
             (start, want, keep);
-        if moved == Effect::Nothing && !self.still_a_place(motion) {
+        if moved == Effect::Nothing && !self.still_a_place(motion, n) {
             return None;
         }
         let (from, to) = if end >= start { (start, end) } else { (end, start) };
         let inclusive = kind == Extent::Inclusive;
-        let mut to = if inclusive { self.forward_char(to) } else { to };
-        let rule1 =
-            kind == Extent::Exclusive && to > from && self.line_start(to) == to;
+        // As nvim, no line end is taken with the char before it.
+        let mut to = if inclusive && to < self.line_end(to) {
+            self.forward_char(to)
+        } else {
+            to
+        };
+        // `$` is inclusive in Neovim, whose rule this is not then.
+        let rule1 = kind == Extent::Exclusive
+            && motion != Motion::LineEnd
+            && to > from
+            && self.line_start(to) == to;
         if rule1 {
             to = self.prev_char(to);
         }
@@ -659,12 +666,22 @@ impl Vim {
     /// always name a line, and a mark names one when it is set in
     /// this Buffer, so `d'a` on the mark's own line takes that line
     /// while `d'z` unset and `d'A` of another file's mark still fail.
-    /// A walk (`w`, `f`, `j`) that goes nowhere is a failed motion.
-    fn still_a_place(&self, motion: Motion) -> bool {
+    /// So do the moves in a line and those to a word's start or end
+    /// ahead, which Neovim never refuses there. Another walk (`b`,
+    /// `f`, `j`) that goes nowhere is a failed motion.
+    fn still_a_place(&self, motion: Motion, n: usize) -> bool {
         match motion {
-            Motion::Line(_) | Motion::High | Motion::Middle | Motion::Low => {
-                true
-            }
+            Motion::LineEnd => n == 1,
+            Motion::WordForward { .. }
+            | Motion::WordEnd { .. }
+            | Motion::Left
+            | Motion::Right
+            | Motion::LineStart
+            | Motion::FirstNonBlank
+            | Motion::Line(_)
+            | Motion::High
+            | Motion::Middle
+            | Motion::Low => true,
             Motion::Mark { name, .. } => {
                 matches!(self.found_mark(name), Some((None, _)))
             }
@@ -689,9 +706,27 @@ impl Vim {
     /// `w` under an operator: the last of `n` stops at a line's end
     /// rather than crossing it, as Vim's does.
     fn words_for_operator(&mut self, n: usize, big: bool) -> Effect {
-        let before = self.repeat(n - 1, |v| v.word_forward(big));
-        let last = self.word_forward_op(big);
-        moved(before == Effect::Moved || last == Effect::Moved)
+        let from = self.window.cursor;
+        for _ in 1..n {
+            self.word_forward(big);
+        }
+        self.word_forward_op(big);
+        moved(self.window.cursor != from)
+    }
+
+    /// `x`, `D` and the like: an operator and its motion in one key.
+    pub(crate) fn operate_by_one_key(&mut self, key: char, n: usize) -> Effect {
+        let (op, motion) = match key {
+            'x' => (Operator::Delete, Motion::Right),
+            'X' => (Operator::Delete, Motion::Left),
+            's' => (Operator::Change, Motion::Right),
+            'S' => (Operator::Change, Motion::Lines),
+            'D' => (Operator::Delete, Motion::LineEnd),
+            'C' => (Operator::Change, Motion::LineEnd),
+            // nvim maps `Y` to `y$`.
+            _ => (Operator::Yank, Motion::LineEnd),
+        };
+        self.operate(op, n, motion)
     }
 
     /// `op` over `motion`, `n` times: the register filled, the text
@@ -714,7 +749,12 @@ impl Vim {
         } else {
             self.span(motion, n)
         };
-        let Some(mut span) = span else { return Effect::Nothing };
+        let Some(mut span) = span else {
+            self.declined();
+            // As nvim, no object there still sets the wanted column.
+            self.keep_want = !matches!(motion, Motion::Object { .. });
+            return Effect::Nothing;
+        };
         // `gUU` and its kin start at the first non-blank, as nvim's
         // doubled case operators move there first; with a count the
         // move ends on a later line and the start keeps its column.
@@ -785,9 +825,10 @@ impl Vim {
         };
         let kind = if linewise { Kind::Line } else { Kind::Char };
         // nvim's `op_delete` returns before the register on an empty
-        // region, so a delete or a change of one leaves what stands
-        // there; a yank of one still empties the register.
-        if len > 0 || linewise || op == Operator::Yank {
+        // region or text, so a delete or a change of one leaves what
+        // stands there; a yank of one still empties the register.
+        let lines = linewise && !self.buffer_state.text.is_empty();
+        if len > 0 || lines || op == Operator::Yank {
             let took = match op {
                 Operator::Yank => Took::Yank,
                 _ => Took::Delete { one },
@@ -866,39 +907,6 @@ impl Vim {
         self.buffer_state.marks.local.insert(']', self.pos_at(close));
         self.go_clamped(from.min(self.bound()));
         Effect::Moved
-    }
-
-    /// Clearing every character, or putting a single blank line over
-    /// the whole text, leaves one line. Its newline already ends it.
-    /// `edit` at an unterminated end would open a second line.
-    pub(super) fn leave_blank_line(&mut self) -> Effect {
-        let len = self.buffer_state.text.len();
-        let text = String::from("\n");
-        self.buffer_state.text.clone_from(&text);
-        self.joining = false;
-        Effect::Edits(alloc::vec![edited(0, len, text, false)])
-    }
-
-    /// A line delete keeps the wanted column as `nostartofline` does.
-    /// A character delete lands on the start of the span, even an
-    /// empty one, so `di"` within `""` goes to the closing quote.
-    fn deleted(&mut self, at: usize, len: usize, linewise: bool) -> Effect {
-        let before = self.window.cursor;
-        let whole = !linewise && at == 0 && len == self.buffer_state.text.len();
-        let effect =
-            if whole { self.leave_blank_line() } else { self.remove(at, len) };
-        let start = at.min(self.bound());
-        let line = self.line_start(start);
-        self.window.cursor = if linewise {
-            self.at_screen_column(line, self.window.want)
-        } else {
-            start
-        };
-        self.clamp();
-        if effect == Effect::Nothing {
-            return moved(self.window.cursor != before);
-        }
-        effect
     }
 
     /// After a charwise change: insert mode where the span was, its
@@ -1032,43 +1040,14 @@ impl Vim {
         }
     }
 
-    /// `taken` onto register `name`: lines on their own line, chars
-    /// straight after.
-    pub(crate) fn append(&mut self, name: char, taken: &Register) {
-        let entry = self.registers.entry(name).or_default();
-        let lines = entry.kind != Kind::Char || taken.kind != Kind::Char;
-        if !entry.text.is_empty() && lines {
-            entry.text.push('\n');
-        }
-        entry.text.push_str(&taken.text);
-        entry.kind = match (entry.kind, taken.kind) {
-            (Kind::Line, _) | (_, Kind::Line) => Kind::Line,
-            (b @ Kind::Block(_), _) | (_, b @ Kind::Block(_)) => b,
-            (Kind::Char, Kind::Char) => Kind::Char,
-        };
-    }
-
-    /// The register a put reads: the one `"x` named, else the unnamed;
-    /// `None` for the clipboard, which the tui must bring.
-    pub(crate) fn fetch(&mut self) -> Option<Register> {
-        match self.pending.register.take() {
-            // `.` puts what the clipboard gave the last time.
-            Some('+' | '*') if self.repeat.replaying => {
-                Some(self.last_clip.clone())
-            }
-            Some('+' | '*') => None,
-            Some('_') => Some(Register::default()),
-            Some(name @ ('a'..='z' | 'A'..='Z' | '0'..='9' | '-')) => {
-                let name = name.to_ascii_lowercase();
-                Some(self.registers.get(&name).cloned().unwrap_or_default())
-            }
-            _ => Some(self.register.clone().unwrap_or_default()),
-        }
-    }
-
     /// `p` after the cursor or `P` before it, `n` times; a linewise
     /// register goes on lines of its own.
     pub(crate) fn paste(&mut self, lowercase: bool, n: usize) -> Effect {
+        if self.pending.register.take_if(|name| *name == '_').is_some() {
+            // As nvim, nothing is put and nothing refused.
+            self.settle(&Effect::Edits(Vec::new()));
+            return Effect::Nothing;
+        }
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
             self.put =
@@ -1103,7 +1082,11 @@ impl Vim {
         match kind {
             // An empty linewise register holds one blank line.
             Kind::Line => self.paste_lines(after, n, &text),
-            Kind::Char | Kind::Block(0) if text.is_empty() => Effect::Nothing,
+            Kind::Char | Kind::Block(0) if text.is_empty() => {
+                // As nvim, `.` tries the same put again.
+                self.settle(&Effect::Edits(Vec::new()));
+                self.declined()
+            }
             Kind::Block(width) => self.paste_block(after, n, &text, width),
             Kind::Char => self.paste_chars(after, n, &text),
         }
@@ -1142,6 +1125,7 @@ impl Vim {
         let effect = self.replace(at, 0, put);
         let end = self.prev_char(at + effect_len(&effect));
         self.window.cursor = if lines { at } else { end };
+        self.clamp();
         effect
     }
 }

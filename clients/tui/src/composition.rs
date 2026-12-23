@@ -215,8 +215,10 @@ fn separators(
         .iter()
         .all(|p| to <= p.area.col || row >= p.area.row + p.area.rows)
     {
-        // Reserved tool cells lie outside the split tree.
-        line.text.extend(core::iter::repeat_n(' ', crate::at_of(to - from)));
+        // Reserved tool cells lie outside the split tree. A pane keeps one
+        // column on a terminal that has none.
+        let cells = crate::at_of(to.saturating_sub(from));
+        line.text.extend(core::iter::repeat_n(' ', cells));
     } else {
         for col in from..to {
             line.text.push(separator(pieces, row, col));

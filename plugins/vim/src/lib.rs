@@ -374,10 +374,9 @@ pub enum Switch {
     /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
     /// use reovim_plugin_vim::{Effect, Switch, Vim, keyed};
     /// let none = Press { key: 0, when: 0, source: NONE };
-    /// for key in [Key::Ctrl('^'), Key::Ctrl('6')] {
-    ///     assert_eq!(Vim::default().key(keyed(key, origin::TYPED, &none)),
-    ///         Effect::Switch(Switch::Alternate));
-    /// }
+    /// let key = keyed(Key::Ctrl('^'), origin::TYPED, &none);
+    /// assert_eq!(Vim::default().key(key),
+    ///     Effect::Switch(Switch::Alternate));
     /// ```
     Alternate,
 }
@@ -504,6 +503,13 @@ struct Pending {
     running: bool,
 }
 
+impl Pending {
+    /// A key more belongs to the command begun.
+    const fn is_open(&self) -> bool {
+        self.count > 0 || self.key.is_some() || self.operator.is_some()
+    }
+}
+
 /// A put waiting for the clipboard's text, and the number the reply
 /// that answers it carries.
 #[derive(Clone, Copy, Debug)]
@@ -521,6 +527,8 @@ struct Prompt {
     at: char,
     before: Mode,
     text: String,
+    /// It was opened from a selection, and no key came since.
+    selected: bool,
 }
 
 impl Prompt {
@@ -538,8 +546,10 @@ struct Change {
     marks: Vec<(char, Pos)>,
     /// Its lines changed where they stand, for a redo of it.
     in_place: bool,
-    /// A `:` line made it.
-    colon: bool,
+    /// Its cursor is where a selection was started.
+    selected: bool,
+    /// The first and the last line it left.
+    lines: (usize, usize),
 }
 
 /// Where the cursor and the marks were before each change, for undo
@@ -560,11 +570,9 @@ struct Undone {
     /// A command such as `:d` or `:g` may move before the snapshot.
     /// Keep the original wanted column until then.
     want: usize,
-    /// `:s` records the first substituted line, column zero, and an
-    /// operator on a selection where that began.
+    /// A `:` line records where it was typed, and an operator on a
+    /// selection where that began.
     saved: Option<(usize, usize)>,
-    /// The next change is a `:` line's.
-    colon: bool,
     /// A Visual put can start far from the cursor at the last key.
     put: Option<VisualPut>,
 }
@@ -836,52 +844,6 @@ impl Vim {
         self.clipboard.take()
     }
 
-    /// Undo usually lands on the first changed line (`top`). Undoing
-    /// an `o` instead lands one line above it, where the change began.
-    /// That rule only applies when taking lines away, so undoing
-    /// `jl:3,5d` still lands on line 3.
-    ///
-    /// A Visual put remembers where the selection began, even if
-    /// its ends moved or its first line matched the replacement.
-    ///
-    /// `lines` counts lines before this undo or redo. A change of
-    /// whole lines keeps the column the cursor wanted at the time of
-    /// the change. A redo uses the column left by the preceding undo.
-    /// Neovim recomputes `curswant` lazily, so a change within its own
-    /// lines such as `:s` can leave a new wanted column.
-    ///
-    /// Undo restores the saved named marks without wiping later marks.
-    /// Redo has already shifted them through `marked`. Both keep `[`
-    /// and `]` on the actual changed range, with `.` at the top on undo
-    /// and at the bottom on redo.
-    fn undone_cursor(
-        &mut self,
-        top: usize,
-        bottom: usize,
-        redo: bool,
-        lines: usize,
-    ) {
-        let index = self.buffer_state.undone.step(redo);
-        let before = index.map(|i| &self.buffer_state.undone.before[i]);
-        if !redo && let Some(change) = before {
-            self.buffer_state.marks.local.extend(change.marks.iter().copied());
-        }
-        if let Some(put) = before.and_then(|change| change.put) {
-            self.restore_put(put, redo);
-        } else {
-            self.window.cursor =
-                self.undo_position(before, (top, bottom), redo, lines);
-        }
-        self.window.want = self.wanted();
-        self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
-        self.buffer_state
-            .marks
-            .local
-            .insert(']', Pos { line: bottom, column: 0 });
-        let dot = if redo { bottom } else { top };
-        self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
-    }
-
     /// `[`, from the lowest edit start of `edits`, and `]`, from the
     /// highest edit end, each carried through the edits after it into
     /// final coordinates (`carried`); `None` for no edits at all,
@@ -928,6 +890,7 @@ impl Vim {
     ) {
         if matches!(effect, Effect::Undo | Effect::Redo) {
             self.macros.joined = false;
+            self.keep_want = true;
         }
         match effect {
             Effect::Undo => {
@@ -952,15 +915,24 @@ impl Vim {
             !edits.is_empty() && core::mem::take(&mut self.repeat.first);
         let saved = self.buffer_state.undone.saved.take();
         let put = self.buffer_state.undone.put.take();
+        let ends = put.map(|put| put.ends);
         if starting && (!self.repeat.replaying || first) {
-            self.snapshot(saved.unwrap_or(before), put);
+            self.snapshot(saved, before, put);
         }
         self.marked(edits);
         self.mark_batch(edits, own, typed);
+        if let Some(ends) = ends {
+            self.select_put(ends);
+        }
     }
 
     /// A revision's first edit keeps the cursor and named marks.
-    fn snapshot(&mut self, cursor: (usize, usize), put: Option<VisualPut>) {
+    fn snapshot(
+        &mut self,
+        saved: Option<(usize, usize)>,
+        before: (usize, usize),
+        put: Option<VisualPut>,
+    ) {
         let made = self.buffer_state.undone.before.len()
             - self.buffer_state.undone.count;
         self.buffer_state.undone.before.truncate(made);
@@ -971,12 +943,13 @@ impl Vim {
             .range('a'..='z')
             .map(|(&c, &p)| (c, p));
         self.buffer_state.undone.before.push(Change {
-            cursor,
+            cursor: saved.unwrap_or(before),
             put,
             want: self.buffer_state.undone.want,
             marks: marks.collect(),
             in_place: self.buffer_state.marks.in_place,
-            colon: self.buffer_state.undone.colon,
+            selected: saved.is_some(),
+            lines: (usize::MAX, 0),
         });
         // The new edit starts a branch here. A later redo cannot
         // cross steps beyond the end of the old branch.
@@ -995,6 +968,10 @@ impl Vim {
     /// not, reaches that far.
     fn mark_batch(&mut self, edits: &[Edit], starting: bool, typed: bool) {
         let Some((open, close)) = self.batch_span(edits, typed) else { return };
+        if let Some(change) = self.buffer_state.undone.before.last_mut() {
+            let (first, last) = change.lines;
+            change.lines = (first.min(open.line), last.max(close.line));
+        }
         if starting {
             self.buffer_state.marks.local.insert('[', open);
             self.buffer_state.marks.local.insert('.', open);
@@ -1147,10 +1124,14 @@ impl Vim {
             }
             Key::Char('<') => return self.operator(Operator::ShiftLeft, count),
             Key::Char(c @ ('/' | '?')) => return self.prompt(c, count),
-            Key::Ctrl('\\' | '4') => return self.wait('\\', count),
-            _ if self.pending.operator.take().is_some() => Effect::Nothing,
+            Key::Ctrl('\\') => return self.wait('\\', count),
+            Key::Esc => {
+                self.given_up();
+                Effect::Nothing
+            }
+            _ if self.pending.operator.take().is_some() => self.declined(),
             Key::Char('q') if self.macros.fed => Effect::Nothing,
-            Key::Ctrl('^' | '6') => Effect::Switch(Switch::Alternate),
+            Key::Ctrl('^') => Effect::Switch(Switch::Alternate),
             Key::Char('q') if self.macros.recording.is_some() => {
                 return self.recorded();
             }
@@ -1193,16 +1174,9 @@ impl Vim {
                 self.indent = indent.len();
                 effect
             }
-            Key::Char('x') => self.operate(Operator::Delete, n, Motion::Right),
-            Key::Char('X') => self.operate(Operator::Delete, n, Motion::Left),
-            Key::Char('D') => {
-                self.operate(Operator::Delete, n, Motion::LineEnd)
+            Key::Char(c @ ('x' | 'X' | 's' | 'S' | 'D' | 'C' | 'Y')) => {
+                self.operate_by_one_key(c, n)
             }
-            Key::Char('C') => {
-                self.operate(Operator::Change, n, Motion::LineEnd)
-            }
-            // nvim maps `Y` to `y$`.
-            Key::Char('Y') => self.operate(Operator::Yank, n, Motion::LineEnd),
             Key::Char('p') => self.paste(true, n),
             Key::Char('P') => self.paste(false, n),
             Key::Char('J') => self.join(n, true),
@@ -1210,7 +1184,7 @@ impl Vim {
             Key::Char('u') => Effect::Undo,
             Key::Ctrl('r') => Effect::Redo,
             Key::Char(':') => self.prompt(':', count),
-            _ => Effect::Nothing,
+            _ => self.declined(),
         };
         self.settle(&effect);
         effect
@@ -1246,7 +1220,10 @@ impl Vim {
             (
                 'z',
                 Key::Char(c @ ('c' | 'o' | 'a' | 'R' | 'M' | 'j' | 'k' | 'v')),
-            ) => self.fold_control(c, n),
+            ) => {
+                self.keep_want = !matches!(c, 'j' | 'k');
+                self.fold_control(c, n)
+            }
             ('z', Key::Char(c @ ('l' | 'h' | 's' | 'e'))) => {
                 self.side_command(c, count)
             }
@@ -1301,10 +1278,13 @@ impl Vim {
             }
             ('Z', Key::Char('Z')) => Effect::Quit(Quit::Write),
             ('Z', Key::Char('Q')) => Effect::Quit(Quit::Force),
-            _ => {
-                self.pending.operator = None;
-                self.repeat.record.clear();
+            _ if macros::is_quiet(first, key) => {
+                self.given_up();
                 Effect::Nothing
+            }
+            _ => {
+                self.given_up();
+                self.declined()
             }
         }
     }
@@ -1341,7 +1321,11 @@ impl Vim {
     }
 
     /// `"x`: the register `name` for what comes next; the count waits.
-    pub(crate) const fn named(&mut self, name: char, count: usize) -> Effect {
+    pub(crate) fn named(&mut self, name: char, count: usize) -> Effect {
+        if !name.is_ascii_alphanumeric() && !"\"-_+*:.%#/=".contains(name) {
+            self.given_up();
+            return self.declined();
+        }
         self.pending.register = Some(name);
         self.pending.count = count;
         self.keep_want = true;
@@ -1369,13 +1353,15 @@ impl Vim {
         let c = match key {
             Key::Char(c) => c,
             Key::Enter => '\n',
-            _ => return Effect::Nothing,
+            _ => {
+                self.keep_want = true;
+                return Effect::Nothing;
+            }
         };
         let at = self.window.cursor;
         let end = self.line_end(at);
         if self.buffer_state.text[at..end].chars().count() < n {
-            self.ring();
-            return Effect::Nothing;
+            return self.declined();
         }
         let len: usize = self.buffer_state.text[at..end]
             .chars()
@@ -1803,7 +1789,7 @@ impl Vim {
         let count =
             (0..n).take_while(|_| motion(self) == Effect::Moved).count();
         if n > 0 && count == 0 {
-            self.ring();
+            return self.declined();
         }
         moved(count > 0)
     }
@@ -2461,6 +2447,11 @@ impl Vim {
         if let Some(effect) = self.paged_key(key) {
             return effect;
         }
+        if matches!(self.mode, Mode::Insert | Mode::Replace)
+            && let Some(outcome) = self.normal_prefix(key)
+        {
+            return self.acted_by(key, Some(outcome));
+        }
         if self.scripted && matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.resolving = Some(key);
             return self.taken.clone().map_or(Effect::Nothing, Effect::Resolve);
@@ -2493,8 +2484,9 @@ impl Vim {
             .map_or_else(|| self.window.cursor, |preview| preview.cursor);
         let before = self.position_of(self.inside(origin));
         self.start_shown(before.0);
+        self.prompt.selected = false;
+        let naming = self.pending.key == Some('"');
         self.buffer_state.undone.want = self.window.want;
-        self.buffer_state.undone.colon = false;
         // Caught before the mode this key leaves: a block insert's
         // Esc is still Insert here, so `finish_block`'s own edits, on
         // the way out, still read as typed; a `c` that enters Insert
@@ -2516,7 +2508,12 @@ impl Vim {
         if matches!(effect, Effect::Pair(_)) {
             return effect;
         }
-        self.around(before, typed, effect)
+        let effect = self.around(before, typed, effect);
+        // As nvim, a register is for the command after it only.
+        if !naming && !self.waiting() && !self.pending.is_open() {
+            self.pending.register = None;
+        }
+        effect
     }
 
     /// The bookkeeping around one act: the change it made, the column
@@ -2870,7 +2867,6 @@ impl Vim {
     pub fn ran(&mut self, made: impl FnOnce(&mut Self) -> Effect) -> Effect {
         self.message.clear();
         let before = self.position();
-        self.buffer_state.undone.colon = true;
         let mut effect = made(self);
         self.changing(before, &mut effect, false);
         self.absolute_effect(effect)

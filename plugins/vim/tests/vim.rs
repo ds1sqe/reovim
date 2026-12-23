@@ -355,7 +355,7 @@ fn lines_are_reached_by_number_and_deleted_with_their_newline() {
     assert_eq!(vim.position(), (0, 2));
     assert_eq!(typed(&mut vim, "dd"), edit(0, 4, "", false));
     assert_eq!(vim.text(), "");
-    assert_eq!(typed(&mut vim, "dd"), Effect::Nothing);
+    assert_eq!(typed(&mut vim, "dd"), Effect::Edits(vec![]));
     let mut vim = on("one\ntwo");
     assert_eq!(typed(&mut vim, "jdd"), edit(3, 4, "", false), "no newline");
     assert_eq!(vim.text(), "one");
@@ -380,8 +380,8 @@ fn chars_are_deleted_on_the_line_and_undo_is_a_key() {
     assert_eq!(typed(&mut vim, "5x"), edit(1, 1, "", false), "the line ends");
     assert_eq!(vim.text(), "b\n\nxy\n");
     assert_eq!(typed(&mut vim, "j"), Effect::Moved);
-    assert_eq!(typed(&mut vim, "x"), Effect::Nothing, "an empty line");
-    assert_eq!(typed(&mut vim, "X"), Effect::Nothing, "nothing before");
+    assert_eq!(typed(&mut vim, "x"), Effect::Edits(vec![]), "empty");
+    assert_eq!(typed(&mut vim, "X"), Effect::Edits(vec![]), "first");
     assert_eq!(typed(&mut vim, "j$X"), edit(3, 1, "", false));
     assert_eq!(vim.text(), "b\n\ny\n");
     assert_eq!(vim.position(), (2, 0));

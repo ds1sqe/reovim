@@ -7,6 +7,12 @@ use super::{Extent, Operator, Span};
 use crate::{Effect, Vim};
 
 impl Vim {
+    /// As nvim, from a line's first char to it (`gU0`) is the line, or
+    /// on the first line that char.
+    fn end_of_nothing(&self, from: usize) -> usize {
+        if from == 0 { self.append_at() } else { self.line_end(from) }
+    }
+
     /// `gu`, `gU`, `g~`, `g?` over `span`, the cursor where it began. Whole
     /// lines keep their newlines, so an empty one has nothing to change.
     pub(super) fn recased(
@@ -16,6 +22,8 @@ impl Vim {
     ) -> Effect {
         let (at, end) = if kind == Extent::Linewise {
             (self.line_start(from), self.line_end(to))
+        } else if from == to && from == self.line_start(from) {
+            (from, self.end_of_nothing(from))
         } else {
             (from, to)
         };

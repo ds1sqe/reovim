@@ -2,6 +2,8 @@
 //! compiles this on its own and uses what it needs.
 #![allow(dead_code)]
 
+pub mod host;
+
 use reovim_client_api::keyboard::Press;
 use reovim_client_api::{NONE, origin, resolver::Input};
 use reovim_client_sh::{Act, Line};

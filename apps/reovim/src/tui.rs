@@ -858,7 +858,7 @@ const fn map(key: term::Key) -> Key {
         term::Key::Down => Key::Down,
         term::Key::Home => Key::Home,
         term::Key::End => Key::End,
-        term::Key::Ctrl(c) => Key::Ctrl(c),
+        term::Key::Ctrl(c) => Key::control(c),
         term::Key::Esc => Key::Esc,
         term::Key::Alt(c) => Key::Alt(c),
     }

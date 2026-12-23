@@ -176,3 +176,15 @@ fn large_normalization_is_sliced_and_new_text_discards_old_partial_work() {
     settle(&mut over);
     assert_eq!(over.fold_candidates(Rd(1), 0, 0), Err(Error::NoSpace));
 }
+
+/// No grammar reads a text that is not UTF-8, and the row says so.
+#[test]
+fn a_text_that_is_not_utf_8_names_its_own_reason() {
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, b"a\xff\nb\n", 10, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    vim.set("fdm=syntax");
+    supply(&mut vim, Err(Error::Invalid));
+    let said = vim.saying();
+    assert_eq!(said, "E: this text is not UTF-8 and is not folded");
+}

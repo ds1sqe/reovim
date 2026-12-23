@@ -32,7 +32,7 @@ pub fn shown(bytes: &[u8]) -> (Cow<'_, str>, Option<Vec<u8>>) {
 impl Vim {
     /// Whether the text is the Buffer's own bytes, which every edit
     /// needs. A U+FFFD the file itself holds is text like any other.
-    const fn is_utf8(&self) -> bool {
+    pub(crate) const fn is_utf8(&self) -> bool {
         self.buffer_state.raw.is_none()
     }
 

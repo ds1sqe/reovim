@@ -51,6 +51,19 @@ fn narrow_geometry_preserves_one_editing_column() {
     assert_eq!(tiny.cursor, (0, 0));
 }
 
+/// A terminal may say it has no size until it is laid out.
+#[test]
+fn a_terminal_with_no_columns_is_drawn_and_can_grow() {
+    let (_rig, _host, _editor, mut tui) = scene("number-no-size", b"ab\n");
+    for (cols, rows) in [(0, 0), (0, 24), (80, 0)] {
+        tui.frame(cols, rows).unwrap();
+        typed(&mut tui, ":explore<CR>");
+        tui.frame(cols, rows).unwrap();
+        typed(&mut tui, "G<CR>");
+    }
+    assert_eq!(frame(&mut tui).lines[..1], ["ab"]);
+}
+
 fn snapshot(host: &Host) -> view_options::Values {
     let own = host.own();
     let mut ctx: &dyn Calls = &own;

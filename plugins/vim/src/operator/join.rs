@@ -18,8 +18,12 @@ impl Vim {
     pub(crate) fn join(&mut self, n: usize, spaced: bool) -> Effect {
         let line = self.position().0;
         let joins = (n.max(2) - 1).min(self.line_count() - 1 - line);
-        if joins == 0 {
+        if joins == 0 && n > 2 {
+            // As nvim, a count past the last line is cut, not refused.
             return Effect::Nothing;
+        }
+        if joins == 0 {
+            return self.declined();
         }
         let start = self.line_start(self.window.cursor);
         let mut edits = Vec::new();

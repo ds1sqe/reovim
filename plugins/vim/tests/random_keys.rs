@@ -3,15 +3,9 @@
 
 mod common;
 
-use std::collections::VecDeque;
-
-use common::Vim;
-use reovim_client_api::resolver::{Input, Reply};
-use reovim_client_api::{NONE, keyboard::Press, origin, reply};
+use common::{Vim, host::Host};
 use reovim_kernel_interface::Rd;
 use reovim_plugin_vim::notation::keys;
-use reovim_plugin_vim::{Edit, Effect, Fed, Filled, Key, Want, ex_parts};
-use reovim_search_api::search::Match;
 
 /// Pieces of a text. Two newlines make an empty line, and nothing
 /// adds a last newline that was not drawn.
@@ -45,7 +39,7 @@ const KEYS: &[&str] = &[
     ": : ' ' , ; $ % . / ? \\ + - = <CR> <CR> <CR> :d<CR> :2,3d<CR> :$<CR> \
      :0<CR>",
     ":%s/b/\\r/g<CR> :s/$/é/<CR> :'<lt>,'>d<CR> :'<lt>,'>s/^/x/<CR> \
-     :/b/d<CR> :&<CR>",
+     :/b/d<CR> :&<CR> :g/a/s//b/<CR> :g/b/d<CR>",
     "qa qa q @a @a @@ @: 3@a u",
 ];
 
@@ -84,162 +78,16 @@ impl Random {
     }
 }
 
-/// The host's part: the queue, the clipboard, searches and history.
-struct Host {
-    vim: Vim,
-    text: String,
-    steps: Vec<String>,
-    at: usize,
-    queue: VecDeque<Input>,
-}
-
-impl Host {
-    fn new(text: &str) -> Self {
-        let text = text.to_string();
-        let steps = vec![text.clone()];
-        let mut vim = Vim::default();
-        vim.opened(Rd(20), None, text.as_bytes(), 10, 0, None);
-        vim.bind_window(Rd(1)).unwrap();
-        if text.len() % 2 == 1 {
-            vim.set("foldmethod=indent foldlevel=0");
-        }
-        while vim.advance_folds(Rd(1)).unwrap().pending {}
-        Self { vim, text, steps, at: 0, queue: VecDeque::new() }
-    }
-
-    fn typed(&mut self, key: Key) {
-        self.queue.push_back(coded(key.code(), origin::TYPED));
-        // A macro may run itself without end.
-        let mut left = 200;
-        while let Some(input) = self.queue.pop_front().filter(|_| left > 0) {
-            self.ran(input);
-            left -= 1;
-        }
-        self.queue.clear();
-    }
-
-    fn ran(&mut self, input: Input) {
-        let mut effect = self.vim.key(input);
-        while let Some(next) = self.answer(effect) {
-            effect = next;
-        }
-        let released = self.vim.released();
-        self.first(released);
-        if self.vim.rung() {
-            self.queue.clear();
-        }
-        self.shown();
-    }
-
-    /// `inputs` before everything that waits.
-    fn first(&mut self, inputs: Vec<Input>) {
-        for input in inputs.into_iter().rev() {
-            self.queue.push_front(input);
-        }
-    }
-
-    /// Does what `effect` asks, and what the answer to it asks next.
-    fn answer(&mut self, effect: Effect) -> Option<Effect> {
-        match effect {
-            Effect::Tree(want) => Some(self.vim.tree_found(want.epoch, None)),
-            Effect::Search(want) => Some(self.found(&want)),
-            Effect::Clipboard(continuation) => Some(self.vim.reply(&Reply {
-                continuation,
-                kind: reply::PASTED,
-                text: String::from("p\n\nq"),
-                error: 0,
-            })),
-            Effect::Command(command) => Some(self.ex(&command.line)),
-            other => {
-                self.take(other);
-                None
-            }
-        }
-    }
-
-    fn take(&mut self, effect: Effect) {
-        match effect {
-            Effect::Undo => self.walked(self.at.saturating_sub(1)),
-            Effect::Redo => {
-                self.walked((self.at + 1).min(self.steps.len() - 1));
-            }
-            Effect::Fed(fed) => self.fed(&fed),
-            Effect::Edits(edits) => edits.iter().for_each(|e| self.edit(e)),
-            _ => {}
-        }
-    }
-
-    fn fed(&mut self, fed: &Fed) {
-        let from = if fed.repeat { origin::REPEAT } else { origin::FED };
-        self.first(fed.keys.iter().map(|&k| coded(k, from)).collect());
-    }
-
-    fn edit(&mut self, edit: &Edit) {
-        let at = usize::try_from(edit.at).unwrap();
-        let end = at + usize::try_from(edit.len).unwrap();
-        self.text.replace_range(at..end, &edit.text);
-        if !edit.join {
-            self.steps.truncate(self.at + 1);
-            self.steps.push(String::new());
-            self.at += 1;
-        }
-        self.steps[self.at].clone_from(&self.text);
-    }
-
-    /// `:d` and `:s`, as their commands run them.
-    fn ex(&mut self, line: &str) -> Effect {
-        let (range, name, _, rest) = ex_parts(line);
-        let Ok(lines) = self.vim.lines_of(range) else {
-            return Effect::Nothing;
-        };
-        match name {
-            "d" => self.vim.ran(|vim| vim.delete(lines, "")),
-            "s" => self.vim.ran(|vim| vim.substitute(lines, rest)),
-            _ => Effect::Nothing,
-        }
-    }
-
-    fn found(&mut self, want: &Want) -> Effect {
-        let found: Vec<_> = self
-            .text
-            .match_indices(want.pattern.as_str())
-            .filter(|(_, m)| !m.is_empty())
-            .map(|(at, m)| Match {
-                over: NONE,
-                at: at as u64,
-                len: m.len() as u64,
-            })
-            .collect();
-        self.vim.matched(want.epoch, &found, Filled::Whole)
-    }
-
-    fn walked(&mut self, to: usize) {
-        self.at = to;
-        self.text.clone_from(&self.steps[self.at]);
-        self.vim.loaded(self.text.as_bytes());
-    }
-
-    /// What a host reads after every key.
-    fn shown(&mut self) {
-        assert_eq!(self.vim.text(), self.text, "the edits make the text");
-        let view = self.vim.view(3);
-        for at in view.spans.iter().flat_map(|s| [s.from, s.to]) {
-            assert!(at <= self.text.len() as u64 + 1, "a span past the text");
-        }
-        let cursor = usize::try_from(view.cursor).unwrap();
-        assert!(self.text.is_char_boundary(cursor), "a cursor in a char");
-        let _ = self.vim.status();
-    }
-}
-
-const fn coded(key: u64, origin: u64) -> Input {
-    let press = Press { key, when: 1, source: NONE };
-    Input { press, origin, released: false }
-}
-
 /// Types `words` over `text`.
 fn play(text: &str, words: &[&str]) {
-    let mut host = Host::new(text);
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, text.as_bytes(), 10, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    if text.len() % 2 == 1 {
+        vim.set("foldmethod=indent foldlevel=0");
+    }
+    while vim.advance_folds(Rd(1)).unwrap().pending {}
+    let mut host = Host::with(vim, text);
     for word in words {
         // Other words find the folds as the edits left them, which is
         // what a macro's keys find.

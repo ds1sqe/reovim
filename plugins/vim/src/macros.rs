@@ -6,10 +6,10 @@
 //! not additional control characters promised to round-trip.
 
 use crate::visual::again::Size;
-use crate::{Effect, Fed, Key, Kind, Mode, Register, Vim};
+use crate::{Effect, Fed, Key, Kind, Mode, Pending, Register, Vim};
 use alloc::string::String;
 use alloc::vec::Vec;
-use reovim_client_api::origin;
+use reovim_client_api::{origin, resolver::Outcome};
 
 /// Maximum fed keys in one run; typed input starts a fresh budget.
 pub const BUDGET: usize = 100_000;
@@ -74,10 +74,6 @@ fn encode(keys: &[Key]) -> String {
             Key::CtrlEnter => '\u{e009}',
             Key::Tab => '\t',
             Key::Ctrl('?') => '\u{7f}',
-            // A terminal names `\`, `]`, `^` and `_` by these digits.
-            Key::Ctrl(c @ '4'..='7') => {
-                char::from_u32(u32::from(c) - 24).unwrap()
-            }
             Key::Ctrl(c) => char::from_u32(u32::from(c) & 31).unwrap(),
             Key::Backspace => '\u{e000}',
             Key::Left => '\u{e001}',
@@ -96,15 +92,46 @@ fn encode(keys: &[Key]) -> String {
     text
 }
 
-/// `count` in front of `keys`, in place of their own. A Visual change
-/// keeps its own behind it, as in nvim: `3Vd` and then `2.` is `23Vd`.
+/// `count` in front of `keys`, in place of their own before and after
+/// an operator. A Visual change keeps its own behind it, as in nvim:
+/// `3Vd` and then `2.` is `23Vd`.
 fn recount(keys: &mut Vec<Key>, count: usize) {
-    let own = keys.iter().take_while(|key| crate::is_digit(**key)).count();
+    let digits = |keys: &[Key]| {
+        keys.iter().take_while(|key| crate::is_digit(**key)).count()
+    };
+    let own = digits(keys);
     let selects =
         matches!(keys.get(own), Some(Key::Char('v' | 'V') | Key::Ctrl('v')));
-    let from = if selects { 0 } else { own };
+    if !selects {
+        keys.drain(..own);
+        let after = operator_end(keys);
+        // A `0` there is the motion.
+        if keys.get(after) != Some(&Key::Char('0')) {
+            keys.drain(after..after + digits(&keys[after..]));
+        }
+    }
     let count = alloc::format!("{count}");
-    keys.splice(..from, count.chars().map(Key::Char));
+    keys.splice(..0, count.chars().map(Key::Char));
+}
+
+/// As nvim, `.` after `"1p` puts from `"2`, and then from `"3`.
+fn next_register(keys: &mut [Key]) {
+    let own = keys.iter().take_while(|key| crate::is_digit(**key)).count();
+    if let [Key::Char('"'), Key::Char(name @ '1'..='8'), ..] = &mut keys[own..]
+    {
+        *name = char::from(*name as u8 + 1);
+    }
+}
+
+/// Where a register and an operator at the front of `keys` end.
+fn operator_end(keys: &[Key]) -> usize {
+    let named = if keys.first() == Some(&Key::Char('"')) { 2 } else { 0 };
+    let Some(Key::Char(first)) = keys.get(named) else { return 0 };
+    match first {
+        'd' | 'c' | 'y' | '>' | '<' => named + 1,
+        'g' => named + 2,
+        _ => 0,
+    }
 }
 
 fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
@@ -138,6 +165,16 @@ fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
         keys.push(key);
     }
     keys
+}
+
+/// Whether a pair that does nothing here is no refusal in Neovim: Esc,
+/// `<C-\><C-n>`, and the marks that are not kept here.
+pub fn is_quiet(first: char, key: Key) -> bool {
+    match (first, key) {
+        (_, Key::Esc) | ('\\', Key::Ctrl('n' | 'g')) => true,
+        ('m', Key::Char(c)) => c.is_ascii_digit() || "'`[]<>\"".contains(c),
+        _ => false,
+    }
 }
 
 impl Vim {
@@ -224,12 +261,44 @@ impl Vim {
         if count > 0 {
             recount(&mut keys, count);
         }
+        next_register(&mut keys);
+        if self.is_utf8() {
+            self.repeat.last.clone_from(&keys);
+        }
         self.repeat.first = true;
         Effect::Fed(Fed { keys: crate::coded(&keys), repeat: true })
     }
 
     pub(crate) const fn ring(&mut self) {
         self.bell = true;
+    }
+
+    /// A command is left before its end, and nothing waits any more.
+    pub(crate) fn given_up(&mut self) {
+        self.pending = Pending::default();
+        self.unrecorded();
+        self.keep_want = true;
+    }
+
+    /// `<C-\><C-n>`, and `<C-g>`, leave Insert as Esc does.
+    pub(crate) fn normal_prefix(&mut self, key: Key) -> Option<Outcome> {
+        let first = self.pending.key.take();
+        match key {
+            Key::Ctrl('\\') => {
+                self.pending.key = Some('\\');
+                Some(Outcome::Nothing)
+            }
+            Key::Ctrl('n' | 'g') if first == Some('\\') => Some(Outcome::Leave),
+            _ => None,
+        }
+    }
+
+    /// Ring for a command that is refused. As nvim, up and down go on
+    /// at the column wanted before it.
+    pub(crate) const fn declined(&mut self) -> Effect {
+        self.ring();
+        self.keep_want = true;
+        Effect::Nothing
     }
 
     /// Takes the bell raised by an unsuccessful command.
@@ -400,7 +469,7 @@ mod tests {
         ];
         assert_eq!(decode(encode(&keys).chars()), keys);
         assert_eq!(
-            decode(encode(&['4', '5', '6', '7'].map(Key::Ctrl)).chars()),
+            ['4', '5', '6', '7'].map(Key::control),
             ['\\', ']', '^', '_'].map(Key::Ctrl)
         );
         assert_eq!(

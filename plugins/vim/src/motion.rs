@@ -149,12 +149,24 @@ impl Vim {
         let cells = self.cells(start, self.window.cursor);
         let here = self.buffer_state.text[self.window.cursor..].chars().next();
         match here {
-            Some('\t')
-                if !matches!(self.mode, Mode::Insert | Mode::Replace) =>
-            {
+            Some('\t') if !self.at_first_cell() => {
                 next_cell(cells, '\t', self.tabstop()) - 1
             }
             _ => cells,
+        }
+    }
+
+    /// Whether a tab shows the cursor on its first cell: in Insert, and
+    /// at the low end of a selection.
+    const fn at_first_cell(&self) -> bool {
+        match self.mode {
+            Mode::Insert | Mode::Replace => true,
+            // A `.` takes as much again without a selection.
+            Mode::Visual(_) => {
+                !self.repeat.replaying
+                    && self.window.cursor <= self.window.anchor
+            }
+            _ => false,
         }
     }
 
@@ -221,23 +233,24 @@ impl Vim {
     }
 
     /// `$` with a count: `n - 1` lines down, then the last char, or
-    /// the line's end for an operator; a vertical motion after it
-    /// wants the end of its line too. With no line below, a count
-    /// fails, and its operator with it.
+    /// the line's end for an operator and in a selection; a vertical
+    /// motion after it wants the end of its line too. With no line
+    /// below, a count fails, and its operator with it.
     pub(crate) fn line_end_motion(&mut self, n: usize) -> Effect {
         let down = self.repeat(n - 1, |v| v.vertical(true));
+        self.keep_want = true;
         if n > 1 && down == Effect::Nothing {
             self.window.want = usize::MAX;
             return down;
         }
-        let to = if self.pending.running {
+        let past = self.pending.running || matches!(self.mode, Mode::Visual(_));
+        let to = if past {
             self.line_end(self.window.cursor)
         } else {
             self.last_char(self.window.cursor)
         };
         let end = self.go(to);
         self.window.want = usize::MAX;
-        self.keep_want = true;
         if down == Effect::Moved { down } else { end }
     }
 

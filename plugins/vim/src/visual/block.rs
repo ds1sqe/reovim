@@ -194,10 +194,12 @@ impl Vim {
             .zip(self.block_rows(shown))
             .map(|(line, row)| {
                 // A corner past its line's text shows one selected cell
-                // there, unless `$` moved the right edge.
+                // there. With `$` it must end at the left edge.
                 let corner = line == block.first || line == block.last;
                 let to_end = block.right == usize::MAX;
-                row.span(self, corner && !to_end && row.width() == 0)
+                let reached = row.left.cell == block.left;
+                let shown = corner && (!to_end || reached);
+                row.span(self, shown && row.width() == 0)
             })
             .collect()
     }
@@ -216,6 +218,13 @@ impl Vim {
         }
         text.pop();
         Register { text, kind: Kind::Block(width) }
+    }
+
+    /// The block's rows as a yank takes them.
+    pub(super) fn block_text(&self) -> String {
+        let block = self.corners();
+        let rows: Vec<_> = self.block_rows(block).collect();
+        self.block_register(block, &rows).text
     }
 
     pub(super) fn block_operate(&mut self, op: Operator, n: usize) -> Effect {
@@ -261,7 +270,7 @@ impl Vim {
         let effect = self.replace_block(rows, block.left, "");
         self.window.cursor = rows[0].left.at + rows[0].left.before;
         if op == Operator::Change {
-            self.begin_block_insert(block, false, self.window.cursor);
+            self.begin_block_insert(block, false, None, self.window.cursor);
         } else {
             self.clamp();
         }
@@ -327,6 +336,7 @@ impl Vim {
             self.buffer_state.text.replace_range(at..at + len, &edit.text);
         }
         self.joining = !edits.is_empty();
+        self.buffer_state.marks.in_place = self.joining;
         Effect::Edits(edits)
     }
 }
@@ -402,6 +412,8 @@ impl Vim {
             let effect = self.replace_block(&rows, block.left, &text);
             self.window.cursor = block_put_cursor(start, &text);
             self.clamp();
+            let ends = [start, self.window.cursor].map(|at| self.pos_at(at));
+            self.put_spans(ends.into());
             self.joining = false;
             return effect;
         }
@@ -412,6 +424,7 @@ impl Vim {
         }
         self.window.cursor = self.line_at(block.last).unwrap_or(start);
         let put = self.paste_lines(true, 1, &text);
+        self.put_ended(&put);
         one_change(removed, put)
     }
 
@@ -424,6 +437,7 @@ impl Vim {
         n: usize,
     ) -> Effect {
         let put = self.paste_block(false, n, text, width);
+        self.put_ended(&put);
         one_change(removed, put)
     }
 }

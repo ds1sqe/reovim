@@ -10,7 +10,7 @@ use crate::operator::{Extent, Span};
 /// apart: on a char of the same line, on the line's end, which is a
 /// place of its own, or on the line after.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Step {
+pub enum Step {
     Char,
     End,
     Line,
@@ -68,7 +68,7 @@ impl Vim {
 
     /// nvim's `inc`: one char on, a line's end being a place of its
     /// own; `None` past the last line.
-    fn inc(&self, at: usize) -> Option<(usize, Step)> {
+    pub(crate) fn inc(&self, at: usize) -> Option<(usize, Step)> {
         if at >= self.buffer_state.text.len() {
             return None;
         }
@@ -84,7 +84,7 @@ impl Vim {
 
     /// nvim's `incl`: `inc`, and over the end of a line that has
     /// chars on it, so a run of blanks holds one newline per line.
-    fn incl(&self, at: usize) -> Option<usize> {
+    pub(crate) fn incl(&self, at: usize) -> Option<usize> {
         match self.inc(at)? {
             (next, Step::End) => Some(self.inc(next)?.0),
             (next, _) => Some(next),
@@ -93,7 +93,7 @@ impl Vim {
 
     /// nvim's `dec`: one char back, a line's end being a place of
     /// its own; `true` when it crossed onto the line before.
-    fn dec(&self, at: usize) -> Option<(usize, bool)> {
+    pub(crate) fn dec(&self, at: usize) -> Option<(usize, bool)> {
         let start = self.line_start(at);
         if at > start {
             return Some((self.prev_char(at), false));
@@ -103,7 +103,7 @@ impl Vim {
 
     /// nvim's `decl`: `dec`, and over the end of a line that has
     /// chars on it; `true` when it stopped on a line's end.
-    fn decl(&self, at: usize) -> Option<(usize, bool)> {
+    pub(crate) fn decl(&self, at: usize) -> Option<(usize, bool)> {
         let (back, crossed) = self.dec(at)?;
         if crossed && back > self.line_start(back) {
             return self.dec(back);
@@ -113,7 +113,7 @@ impl Vim {
 
     /// nvim's `cls` is zero: a blank, which a line's end and the
     /// text's end are too.
-    fn blank_at(&self, at: usize) -> bool {
+    pub(crate) fn blank_at(&self, at: usize) -> bool {
         matches!(self.char_at(at), None | Some(' ' | '\t' | '\n'))
     }
 
@@ -211,7 +211,7 @@ impl Vim {
     /// One count more onto a word object, as nvim's `current_word`
     /// loop takes it: the word after, or the blanks after the word.
     /// The end, and whether the char there belongs to the object.
-    fn grown(
+    pub(crate) fn grown(
         &self,
         at: usize,
         big: bool,
@@ -251,7 +251,12 @@ impl Vim {
     /// before when none follow; on blanks `aw` is the blanks with
     /// the word after them, which may be lines away. Each further
     /// count takes a word or a run of blanks in turn.
-    fn word_object(&self, inner: bool, big: bool, n: usize) -> Option<Span> {
+    pub(crate) fn word_object(
+        &self,
+        inner: bool,
+        big: bool,
+        n: usize,
+    ) -> Option<Span> {
         let include = !inner;
         let mut start = self.back_in_line(self.window.cursor, big);
         let take_before = include && !self.blank_at(start);
@@ -300,7 +305,7 @@ impl Vim {
             };
         let mut start = back
             .and_then(|at| self.opener_before(at, open, close))
-            .or_else(|| self.opener_after(open))?;
+            .or_else(|| self.opener_after(self.window.cursor, open, close))?;
         for _ in 1..n {
             let out = start.checked_sub(1)?;
             start = self.opener_before(out, open, close)?;
@@ -332,7 +337,12 @@ impl Vim {
     }
 
     /// The `open` before `at` that no `close` between answers.
-    fn opener_before(&self, at: usize, open: u8, close: u8) -> Option<usize> {
+    pub(crate) fn opener_before(
+        &self,
+        at: usize,
+        open: u8,
+        close: u8,
+    ) -> Option<usize> {
         let bytes = self.buffer_state.text.as_bytes();
         let mut at = at;
         let mut depth = 0usize;
@@ -344,17 +354,32 @@ impl Vim {
         Some(at)
     }
 
-    /// The first `open` at or after the cursor, however far.
-    fn opener_after(&self, open: u8) -> Option<usize> {
-        let rest = &self.buffer_state.text.as_bytes()
-            [self.window.cursor.min(self.buffer_state.text.len())..];
-        rest.iter()
-            .position(|byte| *byte == open)
-            .map(|at| self.window.cursor + at)
+    /// The first `open` past `at`, however far, that no `close` between
+    /// answers.
+    pub(crate) fn opener_after(
+        &self,
+        at: usize,
+        open: u8,
+        close: u8,
+    ) -> Option<usize> {
+        let bytes = self.buffer_state.text.as_bytes();
+        let mut depth = 0_usize;
+        let next = |byte: &u8| {
+            let found = *byte == open && depth == 0;
+            depth += usize::from(*byte == close);
+            depth -= usize::from(*byte == open && !found);
+            found
+        };
+        Some(at + 1 + bytes.get(at + 1..)?.iter().position(next)?)
     }
 
     /// The `close` answering the `open` at `start`.
-    fn closer_after(&self, start: usize, open: u8, close: u8) -> Option<usize> {
+    pub(crate) fn closer_after(
+        &self,
+        start: usize,
+        open: u8,
+        close: u8,
+    ) -> Option<usize> {
         let bytes = self.buffer_state.text.as_bytes();
         let mut at = start + 1;
         let mut depth = 1usize;
