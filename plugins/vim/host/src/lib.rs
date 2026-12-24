@@ -150,7 +150,6 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Module,
     Rd, Reply, Rights,
 };
-use reovim_sdk::path;
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, decode, encode, ops, progress};
 use reovim_search_api::{ENTRY, entries, search};
@@ -469,6 +468,7 @@ pub struct Editor {
     root: Cell<Option<Rd>>,
     cwd: Cell<Option<Rd>>,
     home_directory: RefCell<Option<String>>,
+    host_name: RefCell<Option<String>>,
     /// Where a line of the shell's typed on the `:` line stands: the
     /// mirror of the directory the Client started in, which `:cd`
     /// moves and `:pwd` says.
@@ -2729,8 +2729,7 @@ impl Editor {
         if name == "#" {
             return self.switched(ctx, Switch::Alternate, bang);
         }
-        let home = self.home_directory.borrow();
-        let name = path::expand_home(name, home.as_deref());
+        let Some(name) = self.typed_here(ctx, name) else { return Ok(()) };
         let result = match self.typed_target(ctx, &name) {
             Ok(Some((target, locator))) => {
                 self.opening(ctx, target, bang, locator)

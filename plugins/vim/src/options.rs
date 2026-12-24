@@ -138,6 +138,9 @@ pub static OPTIONS: &[OptionSpec] = &[
     search!(smartcase, "scs"),
     search!(hlsearch, "hls"),
     search!(vi, ""),
+    search!(pointhost, ""),
+    search!(pointrelative, ""),
+    search!(pointtext, ""),
     OptionSpec {
         name: "leader",
         short: "",

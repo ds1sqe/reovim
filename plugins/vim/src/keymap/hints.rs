@@ -210,6 +210,7 @@ fn group_name<'a>(
         ([], "u") => Some("ui"),
         ([], "w") => Some("windows"),
         ([Key::Char('g')], "h") => Some("hunks"),
+        ([Key::Char('t')], "r") => Some("copied reference"),
         _ => None,
     }
 }

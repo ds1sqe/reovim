@@ -155,6 +155,10 @@ pub fn config() -> Result<String, Error> {
     Err(Error::Unsupported)
 }
 
+pub fn host() -> Result<String, Error> {
+    Err(Error::Unsupported)
+}
+
 pub fn work() -> Result<String, Error> {
     Err(Error::Unsupported)
 }

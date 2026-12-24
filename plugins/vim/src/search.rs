@@ -30,6 +30,12 @@ pub struct Options {
     /// `:set vi`: nvim's way wherever reovim's default has one of its
     /// own, which is every row of [`crate::DIVERGENCES`].
     pub vi: bool,
+    /// What a copied reference has: the host in front.
+    pub pointhost: bool,
+    /// The path from where the editor stands.
+    pub pointrelative: bool,
+    /// The selected lines under it.
+    pub pointtext: bool,
 }
 
 /// The last search: its pattern, its direction, and whether `:noh`

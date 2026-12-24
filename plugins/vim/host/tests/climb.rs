@@ -334,3 +334,20 @@ fn a_place_after_a_climb_from_no_directory_says_why() {
         assert_eq!(at(&it), "/here/c:1");
     }
 }
+
+#[test]
+fn a_place_after_a_climb_behind_a_host_is_on_that_host() {
+    let mut it = long();
+    it.editor.set_host_name(Some("x1c".into()));
+    it.editor.set_home_directory(Some("/here".into()));
+    it.rig.file("here/read", b"x1c:~/lo/../a:12-14\n");
+    let typed = ":e x1c:~/lo/../a:12-14<CR>";
+    for keys in [typed, ":e read<CR>gF", ":e read<CR>gd"] {
+        it.go(keys);
+        assert_eq!(at(&it), "/other/a:12-14", "{keys}");
+        it.go("<Esc>");
+    }
+    it.go(":e x1c:~/nodir/../a:3<CR>");
+    let row = reovim_rig::said(&mut it.tui);
+    assert!(row.contains("no directory before \"..\""), "{row}");
+}

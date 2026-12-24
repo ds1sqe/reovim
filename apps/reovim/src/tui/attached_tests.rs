@@ -261,3 +261,21 @@ fn only_relative_names_need_a_working_directory() {
         assert_eq!(fail, Some(said));
     }
 }
+
+#[test]
+fn a_host_in_front_is_this_one_or_refused() {
+    let place = Place::new("host");
+    let (work, a) = (place.native("here"), place.native("here/a"));
+    let typed = |file: &str| {
+        native(Some("/none"), file, Some(&work)).map_err(|e| e.to_string())
+    };
+    let own = reovim_host::dirs::host().unwrap();
+    assert_eq!(typed(&format!("{own}:~/a:3")), Ok(format!("{a}:3")));
+    assert_eq!(typed(&format!("({own}:{a}:3.1-2)")), Ok(format!("{a}:3.1-2")));
+    symlink("../other", place.0.join("here/lo")).unwrap();
+    std::fs::write(place.0.join("b"), "b").unwrap();
+    let climbed = format!("{}:3", place.native("b"));
+    assert_eq!(typed(&format!("{own}:~/lo/../b:3")), Ok(climbed));
+    let said = "\"~/a:3\" is on the host no.such.host";
+    assert_eq!(typed("no.such.host:~/a:3"), Err(said.into()));
+}

@@ -83,7 +83,11 @@ fn every_boolean_cell_supports_on_off_toggle_query_and_reset() {
         let cell = format!("options/{name}");
         let set = |word: &str| {
             it.editor.line(&ctx, &format!("set {word}")).unwrap();
-            it.editor.message()
+            let row = it.editor.message();
+            // The reference follows what sets how it is copied.
+            let own =
+                row.split_once(", ").filter(|_| name.starts_with("point"));
+            own.map_or(row.as_str(), |(own, _)| own).to_owned()
         };
         set(&format!("{name}&"));
         let default = common::cat(&it.host, &cell);

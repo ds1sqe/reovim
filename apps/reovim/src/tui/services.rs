@@ -52,6 +52,7 @@ pub(super) fn editor(
 ) -> Rc<Editor> {
     let editor = init.map_or_else(Editor::new, Editor::with_init);
     editor.set_home_directory(home);
+    editor.set_host_name(reovim_host::dirs::host().ok());
     editor.observe_startup(crate::startup::observer());
     editor.hold_init(true);
     // Long work goes on between frames, each as long as one at 60 a second.

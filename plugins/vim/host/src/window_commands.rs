@@ -397,6 +397,8 @@ impl Editor {
         if path == "#" {
             return self.window_alternate(ctx, ask);
         }
+        let Some(path) = self.typed_here(ctx, path) else { return Ok(None) };
+        let path = path.as_str();
         let Some((target, locator)) = self.typed_target(ctx, path)? else {
             return self.window_missing(ctx, path, ask);
         };

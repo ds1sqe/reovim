@@ -27,6 +27,19 @@ pub fn config() -> Result<String, Error> {
     backend::config()
 }
 
+/// The name this machine has on its network, as `hostname` prints it.
+///
+/// ```no_run
+/// println!("on {}", reovim_host::dirs::host()?);
+/// # Ok::<(), reovim_host::Error>(())
+/// ```
+///
+/// # Errors
+/// `NotFound` when it has none in UTF-8; `Unsupported` without a backend.
+pub fn host() -> Result<String, Error> {
+    backend::host()
+}
+
 /// The working directory.
 ///
 /// # Errors

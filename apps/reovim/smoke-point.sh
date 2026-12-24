@@ -46,6 +46,22 @@ if [[ "$tool" == yes ]]; then
 else
     printf 'smoke.sh: no clipboard tool on PATH; <Leader>y not checked\n'
 fi
+# The host in front, by keys, and back in a shell.
+host="$(uname -n)"
+keys point 1 2 G '\' t r h
+shown point 'pointhost: on' bottom
+if [[ "$tool" == yes ]]; then
+    keys point '\' y
+    clipboard_equals "$pself/dev/clipboard" "$host:$DIR/point/README.md:12"
+fi
+start hosted "$DIR" "$BIN $host:$DIR/point/README.md:12"
+shown hosted 'README.md  12:'
+keys hosted : q Enter
+ended hosted
+if refused="$("$BIN" "no.such.host:~/a:3" 2>&1)"; then
+    fail 'a file on another host was opened'
+fi
+[[ "$refused" == *'is on the host no.such.host'* ]] || fail "$refused"
 keys point : q Enter
 ended point
 [[ "$ENDED" == 0 ]] || fail "the point pane did not quit"

@@ -24,7 +24,7 @@ optional = true
 [dependencies.rustix]
 version = "=1.1.4"
 default-features = false
-features = ["fs", "std", "stdio", "termios"]
+features = ["fs", "std", "stdio", "system", "termios"]
 optional = true
 
 [[test]]

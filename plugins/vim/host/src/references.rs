@@ -46,6 +46,17 @@ impl Editor {
         self.home_directory.replace(home.filter(|h| h.starts_with('/')));
     }
 
+    /// Supply the name of the host that has the files being edited. Without
+    /// one, no copied reference has a host.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.set_host_name(Some("x1c".into()));
+    /// ```
+    pub fn set_host_name(&self, host: Option<String>) {
+        self.host_name.replace(host);
+    }
+
     /// Have `source` open at `locator` when it is first shown.
     ///
     /// ```
@@ -194,8 +205,11 @@ impl Editor {
             return Ok(true);
         }
         let source = self.vim.borrow().window_source(window)?;
-        let home = self.home_directory.borrow();
-        let name = path::expand_home(target, home.as_deref());
+        let Some(name) = self.name_here(target, |name| {
+            self.document_target(ctx, source, name, strict) != Ok(None)
+        }) else {
+            return Ok(true);
+        };
         if matches!(reference, Reference::Jump(_))
             && source.is_none()
             && let Some(line) = self.own_jump_line(window, &name)?
@@ -328,6 +342,39 @@ impl Editor {
             return Ok(first);
         }
         if file_first { here() } else { beside() }
+    }
+
+    /// The name `typed` has on this host, from the root if it was from the
+    /// home directory. The host in front goes unless something is `found` by
+    /// the name with it; `None`, and said, if that is another host.
+    fn name_here(
+        &self,
+        typed: &str,
+        found: impl FnOnce(&str) -> bool,
+    ) -> Option<String> {
+        let hosted = reference::hosted(typed).filter(|_| !found(typed));
+        let own = self.host_name.borrow();
+        let own = own.as_deref().unwrap_or_default();
+        let name = match hosted {
+            Some((host, path)) if !host.eq_ignore_ascii_case(own) => {
+                self.fails(&format!("\"{path}\" is on the host {host}"));
+                return None;
+            }
+            Some((_, path)) => path,
+            None => typed,
+        };
+        let home = self.home_directory.borrow();
+        Some(path::expand_home(name, home.as_deref()).into())
+    }
+
+    /// [`Self::name_here`] of a name typed on the `:` line.
+    pub(super) fn typed_here(
+        &self,
+        ctx: &dyn Calls,
+        typed: &str,
+    ) -> Option<String> {
+        let found = |name: &str| self.typed_target(ctx, name) != Ok(None);
+        self.name_here(typed, found)
     }
 
     /// What a typed reference names from where the editor stands.

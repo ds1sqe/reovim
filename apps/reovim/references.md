@@ -50,8 +50,29 @@ Both keys run `point`. Without `-yank` it only shows the reference:
 | `-relative` | the path from where the editor stands |
 | `-text` | the selected lines under the reference |
 | `-yank` | to the clipboard and the unnamed register |
+| `-host` | the host's name in front, as in `x1c:~/a.rs:12` |
 
 `:bind <Leader>r point -yank -relative` makes a key of any combination.
+
+To change what both keys copy, set an option. A flag still adds its part for
+one call. After each key the last row shows the cursor's reference as it will
+be copied:
+
+| Key | Option | Same as |
+|---|---|---|
+| `<Leader>trh` | `pointhost` | `-host` |
+| `<Leader>trr` | `pointrelative` | `-relative` |
+| `<Leader>trt` | `pointtext` | `-text`, where lines are selected |
+
+`set pointhost` in the init file keeps it. With a host the path is written
+from `~` or `/`, whatever `pointrelative` says.
+
+## Between hosts
+
+`x1c:~/a.rs:12` is a place on the host `x1c`, as `scp` spells it: what follows
+the first colon starts with `/` or `~/`. The name is the one `hostname`
+prints. On that host the reference opens as if it had none. On another one
+nothing is opened, and the editor says which host has the file.
 
 ## Open one from outside
 

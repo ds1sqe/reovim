@@ -153,10 +153,13 @@ reovim_sdk::declare! {
     /// resolve through [`crate::Vim::lines_of`] — a selection's is
     /// put on the line as `'<,'>` text, as `binding` and the `:`
     /// prompt both do, not read here at all.
-    api point ver 1 {
+    /// `host`, `relative` and `text` add to what the options of the
+    /// same names have set.
+    api point ver 2 {
     }
     record Args {
-        address: utf8(256), col: bool, relative: bool, yank: bool, text: bool
+        address: utf8(256), col: bool, relative: bool, yank: bool, text: bool,
+        host: bool
     }
 }
 

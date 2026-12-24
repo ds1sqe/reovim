@@ -11,7 +11,7 @@ use reovim_kernel_interface::Rights;
 
 use super::{
     Calls, EDITOR_PREFIX, Error, Fail, Names, ROOT, Remote, cell, expand_home,
-    find, located, ops, run, terminal_input, under, wake,
+    find, hosted, located, ops, run, terminal_input, under, wake,
 };
 
 const MIRROR: &str = "/module/fs/root";
@@ -79,11 +79,23 @@ pub fn native(
         Ok::<_, Fail>(path.filter(|path| Path::new(path).exists()))
     };
     Ok(match find(file, there)? {
-        None => absolute(work, file, home)?,
+        None => match here(file)? {
+            path if path == file => absolute(work, file, home)?,
+            path => native(work, path, home)?,
+        },
         Some((path, "")) => path,
         Some((path, heading)) if heading.starts_with('#') => path + heading,
         Some((path, locator)) => format!("{path}:{locator}"),
     })
+}
+
+/// `file` without this host's name in front, for a name nothing has.
+fn here(file: &str) -> Result<&str, Fail> {
+    let Some((host, path)) = hosted(file) else { return Ok(file) };
+    if reovim_host::dirs::host()?.eq_ignore_ascii_case(host) {
+        return Ok(path);
+    }
+    Err(Fail::Cli(format!("\"{path}\" is on the host {host}")))
 }
 
 /// The absolute path of `file`: `..` is what the system finds there,

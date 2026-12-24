@@ -173,6 +173,7 @@ fn point_search_goto_and_plain_values_keep_their_effects() {
             ("relative", Value::Bool(true)),
             ("yank", Value::Bool(false)),
             ("text", Value::Bool(false)),
+            ("host", Value::Bool(false)),
         ],
     );
     assert_eq!(locator, ok(text("file:2")));

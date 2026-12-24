@@ -535,6 +535,7 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
             "text" if name == "point" => {
                 Value::Bool(flagged(prefix, "--text", 't'))
             }
+            "host" => Value::Bool(flagged(prefix, "--host", 'h')),
             _ => Value::Utf8(tail.into()),
         };
         values.push((field.name.clone(), value));
@@ -547,14 +548,14 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
 
 fn short_point_flags(flag: &str) -> Option<&str> {
     flag.strip_prefix('-').filter(|word| {
-        !word.is_empty() && word.chars().all(|c| "cryt".contains(c))
+        !word.is_empty() && word.chars().all(|c| "cryth".contains(c))
     })
 }
 
 fn point_flags(flags: &str) -> bool {
     flags.split_whitespace().all(|flag| {
         let long = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-'));
-        matches!(long, Some("col" | "relative" | "yank" | "text"))
+        matches!(long, Some("col" | "relative" | "yank" | "text" | "host"))
             || short_point_flags(flag).is_some()
     })
 }

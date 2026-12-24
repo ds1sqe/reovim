@@ -4,6 +4,7 @@
 //! existing effect and validation paths.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
@@ -309,14 +310,23 @@ impl Editor {
         _: Rd,
         args: point::Args,
     ) -> Result<String, Error> {
-        let point::Args { address, col, relative, yank, text } = args;
+        let point::Args { address, col, relative, yank, text, host } = args;
         let range = match addressed(&self.vim, &address) {
             Ok(range) => range,
             Err(text) => return Ok(text),
         };
+        let host = self.host_in_front(host);
+        let host = host.as_deref();
         if let Some(paths) = self.directory_paths(ctx, range)? {
-            return self.directory_point(ctx, paths, yank, address == "'<,'>");
+            let paths: Vec<_> =
+                paths.lines().map(|path| with_host(host, path)).collect();
+            let visual = address == "'<,'>";
+            return self.directory_point(ctx, paths.join("\n"), yank, visual);
         }
+        // Another host does not know where this editor stands.
+        let relative =
+            host.is_none() && (relative || self.sets("pointrelative"));
+        let text = text || (range.is_some() && self.sets("pointtext"));
         let Some(path) = self.wherever(ctx, relative)? else {
             self.fails(crate::E32);
             return Ok(crate::E32.into());
@@ -331,6 +341,7 @@ impl Editor {
             self.home_directory.borrow().as_deref(),
             locator,
         );
+        let point = with_host(host, &point);
         if !text && !yank {
             return Ok(point);
         }
@@ -356,6 +367,35 @@ impl Editor {
         self.says(&row);
         self.write_clipped(ctx)?;
         Ok(self.message())
+    }
+
+    /// The name to put in front of a reference, if asked for.
+    fn host_in_front(&self, asked: bool) -> Option<String> {
+        let host = self.host_name.borrow();
+        host.clone().filter(|_| asked || self.sets("pointhost"))
+    }
+
+    fn sets(&self, option: &str) -> bool {
+        self.vim.borrow().shown(option).as_deref() == Some("1\n")
+    }
+
+    /// The cursor's reference as it would be copied, after a change to how.
+    pub(crate) fn point_sample(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<Option<String>, Error> {
+        if self.wherever(ctx, false)?.is_none() {
+            return Ok(None);
+        }
+        let args = point::Args {
+            address: String::new(),
+            col: false,
+            relative: false,
+            yank: false,
+            text: false,
+            host: false,
+        };
+        self.point(ctx, crate::NONE, args).map(Some)
     }
 
     fn directory_point(
@@ -468,6 +508,13 @@ impl Editor {
     ) -> Result<String, Error> {
         self.set_options(ctx, &args.options)
     }
+}
+
+fn with_host(host: Option<&str>, reference: &str) -> String {
+    host.map_or_else(
+        || reference.into(),
+        |host| alloc::format!("{host}:{reference}"),
+    )
 }
 
 /// `address`'s lines, `None` for an empty one — `:global`'s own

@@ -93,7 +93,7 @@ fn help_point_says_its_flags() {
     assert_eq!(
         said(&mut tui),
         concat!(
-            "point [-col] [-relative] [-yank] [-text]  ",
+            "point [-col] [-relative] [-yank] [-text] [-host]  ",
             "Print the current point or selected range as a locator."
         )
     );
@@ -399,4 +399,95 @@ fn typed_lines_are_lines_beside_a_selection_of_characters() {
     let (_rig, mut tui, _host) = plain("point-typed-lines");
     typed(&mut tui, "12G2lvjj<Esc>:12,14point<CR>");
     assert_eq!(said(&mut tui), "/README.md:12-14");
+}
+
+/// An editor of the host `x1c` over `README.md`, `/home` its home.
+fn on_x1c(test: &str) -> (Rig, Tui, Rc<Host>) {
+    let rig = Rig::new(test);
+    std::fs::create_dir(rig.dir().join("home")).unwrap();
+    rig.file("README.md", &twenty());
+    rig.file("home/notes.md", &twenty());
+    let host = rig.utilities();
+    let editor = Editor::new();
+    editor.set_home_directory(Some("/home".into()));
+    editor.set_host_name(Some("x1c".into()));
+    let table = common::one(editor);
+    let tui = opened(&host, table, rig.clipping(), "", Some("README.md"), None)
+        .unwrap();
+    (rig, tui, host)
+}
+
+#[test]
+fn keys_set_what_a_copied_reference_has_and_the_row_shows_it() {
+    let (rig, mut tui, host) = on_x1c("point-parts");
+    typed(&mut tui, ":cd home<CR>:e notes.md<CR>3G");
+    typed(&mut tui, "<Space>trr");
+    assert_eq!(said(&mut tui), "pointrelative: on, notes.md:3");
+    typed(&mut tui, "<Space>y");
+    assert_eq!(rig.clipboard(), b"notes.md:3");
+    // The other host does not know where this editor stands.
+    typed(&mut tui, "<Space>trh");
+    assert_eq!(said(&mut tui), "pointhost: on, x1c:~/notes.md:3");
+    typed(&mut tui, ":e /README.md<CR>12GV2j<Space>y");
+    assert_eq!(rig.clipboard(), b"x1c:/README.md:12-14");
+    typed(&mut tui, "<Space>trt");
+    assert_eq!(said(&mut tui), "pointtext: on, x1c:/README.md:12");
+    typed(&mut tui, "V<Space>y");
+    let fenced = b"x1c:/README.md:12\n```markdown\nline-12\n```";
+    assert_eq!(rig.clipboard(), fenced);
+    // The cursor alone selects no text to copy.
+    typed(&mut tui, "<Space>y");
+    assert_eq!(rig.clipboard(), b"x1c:/README.md:12");
+    // What a script reads does not follow the person's choice.
+    assert_eq!(cat(&host, "point"), "/README.md:12\n");
+    typed(&mut tui, "<Space>trh");
+    assert_eq!(said(&mut tui), "pointhost: off, ../README.md:12");
+}
+
+#[test]
+fn a_flag_puts_the_host_in_front_for_one_call() {
+    let (_rig, mut tui, _host) = on_x1c("point-host-flag");
+    for flags in ["-host", "-h", "-host -relative", "-hr"] {
+        typed(&mut tui, &format!(":point {flags}<CR>"));
+        assert_eq!(said(&mut tui), "x1c:/README.md:1", "{flags}");
+    }
+    typed(&mut tui, ":point<CR>");
+    assert_eq!(said(&mut tui), "/README.md:1");
+}
+
+#[test]
+fn a_reference_with_a_host_opens_on_that_host_alone() {
+    let (rig, mut tui, host) = on_x1c("point-host-open");
+    rig.file("read", b"(x1c:~/notes.md:3.2-4).\n");
+    for keys in
+        [":e x1c:~/notes.md:3.2-4<CR>", ":e read<CR>gF", ":e read<CR>gd"]
+    {
+        typed(&mut tui, keys);
+        assert_eq!(cat(&host, "mode"), "visual\n", "{keys}");
+        assert_eq!(cat(&host, "point").trim(), "~/notes.md:3.2-4", "{keys}");
+        typed(&mut tui, "<Esc>:e README.md<CR>");
+    }
+    rig.file("read", b"srv:~/notes.md:3\n");
+    typed(&mut tui, ":e read<CR>");
+    for keys in [
+        ":e srv:~/notes.md:3<CR>",
+        ":split srv:~/notes.md:3<CR>",
+        ":tabnew srv:~/notes.md:3<CR>",
+        "gF",
+        "gd",
+    ] {
+        typed(&mut tui, keys);
+        let row = said(&mut tui);
+        assert_eq!(row, "\"~/notes.md:3\" is on the host srv", "{keys}");
+        assert_eq!(cat(&host, "point").trim(), "/read:1", "{keys}");
+    }
+}
+
+#[test]
+fn a_file_with_a_colon_in_its_name_is_no_host() {
+    let (rig, mut tui, host) = on_x1c("point-host-file");
+    std::fs::create_dir(rig.dir().join("srv:")).unwrap();
+    rig.file("srv:/a", b"here\n");
+    typed(&mut tui, ":e srv:/a:1<CR>");
+    assert_eq!(cat(&host, "point").trim(), "/srv:/a:1");
 }

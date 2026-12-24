@@ -155,6 +155,34 @@ pub fn split(name: &str) -> (&str, Option<&str>) {
     placed.unwrap_or_else(|| reovim_sdk::path::split(name))
 }
 
+/// `name` without the quotes, brackets or arrow in front of it.
+fn unwrapped(name: &str) -> &str {
+    let bare = name.trim_start();
+    let bare = bare.strip_prefix("-->").unwrap_or(bare);
+    bare.trim_start_matches(|c: char| " `'\"([<{*".contains(c))
+}
+
+/// The host in front of a reference, and the reference on that host.
+///
+/// `scp` spells it so: what follows the first colon starts with `/` or
+/// `~/`. A file here may have such a name, so look that up first.
+///
+/// ```
+/// use reovim_client_api::reference::hosted;
+/// assert_eq!(hosted("x1c:~/a.md:12"), Some(("x1c", "~/a.md:12")));
+/// assert_eq!(hosted("a.md:12"), None);
+/// assert_eq!(hosted("https://x1c/a"), None);
+/// ```
+#[must_use]
+pub fn hosted(name: &str) -> Option<(&str, &str)> {
+    let (host, path) = unwrapped(name).split_once(':')?;
+    let named = !host.is_empty()
+        && !host.contains(|c: char| c == '/' || c.is_whitespace());
+    let rooted = path.starts_with("~/")
+        || (path.starts_with('/') && !path.starts_with("//"));
+    (named && rooted).then_some((host, path))
+}
+
 /// What `open` finds for the reference `name`, and the locator in it.
 ///
 /// A file whose own name is `name` wins, then the path [`split`] reads,
@@ -177,10 +205,7 @@ pub fn find<'a, T, E>(
     if let Some(found) = open(name)? {
         return Ok(Some((found, "")));
     }
-    let bare = name.trim_start();
-    let bare = bare.strip_prefix("-->").unwrap_or(bare);
-    let bare = bare.trim_start_matches(|c: char| " `'\"([<{*".contains(c));
-    let paths = [name, bare]
+    let paths = [name, unwrapped(name)]
         .into_iter()
         .flat_map(|name| [split(name), reovim_sdk::path::split(name)]);
     for (path, locator) in paths {

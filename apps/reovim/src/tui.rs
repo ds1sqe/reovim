@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::present::Stage;
 use reovim_client::{Calls, Error, Fault, Host};
-use reovim_client_api::reference::find;
+use reovim_client_api::reference::{find, hosted};
 use reovim_client_api::{BAR, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};

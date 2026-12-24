@@ -557,6 +557,12 @@ fn config_of(xdg: Option<String>, home: Option<String>) -> Option<String> {
     })
 }
 
+pub fn host() -> Result<String, Error> {
+    let uname = rustix::system::uname();
+    let name = uname.nodename().to_str().ok().filter(|name| !name.is_empty());
+    name.map(String::from).ok_or(Error::NotFound)
+}
+
 pub fn is_tty() -> bool {
     std::io::stdin().is_terminal()
 }

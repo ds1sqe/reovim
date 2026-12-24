@@ -41,6 +41,12 @@ impl Editor {
             self.fails(&error);
             return Ok(error);
         }
+        if origin.is_none()
+            && !self.initializing.get()
+            && rows.iter().any(|row| row.starts_with("point"))
+        {
+            rows.extend(self.point_sample(ctx)?);
+        }
         Ok(if self.initializing.get() {
             String::new()
         } else {
