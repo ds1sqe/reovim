@@ -18,6 +18,8 @@ mod lost_file;
 mod syncing;
 #[path = "theirs.rs"]
 mod theirs;
+#[path = "told.rs"]
+mod told;
 #[path = "undone.rs"]
 mod undone;
 

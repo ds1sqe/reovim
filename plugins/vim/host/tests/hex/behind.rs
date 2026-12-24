@@ -4,7 +4,7 @@ use super::{Change, KEPT, Scene, Step, View, completed, first, peer};
 
 const VIEWS: [View; 3] = [View::Text, View::Hex, View::Paged];
 const W12: &str = "W12: changed in another Client";
-const OVER: &str = "written over edits elsewhere: u shows them";
+pub const OVER: &str = "written over edits elsewhere: u shows them";
 
 /// The keys with which another Client opens the view and edits a byte.
 fn opening(view: View) -> String {
@@ -345,6 +345,21 @@ fn a_forced_write_asks_again_after_another_edit_elsewhere() {
     completed(&host, &mut tui, "rQ");
     asks(&mut scene, ":wq!<CR>", "again");
     assert_eq!(scene.go(":wq!<CR>"), Step::Quit(0));
+    assert_eq!(scene.rig.disk("f"), b"Mou\n");
+}
+
+/// `:checktime` told of the newest one, so the write goes over it at once.
+#[test]
+fn a_forced_write_after_checktime_does_not_ask_again() {
+    let mut scene = View::Text.open();
+    let (host, mut tui) = peer(&scene);
+    completed(&host, &mut tui, "rP");
+    scene.go("rM");
+    completed(&host, &mut tui, "rQ");
+    scene.go(":checktime<CR>");
+    assert!(scene.editor.message().starts_with("W12: Warning: File"));
+    scene.go(":w!<CR>");
+    assert_eq!(scene.editor.message(), OVER);
     assert_eq!(scene.rig.disk("f"), b"Mou\n");
 }
 

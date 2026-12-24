@@ -195,7 +195,11 @@ impl Editor {
                 Ok(Checked::Current) => None,
                 _ => in_place(ctx, item.source)?,
             };
-            report.record(&item.path, &checked, place);
+            report.record((&item.path, item.draft), &checked, place);
+        }
+        if let Some(draft) = report.told {
+            self.tells(ctx, draft);
+            self.told_now(ctx, draft);
         }
         let message = report.warning.unwrap_or(report.message);
         match listing? {
@@ -842,16 +846,21 @@ enum Checked {
 struct Report {
     message: String,
     warning: Option<String>,
+    /// The draft whose changed file the warning names.
+    told: Option<Rd>,
 }
 
 impl Report {
     /// `place`: what is in the place of the file now.
     fn record(
         &mut self,
-        path: &str,
+        (path, draft): (&str, Rd),
         result: &Result<Checked, Error>,
         place: Option<&str>,
     ) {
+        if place.is_some() || result.is_err() {
+            self.told = None;
+        }
         if let Some(place) = place {
             self.warning = Some(format!("\"{path}\" is {place}"));
             return;
@@ -862,6 +871,7 @@ impl Report {
                 self.message = format!("\"{path}\" changed {place}, reloaded");
             }
             Ok(Checked::Kept) | Err(Error::Stale) => {
+                self.told = Some(draft);
                 self.warning = Some(format!(
                     "W12: Warning: File \"{path}\" has changed and the \
                      buffer was changed in Vim as well"

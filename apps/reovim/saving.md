@@ -28,11 +28,16 @@ recovered your edits. The buffer keeps its modified mark.
 
 ## A file another program has changed
 
-`:w` refuses to write over a file that another program has changed since
-it was read, from the text and from a view that `:mount hex` shows. Your
-edits stay in the buffer. `:w!` writes them over the file and `:e!` loads
-the file again. The editor compares the file, its size and its time, so a
-file saved again with the same bytes counts as changed.
+`:w` refuses to write over a file that another program has changed since it
+was read, from the text and from a view that `:mount hex` shows. Your edits
+stay in the buffer. `:w!` writes them over the file and `:e!` loads the
+file again. If no row has told of the change yet, the first `:w!`, `:wq!`,
+`:x!` or `:wa!` refuses too and says so; the next one writes. Vim writes at
+the first `!`. Here it asks once, because the `!` may have been typed for
+another reason, and `u` does not bring back what another program wrote. A
+file that is gone is written at once, and so is one that changes while a
+`:w!` already runs. The editor compares the file, its size and its time, so
+a file saved again with the same bytes counts as changed.
 
 A file over 64 MiB is read from disk as you move. If another program
 writes into it in place, the old bytes are gone: the editor holds only

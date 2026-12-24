@@ -343,11 +343,8 @@ impl Editor {
         if !self.asked_again(ctx)? {
             return self.refused_with(ctx, refused::NOT_WRITTEN.into());
         }
-        let overwrite = if bang && target.is_none() {
-            self.prepare_overwrite(ctx, stay.draft, stay.h)?
-        } else {
-            Overwrite::Ordinary
-        };
+        let forced = bang && target.is_none();
+        let overwrite = self.overwriting(ctx, (stay.draft, stay.h), forced)?;
         match overwrite {
             Overwrite::Refused => return Ok(false),
             Overwrite::Ordinary => self.fixing(ctx)?,
@@ -389,7 +386,10 @@ impl Editor {
         self.save_capacity()?;
         let stay = self.stay()?;
         let own = Some(target) == self.vim.borrow().source();
-        if own && self.tells_behind(ctx, stay.draft)? {
+        if own
+            && (self.tells_first(ctx, stay.draft)
+                || self.tells_behind(ctx, stay.draft)?)
+        {
             return Ok(false);
         }
         if own
@@ -434,12 +434,10 @@ impl Editor {
             return Ok(false);
         };
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
-        let overwrite = if bang && target.is_none() {
-            self.prepare_overwrite(ctx, draft, h)
-                .inspect_err(|_| ops::shut(ctx, &[h]))?
-        } else {
-            Overwrite::Ordinary
-        };
+        let forced = bang && target.is_none();
+        let overwrite = self
+            .overwriting(ctx, (draft, h), forced)
+            .inspect_err(|_| ops::shut(ctx, &[h]))?;
         if matches!(overwrite, Overwrite::Refused) {
             ops::close(ctx, h)?;
             return Ok(false);
@@ -463,7 +461,9 @@ impl Editor {
         let started = self.start_or_lost(ctx, started, content)?;
         if matches!(started, Ok(Rd::NONE)) {
             let named = self.named(ctx, target, content);
-            self.fails(&file_error(&named, reovim_text_api::SOURCE_CHANGED));
+            let cause = reovim_text_api::SOURCE_CHANGED;
+            self.fails(&file_error(&named, cause));
+            self.told_by(ctx, (target, content), cause);
             return Ok(false);
         }
         self.save_started(ctx)?;
@@ -691,6 +691,7 @@ impl Editor {
         }
         if !cause.is_empty() {
             let error = self.save_error(ctx, &write, &cause)?;
+            self.told_by(ctx, (write.target, content), &cause);
             return self.failed_job(ctx, write, error);
         }
         let prose = if let (Some(_), Content::Buffer(draft)) =
