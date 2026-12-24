@@ -33,7 +33,8 @@ kill -STOP "$SERVER_PID"
 left waits
 silently draft
 shown draft '^one-b$'
-shown draft '\[+\]' bottom
+# In the buffer line: the row can hold a notice for some seconds.
+shown draft '^\*silent'
 
 # With a save just asked for. It may have reached the Server or not.
 keys draft ':w' Enter
