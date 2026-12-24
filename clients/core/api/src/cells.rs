@@ -63,9 +63,10 @@ pub fn one_line(text: &str) -> Cow<'_, str> {
 pub const fn width(c: char) -> usize {
     match c {
         ' '..='~' | '\t' | '\n' => return 1,
-        '\0'..='\u{1f}' | '\u{7f}' => return 2,
-        '\u{80}'..='\u{9f}' => return 4,
-        _ => {}
+        // Above the controls, so that other text leaves at once.
+        '\u{a0}'.. => {}
+        '\u{80}'.. => return 4,
+        _ => return 2,
     }
     let wide = matches!(
         c as u32,

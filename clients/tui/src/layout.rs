@@ -362,17 +362,20 @@ fn move_cursor(
     request: &rows::Move,
     page: Option<&super::paging::Window>,
 ) -> Result<(usize, usize), Error> {
-    let on = super::rows::containing(rows, at);
-    let want = request.want.first().map_or_else(
-        || super::rows::column(&rows[on], at, text[at..].starts_with('\t')),
-        |&want| super::at_of(want),
-    );
+    let mut on = super::rows::drawn(rows, at);
+    let column =
+        super::rows::column(&rows[on], at, text[at..].starts_with('\t'));
+    let want = request.want.first().map_or(column, |&want| super::at_of(want));
+    // A motion that came to the rest of a cut character goes on from there.
+    if want < column {
+        on = super::rows::containing(rows, at);
+    }
     let edge = match page {
         None => true,
         Some(p) if request.delta < 0 => p.first == 0,
         Some(p) => p.first + p.rows == p.total,
     };
-    let target = super::rows::advance(rows, at, request.delta, edge)?;
+    let target = super::rows::advance(rows, on, request.delta, edge)?;
     Ok((super::rows::position(&rows[target], want), want))
 }
 

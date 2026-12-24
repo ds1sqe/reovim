@@ -491,6 +491,7 @@ fn narrow_query_keeps_a_wide_unicode_cursor_and_escaped_labels() {
     assert!(shown.cursor.0 < 4 && shown.cursor.1 < 6);
     assert!(shown.lines.iter().any(|line| line.contains("界界")), "{shown:?}");
     assert!(!s.shown().contains('\u{1b}'));
+    assert!(s.shown().contains("界界^[[2J"), "{}", s.shown());
 }
 
 #[test]

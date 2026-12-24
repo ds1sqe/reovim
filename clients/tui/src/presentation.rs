@@ -564,7 +564,7 @@ fn draw_rows(
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
     let cursor = boundary(tui.text(), tui.local_at(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
-    let cursor_row = rows::containing(&rows, cursor);
+    let cursor_row = rows::drawn(&rows, cursor);
     let options = &tui.pane.options.values;
     let tab = view.shape != BAR && tui.text()[cursor..].starts_with('\t');
     let span = rows[cursor_row].cursor_span(cursor, tab);

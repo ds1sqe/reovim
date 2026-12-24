@@ -244,7 +244,8 @@ impl Projection {
             let last = rows.last().expect("row mapping contains the cursor");
             self.first + last.line + last.folded.saturating_sub(1) >= self.total
         };
-        let first = crate::rows::advance(&rows, top, delta, reaches_edge)?;
+        let from = crate::rows::containing(&rows, top);
+        let first = crate::rows::advance(&rows, from, delta, reaches_edge)?;
         let last = first.saturating_add(height - 1).min(rows.len() - 1);
         let low =
             if first == 0 { 0 } else { first.saturating_add(margin).min(last) };
@@ -253,21 +254,21 @@ impl Projection {
         } else {
             last.saturating_sub(margin).max(low)
         };
-        let on = crate::rows::containing(&rows, cursor);
+        let on = crate::rows::drawn(&rows, cursor);
         let target = on.clamp(low, high);
         let target = crate::rows::source(&rows, target, target >= on);
         let mapped = crate::rows::includes(&rows[on], cursor);
         let want = self.want();
+        let from = crate::rows::first_place(&rows, low);
         let lowest = crate::rows::last_place(&rows, high);
         let cursor = if target == on && mapped {
             cursor
         } else {
-            crate::rows::position(&rows[target], want).min(lowest)
+            crate::rows::position(&rows[target], want).min(lowest).max(from)
         };
         let top = crate::as64(
             crate::rows::top_byte(&self.text, &rows[first]) + self.origin,
         );
-        let from = rows[crate::rows::source(&rows, low, true)].at;
         let byte = |at| crate::as64(at + self.origin);
         layout.room.set([top, byte(from), byte(lowest)]);
         Ok(rows::Position {

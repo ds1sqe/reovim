@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 use reovim_client_api::chrome::{pick_owner, picker};
-use reovim_client_api::{BAR, Key, resolver, window};
+use reovim_client_api::{BAR, Key, one_line, resolver, window};
 use reovim_client_sh::{Act, Line};
 use reovim_kernel_interface::{Calls, Error, Flags, Handle, Kind, Rd, Rights};
 use reovim_sdk::{ops, sgr};
@@ -69,7 +69,7 @@ impl Session {
             source,
             handles,
             cursor,
-            label: plain(label),
+            label: one_line(label).into_owned(),
             line: Line::default(),
             candidates,
             selected: 0,
@@ -312,7 +312,7 @@ impl Session {
             text.char_indices().nth(column).map_or(text.len(), |(at, _)| at);
         let top = query_start(&text, cursor, size.cols.max(1));
         if !self.status.is_empty() {
-            let _ = write!(text, "  [{}]", plain(&self.status));
+            let _ = write!(text, "  [{}]", one_line(&self.status));
         } else if self.loading {
             let _ = write!(text, "  [loading {}]", self.candidates.items.len());
         }
@@ -326,7 +326,7 @@ impl Session {
         let spans = self.rows(&mut text, 8 - preview);
         for line in self.preview.lines().take(preview) {
             text.push_str("\n  ");
-            text.push_str(&plain(line));
+            text.push_str(&one_line(line));
         }
         (
             text,
@@ -367,10 +367,10 @@ impl Session {
             self.valid && self.again.is_none() && row == self.selected;
         text.push_str(if selected { "> " } else { "  " });
         let item = &self.candidates.items[index];
-        text.push_str(&plain(&item.text));
+        text.push_str(&one_line(&item.text));
         if !item.doc.is_empty() {
             text.push_str("  ");
-            text.push_str(&plain(item.doc.lines().next().unwrap_or("")));
+            text.push_str(&one_line(item.doc.lines().next().unwrap_or("")));
         }
         selected.then_some(window::Span {
             from: start as u64,
@@ -444,16 +444,4 @@ fn query_start(text: &str, cursor: usize, cols: u64) -> usize {
         start = at;
     }
     start
-}
-
-fn plain(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if c.is_control() {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }

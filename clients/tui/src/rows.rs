@@ -174,6 +174,18 @@ pub fn containing(rows: &[Row], at: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// The row that the cursor on `at` is drawn in: of a control character that
+/// is cut in two the first, as in Neovim, where [`containing`] is the last.
+pub fn drawn(rows: &[Row], at: usize) -> usize {
+    let mut on = containing(rows, at);
+    while rows[on].at == at && rows[on].cut() {
+        let source = |row: &Row| row.placement.is_none();
+        let Some(before) = rows[..on].iter().rposition(source) else { break };
+        on = before;
+    }
+    on
+}
+
 pub fn column(row: &Row, at: usize, block: bool) -> usize {
     if row.folded > 0 {
         return 0;
@@ -214,12 +226,13 @@ pub fn source(rows: &[Row], index: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 fn advanced(rows: &[Row], at: usize, delta: i64) -> usize {
-    advance(rows, at, delta, true).unwrap()
+    advance(rows, containing(rows, at), delta, true).unwrap()
 }
 
+/// The row `delta` rows from the one with number `current`.
 pub fn advance(
     rows: &[Row],
-    at: usize,
+    current: usize,
     delta: i64,
     reaches_edge: bool,
 ) -> Result<usize, reovim_kernel_interface::Error> {
@@ -231,7 +244,6 @@ pub fn advance(
         })
         .map(|(i, _)| i)
         .collect();
-    let current = containing(rows, at);
     let on = motion.iter().rposition(|i| *i <= current).unwrap_or(0);
     let amount = isize::try_from(delta).unwrap_or(if delta < 0 {
         isize::MIN
@@ -267,7 +279,7 @@ pub fn last_place(rows: &[Row], index: usize) -> usize {
             return Some(row.end);
         }
         let at = position(row, usize::MAX);
-        if containing(rows, at) <= index {
+        if drawn(rows, at) <= index {
             return Some(at);
         }
         let before = |g: &Glyph| g.origin == Origin::Source && g.at < at;
@@ -275,6 +287,25 @@ pub fn last_place(rows: &[Row], index: usize) -> usize {
     };
     let mut above = rows[..=index].iter().rev().filter(|row| landable(row));
     above.find_map(last).unwrap_or(rows[0].at)
+}
+
+/// The first place where the cursor is no higher than row `index`: a cut
+/// control character has it above its rest.
+pub fn first_place(rows: &[Row], index: usize) -> usize {
+    let index = source(rows, index, true);
+    let at = rows[index].at;
+    if drawn(rows, at) >= index {
+        return at;
+    }
+    let behind = |row: &Row| {
+        if row.at > at {
+            return Some(row.at);
+        }
+        let mut glyphs = row.glyphs();
+        glyphs.find(|g| g.origin == Origin::Source && g.at > at).map(|g| g.at)
+    };
+    let mut rest = rows[index..].iter().filter(|row| landable(row));
+    rest.find_map(behind).unwrap_or(at)
 }
 
 /// The last place of the source among cells up to the one at `column`.
@@ -341,7 +372,7 @@ pub fn top(
     scrolloff: usize,
 ) -> usize {
     let margin = scrolloff.min(height / 2);
-    let on = containing(rows, cursor);
+    let on = drawn(rows, cursor);
     let first = block_start(rows, containing(rows, top));
     let target = if first + height > rows.len() && on >= first {
         first

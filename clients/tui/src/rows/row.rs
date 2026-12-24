@@ -161,6 +161,12 @@ impl Row {
         (start, start + wide)
     }
 
+    /// Whether the row starts with the rest of a control character.
+    pub(super) fn cut(&self) -> bool {
+        let starts = |piece: &Piece| piece.line.cut(piece.start);
+        self.piece.as_ref().is_some_and(starts)
+    }
+
     /// Whether inline text stands before `at`.
     pub(super) fn inline_at(&self, at: usize) -> bool {
         self.inline

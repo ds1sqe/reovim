@@ -108,7 +108,7 @@ fn read(
         height,
         crate::at_of(values.scrolloff),
     );
-    let on = crate::rows::containing(&rows, cursor);
+    let on = crate::rows::drawn(&rows, cursor);
     let row = on.saturating_sub(first);
     let block = view.shape != BAR && text[cursor..].starts_with('\t');
     let span = rows[on].cursor_span(cursor, block);

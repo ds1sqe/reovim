@@ -827,3 +827,54 @@ fn a_click_out_of_a_fresh_line_takes_its_indent() {
     common::completed(&it.host, &mut tui, "G$");
     assert_eq!(it.editor.position(), (1, 3));
 }
+
+/// The rest of a control character that the edge cuts has no place for the
+/// cursor, which is drawn on the start: the row above the new top.
+#[test]
+fn scrolling_leaves_a_control_character_that_the_edge_cuts() {
+    let (it, mut tui) = Windows::with_tui("scroll-cut-control");
+    let long = format!("{}\x1b{}\n", "a".repeat(78), "b".repeat(300));
+    it.rig.file("cut", format!("{long}{}", "x\n".repeat(40)).as_bytes());
+    common::completed(&it.host, &mut tui, ":edit cut<CR>");
+    common::completed(&it.host, &mut tui, ":set wrap showbreak=<CR>");
+    for margin in [0, 2] {
+        let set = format!(":set scrolloff={margin}<CR>gg0gj");
+        common::completed(&it.host, &mut tui, &set);
+        tui.frame(80, 24).unwrap();
+        assert_eq!(it.view(it.first).cursor, 78);
+        for top in [78, 157, 236, 315] {
+            common::completed(&it.host, &mut tui, "<C-e>");
+            tui.frame(80, 24).unwrap();
+            let view = it.view(it.first);
+            assert_eq!(view.top, top, "scrolloff={margin}");
+            assert!(view.cursor > top, "{} {top}", view.cursor);
+        }
+    }
+}
+
+/// The same character at the bottom: its rest and then its start leave the
+/// window, and the cursor goes to what is above.
+#[test]
+fn scrolling_up_leaves_a_cut_control_character_at_the_bottom() {
+    let (it, mut tui) = Windows::with_tui("scroll-cut-control-up");
+    let long = format!("{}\x1b{}\n", "a".repeat(78), "b".repeat(300));
+    let before = "x\n".repeat(40);
+    it.rig.file("cut", format!("{before}{long}").as_bytes());
+    common::completed(&it.host, &mut tui, ":edit cut<CR>");
+    common::completed(&it.host, &mut tui, ":set wrap showbreak=<CR>");
+    for margin in [0, 2] {
+        let set = format!(":set scrolloff={margin}<CR>G0gjzb");
+        common::completed(&it.host, &mut tui, &set);
+        tui.frame(80, 24).unwrap();
+        let start = it.view(it.first);
+        assert_eq!(start.cursor, 80 + 78);
+        for rows in 1..=5 {
+            common::completed(&it.host, &mut tui, "<C-y>");
+            tui.frame(80, 24).unwrap();
+            let view = it.view(it.first);
+            // Each row above is a line of two bytes.
+            assert_eq!(view.top, start.top - 2 * rows, "scrolloff={margin}");
+        }
+        assert!(it.view(it.first).cursor < start.cursor);
+    }
+}

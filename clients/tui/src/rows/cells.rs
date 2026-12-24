@@ -180,6 +180,12 @@ impl Line {
         Some((group, cells))
     }
 
+    /// Whether the edge of a row cut a control character at `place`.
+    pub fn cut(&self, place: Place) -> bool {
+        let c = self.text[place.byte..].chars().next();
+        place.part > 0 && c.is_some_and(|c| c.is_control() && c != '\t')
+    }
+
     /// The marker at the end of the line, of no cells when none is shown.
     fn marker(&self) -> Group<'_> {
         let blank = &self.options.listchars.lf;
@@ -422,7 +428,8 @@ impl Walk<'_> {
         run.count += count;
         run.width += count;
         let next = line.text[place.byte..line.to].chars().next();
-        let single = |c: &char| !c.is_whitespace() && !c.is_control();
+        // Blanks of one byte and all controls are below.
+        let single = |c: &char| *c >= '\u{a0}' && !c.is_whitespace();
         let Some(c) = next.filter(|c| place.byte < stop && single(c)) else {
             return false;
         };

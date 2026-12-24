@@ -598,3 +598,39 @@ fn the_last_place_of_a_row_is_before_a_tab_that_goes_on_below() {
     assert_eq!(last("abcd\tef\ngh\n", 1), 7);
     assert_eq!(last("abcdefgh\n", 0), 5);
 }
+
+/// The edge gives `<9b>` to two rows, or to three. The cursor is on the
+/// first, but a tab keeps its last cell.
+#[test]
+fn the_cursor_on_a_cut_control_character_is_on_its_first_row() {
+    let text = "abc\u{9b}d\n\tx\n";
+    let options = Values { wrap: true, ..Values::default() };
+    let on = |width, at| {
+        let all = (0, text.len());
+        let rows = build(text, width, &options, &[], 0, all, (&[], &[]));
+        (drawn(&rows, at), containing(&rows, at))
+    };
+    assert_eq!(on(5, 3), (0, 1));
+    assert_eq!(on(4, 3), (0, 1));
+    assert_eq!(on(5, 5), (1, 1));
+    assert_eq!(on(3, 3), (1, 2));
+    let tab = on(5, 7);
+    assert_eq!(tab.0, tab.1);
+}
+
+#[test]
+fn the_first_place_of_a_row_is_behind_the_rest_of_a_control_character() {
+    let first = |text: &str, width, index| {
+        let options = Values { wrap: true, ..Values::default() };
+        let all = (0, text.len());
+        let rows = build(text, width, &options, &[], 0, all, (&[], &[]));
+        first_place(&rows, index)
+    };
+    let text = "abc\u{9b}d\n\nx\n";
+    assert_eq!(first(text, 5, 0), 0);
+    assert_eq!(first(text, 5, 1), 5);
+    // The rest of the character fills its row, so the next row has it.
+    assert_eq!(first(text, 3, 2), 5);
+    // Nothing is behind it in its line.
+    assert_eq!(first("abc\u{9b}\n\nx\n", 5, 1), 6);
+}
