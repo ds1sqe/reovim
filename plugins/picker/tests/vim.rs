@@ -51,6 +51,11 @@ impl Scene {
         Self { rig, host, editor, tui }
     }
 
+    fn paste(&mut self, text: &str) {
+        let paste = self.editor.keep_paste(text);
+        self.tui.key(paste).unwrap();
+    }
+
     fn command(&mut self, command: &str) {
         self.editor.line(&self.host.own(), command).unwrap();
         self.tui.tick().unwrap();
@@ -108,21 +113,67 @@ fn files_binding_narrows_and_opens_through_the_owner_method() {
     assert_eq!(s.picker(), "");
 }
 
+/// The row under the open picker says what became of a paste.
 #[test]
-fn the_query_says_how_many_lines_of_a_paste_it_left_out() {
+fn a_paste_that_is_cut_or_refused_is_said_below_the_open_picker() {
     let mut s = Scene::new("picker-vim-paste", "");
+    let plugin = reovim_plugin_notifications::boot();
+    s.host.load("notifications", plugin.module, plugin.drivers).unwrap();
     typed(&mut s.tui, "<Space>ff");
     s.loaded();
-    for (text, said) in
-        [("be\n", ""), ("ta\nalpha\n", "only the first of 2 lines went in")]
-    {
-        let paste = s.editor.keep_paste(text);
-        s.tui.key(paste).unwrap();
-        assert_eq!(s.editor.message(), said);
+    s.paste("be\n");
+    assert_eq!(s.editor.message(), "");
+    for (text, said) in [
+        ("ta\nalpha\n", "only the first of 2 lines went in"),
+        (&*"y".repeat(253), "E: the paste is too long for this line"),
+    ] {
+        s.paste(text);
+        let shown = frame(&mut s.tui);
+        let rows: Vec<_> = shown.lines.iter().rev().take(3).collect();
+        assert_eq!(rows[0].trim_end(), said);
+        assert_eq!(rows[1].trim_end(), "> beta");
+        assert_eq!(rows[2].trim_end(), "Files> beta");
+        assert_eq!(usize::from(shown.cursor.0), shown.lines.len() - 3);
     }
     typed(&mut s.tui, "<CR>");
     frame(&mut s.tui);
     assert_eq!(s.editor.text(), "beta file\n");
+}
+
+#[test]
+fn a_refused_paste_keeps_the_choice() {
+    let mut s = Scene::new("picker-vim-paste-choice", "");
+    typed(&mut s.tui, "<Space>ff");
+    s.loaded();
+    // The rows there are room for come from the last frame.
+    frame(&mut s.tui);
+    typed(&mut s.tui, "a<Down>");
+    let before = s.picker();
+    let chosen = before.lines().find(|row| row.starts_with("> ")).unwrap();
+    assert_eq!(before.lines().nth(2), Some(chosen));
+    s.paste(&"y".repeat(256));
+    assert_eq!(s.picker(), before);
+    typed(&mut s.tui, "<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.editor.text(), format!("{} file\n", &chosen[2..]));
+}
+
+/// The search runs again. Until it has the row nothing is chosen.
+#[test]
+fn a_refused_paste_keeps_the_choice_of_a_live_search() {
+    let mut s = Scene::new("picker-grep-paste-choice", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    typed(&mut s.tui, "<Down>");
+    assert!(s.picker().contains("> beta:3:1"), "{}", s.picker());
+    s.paste(&"y".repeat(256));
+    typed(&mut s.tui, "<CR>");
+    assert!(s.picker().starts_with("Grep> needle "), "{}", s.picker());
+    s.grep_loaded();
+    assert!(s.picker().contains("> beta:3:1"), "{}", s.picker());
+    typed(&mut s.tui, "<Up>");
+    assert!(s.picker().contains("> beta:2:4"), "{}", s.picker());
 }
 
 #[test]

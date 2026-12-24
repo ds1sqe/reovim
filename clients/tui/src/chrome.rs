@@ -352,6 +352,12 @@ impl Chrome {
         wanted.min(rows.saturating_sub(1).max(minimum))
     }
 
+    fn noticed(&self) -> bool {
+        self.bars
+            .iter()
+            .any(|bar| bar.role == "notification" && bar.shown.over != NONE)
+    }
+
     fn status(&self, rows: u16) -> bool {
         rows >= 2 + self.panel(rows)
     }
@@ -390,7 +396,9 @@ impl Chrome {
         let top = self.top(rows);
         let focused = self.focused();
         let status = self.status(rows);
-        let main = rows.saturating_sub(top);
+        // A picker leaves the row of what is said to be read.
+        let said = status && self.noticed();
+        let main = rows.saturating_sub(top).saturating_sub(u16::from(said));
         let available = self.height(rows);
         for bar in &mut self.bars {
             let bounds = bar.bounds(ctx, cols, main, available, rows)?;
@@ -470,15 +478,7 @@ impl Chrome {
         cols: u16,
         theme: &super::sgr::Theme,
     ) -> super::display::Line {
-        let role = if self
-            .bars
-            .iter()
-            .any(|bar| bar.role == "notification" && bar.shown.over != NONE)
-        {
-            "notification"
-        } else {
-            "statusline"
-        };
+        let role = if self.noticed() { "notification" } else { "statusline" };
         let runs = self
             .bars
             .iter()
@@ -496,12 +496,7 @@ impl Chrome {
         rows: u16,
         theme: &super::sgr::Theme,
     ) {
-        if self.status(rows)
-            && self
-                .bars
-                .iter()
-                .any(|bar| bar.role == "notification" && bar.shown.over != NONE)
-        {
+        if self.status(rows) && self.noticed() {
             frame.status = notification_line(
                 &self.line("notification", cols),
                 &self.pending_text,

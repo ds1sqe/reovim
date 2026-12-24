@@ -21,6 +21,7 @@ reovim-rig = { path = "../../clients/rig" }
 reovim-client-tui = { path = "../../clients/tui" }
 reovim-plugin-vim-host = { path = "../vim/host" }
 reovim-plugin-minibuffer = { path = "../minibuffer" }
+reovim-plugin-notifications = { path = "../notifications" }
 reovim-plugin-bufferline = { path = "../bufferline" }
 reovim-plugin-statusline = { path = "../statusline" }
 reovim-module-search = { path = "../../modules/search" }

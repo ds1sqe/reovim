@@ -712,6 +712,7 @@ dependencies = [
  "reovim-module-search",
  "reovim-plugin-bufferline",
  "reovim-plugin-minibuffer",
+ "reovim-plugin-notifications",
  "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
  "reovim-rig",

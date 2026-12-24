@@ -27,6 +27,12 @@ pub struct Session {
     line: Line,
     candidates: Candidates,
     selected: usize,
+    /// The query and the choice before the last paste. One that is refused
+    /// leaves the query so again, and then the choice.
+    pasted: Option<(String, Option<u64>)>,
+    /// The choice to take when a live search finds it again. Until then
+    /// nothing is chosen.
+    again: Option<u64>,
     top: usize,
     pub loading: bool,
     pub epoch: u64,
@@ -67,6 +73,8 @@ impl Session {
             line: Line::default(),
             candidates,
             selected: 0,
+            pasted: None,
+            again: None,
             top: 0,
             loading: false,
             epoch: 0,
@@ -114,20 +122,33 @@ impl Session {
         let selected = self.chosen();
         let mut candidates = Candidates::new(children(ctx, source)?)?;
         candidates.filter(self.line.text());
-        self.selected = candidates
-            .hits
-            .iter()
-            .position(|&i| Some(candidates.items[i].id) == selected)
-            .unwrap_or(0);
         self.candidates = candidates;
+        self.choose(selected);
         Ok(())
+    }
+
+    /// The row of `id`, or the first where there is none. Whether it is
+    /// there.
+    fn choose(&mut self, id: Option<u64>) -> bool {
+        let items = &self.candidates.items;
+        let mut hits = self.candidates.hits.iter();
+        let row = hits.position(|&index| Some(items[index].id) == id);
+        self.selected = row.unwrap_or(0);
+        row.is_some()
     }
 
     pub fn input(&mut self, input: &resolver::Input) -> Result<Act, Error> {
         let Some(key) = Key::of(input.press.key) else {
             return Ok(Act::Nothing);
         };
+        if matches!(key, Key::Up | Key::Down | Key::Ctrl('p' | 'n')) {
+            self.again = None;
+        }
         match key {
+            Key::Paste(_) => {
+                let chosen = self.again.or_else(|| self.chosen());
+                self.pasted = Some((self.line.text().into(), chosen));
+            }
             Key::Esc | Key::Alt(_) => return Ok(Act::Quit),
             Key::Enter | Key::Ctrl('j') => {
                 return Ok(Act::Submit(String::new()));
@@ -151,10 +172,19 @@ impl Session {
         }
         if self.line.text() != before.text() {
             self.filter();
-            self.selected = 0;
             self.top = 0;
+            self.chosen_before_paste();
         }
         Ok(act)
+    }
+
+    /// The query has changed: the first row, or what was chosen where the
+    /// query is as it was before a paste.
+    fn chosen_before_paste(&mut self) {
+        let same = |(text, _): &&(String, _)| text == self.line.text();
+        let id = self.pasted.as_ref().filter(same).and_then(|(_, id)| *id);
+        self.again = id.filter(|_| self.live);
+        self.choose(id);
     }
 
     pub fn append(
@@ -166,7 +196,7 @@ impl Session {
         if self.live && !self.valid {
             return Err(Error::Invalid);
         }
-        let chosen = self.chosen();
+        let chosen = self.again.or_else(|| self.chosen());
         let first = self.candidates.items.len();
         self.candidates.append(items)?;
         if self.live {
@@ -174,12 +204,9 @@ impl Session {
         } else {
             self.filter();
         }
-        self.selected = self
-            .candidates
-            .hits
-            .iter()
-            .position(|&index| Some(self.candidates.items[index].id) == chosen)
-            .unwrap_or(0);
+        if self.choose(chosen) || done {
+            self.again = None;
+        }
         self.loading = !done;
         self.status = status;
         Ok(())
@@ -219,8 +246,9 @@ impl Session {
         }
         if args.valid {
             self.candidates = Candidates::new(args.items)?;
-            self.selected = 0;
             self.top = 0;
+            let ended = self.choose(self.again) || args.done;
+            self.again = self.again.filter(|_| !ended);
         } else if !args.items.is_empty() {
             return Err(Error::Invalid);
         }
@@ -247,7 +275,7 @@ impl Session {
     }
 
     pub fn chosen(&self) -> Option<u64> {
-        if !self.valid {
+        if !self.valid || self.again.is_some() {
             return None;
         }
         self.candidates
@@ -335,7 +363,8 @@ impl Session {
     ) -> Option<window::Span> {
         text.push('\n');
         let start = text.len();
-        let selected = self.valid && row == self.selected;
+        let selected =
+            self.valid && self.again.is_none() && row == self.selected;
         text.push_str(if selected { "> " } else { "  " });
         let item = &self.candidates.items[index];
         text.push_str(&plain(&item.text));
