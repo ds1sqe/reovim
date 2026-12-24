@@ -1871,7 +1871,7 @@ shown kind '^plan-copy  1:1  \[readonly\]' bottom
 check_kind_preset
 keys kind j Enter
 shown kind 'plan-copy .*Plan the launch$'
-keys kind Space s C 'Close the listing'
+keys kind Space s C 'quit q Close the listing'
 shown kind 'No matches'
 keys kind Escape q a C-w h
 shown kind '^\*plan-copy '
