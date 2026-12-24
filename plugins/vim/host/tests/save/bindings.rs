@@ -119,6 +119,44 @@ fn the_bar_says_writing_once_the_message_has_gone() {
     assert_eq!(super::stop::word(&host), "");
 }
 
+/// A `:q` or a `:w` still meets the save that Ctrl-C let go.
+#[test]
+fn the_bar_says_writing_after_ctrl_c_too() {
+    let (_rig, source, host, mut tui) = clocked();
+    typed(&mut tui, "ix<Esc>:w<CR>");
+    let gone = START + 6_000_000_000;
+    NOW.set(gone - 3_000_000_000);
+    typed(&mut tui, "<C-c>");
+    assert_eq!(
+        super::said(&mut tui),
+        "Stopped waiting, still saving \"module/controlled/file\""
+    );
+    for (now, word) in [(gone - 1, ""), (gone, "writing")] {
+        NOW.set(now);
+        tui.tick().unwrap();
+        assert_eq!(super::stop::word(&host), word, "{now}");
+    }
+    source.complete(Ok(()));
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(super::stop::word(&host), "");
+}
+
+/// They are of more use than that a save still runs.
+#[test]
+fn the_bar_names_the_files_left_before_it_says_writing() {
+    let (rig, source, host, mut tui) = clocked();
+    let _second = super::second(&rig, &host);
+    typed(&mut tui, ":b0<CR>ix<Esc>:wa<CR>");
+    assert!(source.started());
+    typed(&mut tui, "<C-c>");
+    let left = "not written: \"module/second/file\"";
+    for now in [START, START + 3_000_000_000] {
+        NOW.set(now);
+        tui.tick().unwrap();
+        assert_eq!(super::stop::word(&host), left);
+    }
+}
+
 fn waiting(motions: &str) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
     let (rig, source, host, mut tui) = clocked();
     typed(&mut tui, ":bind ZQ qa!<CR>:bind ZQx set number<CR>");

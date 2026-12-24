@@ -168,12 +168,12 @@ impl Editor {
         mut wait: impl FnMut() -> bool,
     ) -> Option<String> {
         let Some(write) = self.writing.take() else {
-            return self.take_failed();
+            return self.take_failed(ctx);
         };
         let name = self.write_name(ctx, &write);
         if !write.let_go && write.cancel(ctx) == Ok(true) {
             self.failed(ctx, &write, format!("{E212}: {SAVE_CANCELLED}"));
-            return self.take_failed();
+            return self.take_failed(ctx);
         }
         let look = || status(ctx, write.held, write.content);
         let (mut now, mut waiting) = (look(), true);
@@ -185,21 +185,21 @@ impl Editor {
             Ok(now) if !now.done => format!("still saving {name}"),
             Ok(now) if now.error.is_empty() => {
                 self.saved_after_all(ctx, &write);
-                return self.take_failed();
+                return self.take_failed(ctx);
             }
             Ok(now) => {
                 let error = file_error(&write.named, &now.error);
                 self.failed(ctx, &write, error);
-                return self.take_failed();
+                return self.take_failed(ctx);
             }
             // A signal also ends the link of an editor on a server.
             Err(_) if write.let_go && !wait() => format!("still saving {name}"),
             Err(_) => {
                 self.unwritten.borrow_mut().unsure.push(name);
-                return self.take_failed();
+                return self.take_failed(ctx);
             }
         };
-        let told = self.take_failed().map(|told| told + "\nreovim: ");
+        let told = self.take_failed(ctx).map(|told| told + "\nreovim: ");
         Some(told.unwrap_or_default() + &running)
     }
 

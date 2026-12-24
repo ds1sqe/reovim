@@ -34,6 +34,9 @@ pub struct Unwritten {
     /// The changed files of a `:wa` that it has not come to yet. They
     /// are named beforehand: a server that is gone tells no name.
     pub asked: Vec<(Rd, String)>,
+    /// A Ctrl-C stopped that `:wa`. The row named the files, and only a
+    /// lost server names them again.
+    pub stopped: bool,
 }
 
 impl Editor {
@@ -49,7 +52,11 @@ impl Editor {
                 word.map_or_else(String::new, |word| format!("; {word}"));
             return Some(format!("{DROPPED}{word}").into_bytes());
         }
-        self.save_wait_word().or_else(|| word.map(String::into_bytes))
+        let word = word.map(String::into_bytes);
+        if word.is_some() && !self.save_awaited() {
+            return word;
+        }
+        self.save_wait_word().or(word)
     }
 
     /// Let the bar say `writing` once the message has gone.
@@ -67,9 +74,8 @@ impl Editor {
         let any = queued != 0 || self.held_quit.get().is_some();
         if !any || !self.save_waiting() {
             let writing = self.writing.borrow();
-            let bar = writing
-                .as_ref()
-                .is_some_and(|write| !write.let_go && write.notice.is_none());
+            let bar =
+                writing.as_ref().is_some_and(|write| write.notice.is_none());
             return bar.then(|| b"writing".to_vec());
         }
         let word = if queued == 0 {
@@ -113,6 +119,7 @@ impl Editor {
             write.quit = None;
             write.global = false;
             write.let_go = true;
+            write.notice = super::notice(ctx);
             self.writing.replace(Some(write));
             Ok(())
         };
@@ -326,7 +333,7 @@ impl Editor {
     /// Whether the link is lost, and with it the word whether the save
     /// of `name` landed.
     pub(super) fn unsure(&self, ctx: &dyn Calls, name: &str) -> bool {
-        let lost = matches!(ops::info(ctx, ROOT), Err(Error::Gone));
+        let lost = gone(ctx);
         if lost {
             self.unwritten.borrow_mut().unsure.push(name.into());
         }
@@ -345,8 +352,11 @@ impl Editor {
 
     /// What to say after the editor has left: the failed saves, those
     /// that nobody knows the end of and the files not begun.
-    pub(super) fn take_failed(&self) -> Option<String> {
-        let left = core::mem::take(&mut *self.unwritten.borrow_mut());
+    pub(super) fn take_failed(&self, ctx: &dyn Calls) -> Option<String> {
+        let mut left = core::mem::take(&mut *self.unwritten.borrow_mut());
+        if left.stopped {
+            left.asked = self.still_left(ctx, &left);
+        }
         let failed = left
             .failed
             .iter()
@@ -361,6 +371,25 @@ impl Editor {
             .then(|| format!("not written: {}", asked.join(", ")));
         let lines: Vec<_> = failed.chain(unsure).chain(asked).collect();
         (!lines.is_empty()).then(|| lines.join("\nreovim: "))
+    }
+
+    /// The files of a stopped `:wa` to name on leaving. While the server is
+    /// there the row was enough.
+    fn still_left(
+        &self,
+        ctx: &dyn Calls,
+        left: &Unwritten,
+    ) -> Vec<(Rd, String)> {
+        if !gone(ctx) {
+            return Vec::new();
+        }
+        let failed = left.failed.iter().map(|(_, name, _)| name);
+        let told: Vec<_> = failed.chain(&left.unsure).collect();
+        let asked = left.asked.iter().filter(|(_, name)| !told.contains(&name));
+        asked
+            .filter(|(rd, _)| self.unsaved_draft(ctx, *rd) != Ok(false))
+            .cloned()
+            .collect()
     }
 
     /// Take the word that a save was refused or failed. What was typed
@@ -383,8 +412,9 @@ impl Editor {
             self.fails(&error);
             self.publish_message(ctx)?;
         }
-        let asked = core::mem::take(&mut self.unwritten.borrow_mut().asked);
-        Ok(asked.into_iter().map(|(_, name)| name).collect())
+        let left = &mut *self.unwritten.borrow_mut();
+        left.stopped = true;
+        Ok(left.asked.iter().map(|(_, name)| name.clone()).collect())
     }
 
     /// Those of `drafts` that have changes, with their names.
@@ -456,6 +486,11 @@ impl Editor {
         }
         running
     }
+}
+
+/// Whether the server is gone.
+fn gone(ctx: &dyn Calls) -> bool {
+    matches!(ops::info(ctx, ROOT), Err(Error::Gone))
 }
 
 fn quoted(name: Option<&str>) -> String {

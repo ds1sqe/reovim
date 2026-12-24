@@ -150,6 +150,19 @@ fn ctrl_c_drops_the_files_a_write_all_had_not_begun() {
     }
 }
 
+/// The Ctrl-C before it says nothing of the files of a later `:wa`.
+#[test]
+fn leaving_during_a_later_write_all_names_what_it_had_not_begun() {
+    let mut scene = Scene::new("ix<Esc>");
+    scene.keys(":wa<CR><C-c>");
+    scene.settle();
+    scene.keys(":b0<CR>iz<Esc>:wa<CR>");
+    assert!(scene.disk[0].started());
+    let told = scene.editor.finish_save(&scene.host.own(), || false);
+    let told = told.unwrap();
+    assert!(told.contains("not written: \"module/second/file\""), "{told}");
+}
+
 #[test]
 fn ctrl_c_names_a_new_file_that_a_write_all_had_not_made() {
     let mut scene = Scene::new("ix<Esc>:e draft.txt<CR>iz<Esc>");

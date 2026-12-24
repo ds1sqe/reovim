@@ -71,7 +71,10 @@ impl Editor {
             self.left_unwritten(asked.into_iter().map(|(_, name)| name));
             return Ok(false);
         }
-        self.unwritten.borrow_mut().asked = asked;
+        {
+            let left = &mut *self.unwritten.borrow_mut();
+            (left.asked, left.stopped) = (asked, false);
+        }
         let batch =
             Batch { remaining, force: bang, failure: None, lost: false };
         advance(self, ctx, batch)

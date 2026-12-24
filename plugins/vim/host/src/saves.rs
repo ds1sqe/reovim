@@ -68,6 +68,11 @@ fn start_draft(
 /// Nanoseconds a message stands on the row.
 const NOTICE: u64 = 3_000_000_000;
 
+/// When a message said now leaves the row.
+fn notice(ctx: &dyn Calls) -> Option<u64> {
+    crate::clock_now(ctx).ok().map(|now| now + NOTICE)
+}
+
 const CHANGED: &str = concat!(
     "WARNING: The file has been changed since reading it!!! ",
     "(add ! to override)"
@@ -469,7 +474,7 @@ impl Editor {
             named,
             copy,
             start,
-            notice: crate::clock_now(ctx).ok().map(|now| now + NOTICE),
+            notice: notice(ctx),
             made,
             content,
             target,

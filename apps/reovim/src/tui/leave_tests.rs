@@ -485,6 +485,39 @@ fn lost_after(command: &str, landed: usize, seen: bool) {
     told(scene.finish(None), &lines.join("\nreovim: "));
 }
 
+/// The server goes after a Ctrl-C has stopped the `:wa`. What a `:w`
+/// wrote since then, or may have written, is not said to be unwritten.
+#[test]
+fn a_stopped_write_all_names_the_files_that_it_had_not_begun() {
+    let [slow, two, three] = ALL;
+    let unsure = |name| format!("not known whether {name} was written");
+    let ends = [
+        vec![unsure(slow), format!("not written: {two}, {three}")],
+        vec![unsure(two), format!("not written: {three}")],
+        vec![format!("not written: {three}")],
+    ];
+    for (landed, mut lines) in ends.into_iter().enumerate() {
+        lines.push("link gone, changes that were not saved".into());
+        told(lost_after_stop(landed), &lines.join("\nreovim: "));
+    }
+}
+
+fn lost_after_stop(landed: usize) -> Result<u8, Fail> {
+    let (mut scene, disks) = three(":wa");
+    let _ = scene.tui.key(Key::Enter);
+    assert!(disks[0].started());
+    typed(&mut scene.tui, "<C-c>");
+    for (at, disk) in disks[..landed].iter().enumerate() {
+        disk.complete(Ok(()));
+        reovim_rig::finish_write(&scene.host, &mut scene.tui);
+        (at == 0).then(|| typed(&mut scene.tui, ":b2<CR>:w<CR>"));
+    }
+    assert_eq!(disks[1].started(), landed == 1);
+    scene.each(|| false);
+    let _ = scene.tui.tick();
+    scene.finish(None)
+}
+
 /// The link ends at each message until the first file is on its way.
 #[test]
 fn a_write_all_leaves_no_file_out_wherever_the_link_ends() {
