@@ -60,3 +60,23 @@ fn the_row_says_why_before_it_names_the_file() {
     }
     std::fs::set_permissions(dir.join("ro"), allowed(0o755)).unwrap();
 }
+
+#[test]
+fn a_line_end_in_a_name_stays_on_the_row() {
+    let rig = Rig::new("write-refusals-line-end");
+    let name = "nl\nx";
+    rig.file(name, b"text\n");
+    let host = rig.utilities();
+    let table = one(Editor::new());
+    let clip = rig.clipping();
+    let mut tui = opened(&host, table, clip, "", Some(name), None).unwrap();
+    let notices = reovim_plugin_notifications::boot();
+    host.load("notifications", notices.module, notices.drivers).unwrap();
+    completed(&host, &mut tui, "x");
+    std::fs::remove_file(rig.dir().join(name)).unwrap();
+    std::fs::create_dir(rig.dir().join(name)).unwrap();
+    completed(&host, &mut tui, ":w<CR>");
+    let row = status(&mut tui);
+    assert!(row.ends_with("not written: \"nl\u{fffd}x\""), "{row:?}");
+    assert!(!row.contains('\n'), "{row:?}");
+}

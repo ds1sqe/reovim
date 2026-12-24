@@ -554,8 +554,10 @@ fn gone(ctx: &dyn Calls) -> bool {
     matches!(ops::info(ctx, ROOT), Err(Error::Gone))
 }
 
+/// A name on one line: a line end in it would move the screen.
 fn quoted(name: Option<&str>) -> String {
-    name.map_or_else(|| String::from("[No Name]"), |name| format!("\"{name}\""))
+    let Some(name) = name else { return String::from("[No Name]") };
+    format!("\"{}\"", name.replace(char::is_control, "\u{fffd}"))
 }
 
 /// The end of a long name says more than its start.
