@@ -442,10 +442,10 @@ impl Editor {
         content: Content,
         made: Option<String>,
     ) -> Result<bool, Error> {
+        let started = self.start_or_lost(ctx, started, content)?;
         if matches!(started, Ok(Rd::NONE)) {
             let named = self.named(ctx, target, content);
-            let error = file_error(&named, reovim_text_api::SOURCE_CHANGED);
-            self.fails(&error);
+            self.fails(&file_error(&named, reovim_text_api::SOURCE_CHANGED));
             return Ok(false);
         }
         self.save_started(ctx)?;

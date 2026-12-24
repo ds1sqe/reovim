@@ -83,6 +83,22 @@ impl Editor {
         Ok(true)
     }
 
+    /// A save refused as the file has changed, or as `Stale` where its
+    /// old bytes are gone: no `!` helps there.
+    pub(super) fn start_or_lost(
+        &self,
+        ctx: &dyn Calls,
+        started: Result<Rd, Error>,
+        content: Content,
+    ) -> Result<Result<Rd, Error>, Error> {
+        if let (Ok(Rd::NONE), Content::Buffer(draft)) = (&started, content)
+            && self.lost(ctx, draft)?
+        {
+            return Ok(Err(Error::Stale));
+        }
+        Ok(started)
+    }
+
     /// Whether the running write has its job, asking again for one.
     pub(super) fn started(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let due = self

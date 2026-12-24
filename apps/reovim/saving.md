@@ -32,10 +32,12 @@ the file again. The editor compares the file, its size and its time, so a
 file saved again with the same bytes counts as changed.
 
 A file over 64 MiB is read from disk as you move. If another program
-writes into it in place, the old bytes are gone and `:w!` has nothing to
-write: `W12: changed by another program. :e! takes theirs`. The same is
-said if that happens during a save. Loading such a file again also ends
-its undo history.
+writes into it in place, the old bytes are gone: the editor holds only
+the ones you typed, and would mix them with the new ones. So neither
+`:w!` nor `:w OTHERNAME` can save your edits: `W12: changed on disk,
+edits cannot be saved. :e! drops them: "NAME"`. That `:e!` loads the
+file as it is now, also after `:umount`, and ends its undo history. The
+same is said if the change comes during a save.
 
 Another Client may have edits of the same file that nobody has saved.
 Then `:e` and the first `:e!` show those edits and leave the file alone:
@@ -58,7 +60,10 @@ is read and saved as before. New times, as `touch` sets them, look like a
 write, and so does any change on a file system that reports none. A
 program that writes through a memory mapping, puts the old time back and
 keeps the file open looks like one that sets a mode: its write is not
-noticed. A large file with a second name cannot be saved in place: use
+noticed. The editor also hears of no write made on the far side of sshfs
+or straight in the upper folder of an overlayfs. If the old time is put
+back there and this side then sets a mode, new bytes are read as the old
+ones. A large file with a second name cannot be saved in place: use
 `:w OTHERNAME`.
 
 Every save first writes a copy and waits for the disk to store it. That

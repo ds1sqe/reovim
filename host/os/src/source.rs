@@ -104,6 +104,8 @@ impl Source {
         // Events first: a write that comes between stays in the queue for
         // the next look, and its time is in the metadata already.
         let mut told = self.watch.as_mut().map_or(Told::Nothing, Watch::take);
+        #[cfg(all(test, target_os = "linux"))]
+        tests::meanwhile();
         let mut now = self.file.metadata().map_err(host)?;
         let mut moved = false;
         let unsettled = content(&self.seen, &now) && changed(&self.seen, &now);
@@ -194,4 +196,41 @@ fn blocking(file: &File) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use super::{File, Source, WATCHED};
+
+    std::thread_local! {
+        /// Gets a new mode during the next look.
+        static CHANGED: RefCell<Option<PathBuf>> =
+            const { RefCell::new(None) };
+    }
+
+    pub fn meanwhile() {
+        if let Some(path) = CHANGED.take() {
+            let mode = Permissions::from_mode(0o600);
+            std::fs::set_permissions(path, mode).unwrap();
+        }
+    }
+
+    /// A look that takes the event but keeps the old time finds no reason
+    /// for the new one later.
+    #[test]
+    fn a_new_mode_during_a_look_is_no_change_of_the_bytes() {
+        let name = std::format!("reovim-look-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        File::create(&path).unwrap().set_len(WATCHED + 1).unwrap();
+        let mut source = Source::open(path.to_str().unwrap()).unwrap();
+        CHANGED.replace(Some(path.clone()));
+        let looks = [(); 3].map(|()| source.read(0, 1).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(looks, [true; 3]);
+    }
 }

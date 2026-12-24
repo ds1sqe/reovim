@@ -1,6 +1,8 @@
 //! `:e` and `:e!` while another Client has unsaved edits of the file.
 
-use super::{Change, Host, KEPT, LOST, Rc, Scene, Tui, View, completed, peer};
+use super::{
+    Change, Host, KEPT, LOST, LOST_CLEAN, Rc, Scene, Tui, View, completed, peer,
+};
 
 const VIEWS: [View; 3] = [View::Text, View::Hex, View::Paged];
 
@@ -289,7 +291,7 @@ fn their_edits_of_a_large_file_that_is_gone_are_named_first() {
         let _peer = editing(&scene, View::Paged);
         let theirs = Change::InPlace.make(&scene);
         scene.go(":w<CR>");
-        assert_eq!(scene.editor.message(), LOST);
+        assert_eq!(scene.editor.message(), LOST_CLEAN);
         scene.go(keys);
         assert_eq!(scene.editor.message(), KEPT, "{keys}");
         assert!(!View::Paged.shows(&scene, theirs), "{keys}");

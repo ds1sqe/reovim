@@ -8,7 +8,7 @@ use alloc::{format, string::ToString};
 use core::fmt::Write as _;
 use reovim_client_api::{draft, outside};
 use reovim_sdk::decode;
-use reovim_text_api::{bytes, history, recovery, refresh};
+use reovim_text_api::{bytes, history, recovery, refresh, text};
 
 const PENDING: &str = "Cannot discard while a flush or save is pending";
 
@@ -240,7 +240,7 @@ impl Editor {
             let name = self.draft_path(ctx, rd, source)?.unwrap_or_default();
             format!("W12: \"{name}\" changed in another Client, mine kept")
         } else {
-            self.stale_warning(ctx, rd, "")?
+            self.stale_warning(ctx, rd, "", true)?
         };
         if matches!(place, Place::Active) {
             self.publish_notice(ctx, 3, &warning)?;
@@ -284,7 +284,10 @@ impl Editor {
         if behind && peers::mine(ctx, h)? {
             return Ok(Checked::Kept);
         }
-        if moved != Moved::No {
+        // Old bytes that are gone cannot be shown: the file is loaded, but
+        // only by a look at the disk. Without one the draft moves on.
+        let gone = disk && self.lost(ctx, rd)? && saved(ctx, rd)?;
+        if moved != Moved::No && !gone {
             draft::Call(&mut ctx, h).adopt()?;
             self.redrawn(ctx, rd)?;
         }
@@ -293,7 +296,11 @@ impl Editor {
             return Err(Error::Stale);
         }
         if changed {
-            self.refresh_file(ctx, rd, h, false)?;
+            match self.refresh_file(ctx, rd, h, false) {
+                // A file read from the disk by pages has no refresh.
+                Err(Error::Unsupported) => self.load_large(ctx, rd, h)?,
+                other => other?,
+            }
             return Ok(Checked::Loaded("on disk"));
         }
         Ok(if behind {
@@ -308,15 +315,16 @@ impl Editor {
         ctx: &dyn Calls,
         draft: Rd,
         subject: &str,
+        here: bool,
     ) -> Result<String, Error> {
-        let (who, advice) = match self.mounted_file(draft) {
-            Some((_, view)) if source_lost(ctx, view.buffer)? => {
-                ("by another program", ":e! takes theirs")
-            }
-            Some(_) => ("in another Client", ":e! takes theirs"),
-            None => ("in another Client", super::saves::advice(ctx, draft)?),
+        if self.lost(ctx, draft)? {
+            return self.lost_line(ctx, draft, here);
+        }
+        let advice = match self.mounted_file(draft) {
+            Some(_) => ":e! takes theirs",
+            None => super::saves::advice(ctx, draft)?,
         };
-        Ok(format!("W12: {subject}changed {who}. {advice}"))
+        Ok(format!("W12: {subject}changed in another Client. {advice}"))
     }
 
     pub(super) fn edit_current(
@@ -343,7 +351,8 @@ impl Editor {
         let Some(file) = source.filter(|_| external) else {
             return self.reload(ctx, bang);
         };
-        if !bang && self.refused(ctx)? {
+        // Reading a lost file again answers with the same refusal.
+        if !bang && self.refused(ctx)? && !self.lost(ctx, stay.draft)? {
             return self.reload(ctx, false);
         }
         let modified = peers::mine(ctx, stay.h)?;
@@ -527,8 +536,57 @@ impl Editor {
             Some(rd) => format!("buffer {} ", super::named(ctx, rd)?),
             None => String::new(),
         };
-        let draft = numbered.unwrap_or(self.stay()?.draft);
-        self.stale_warning(ctx, draft, &subject)
+        let shown = self.stay()?.draft;
+        let draft = numbered.unwrap_or(shown);
+        self.stale_warning(ctx, draft, &subject, draft == shown)
+    }
+
+    /// [`source_lost`] for the file of `draft`, or below its view.
+    pub(super) fn lost(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+        let buffer = match self.mounted_file(rd) {
+            Some((_, view)) => view.buffer,
+            // A text is all here, so the Server need not be asked.
+            None if ops::info(ctx, rd)?.apis.contains(&text::hash()) => {
+                return Ok(false);
+            }
+            None => peers::over(ctx, rd)?,
+        };
+        source_lost(ctx, buffer)
+    }
+
+    /// The bytes around the edits are gone, so neither `!` nor another
+    /// name saves them. The name is last: the row can cut a long one.
+    fn lost_line(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        here: bool,
+    ) -> Result<String, Error> {
+        let file = self.mounted_file(draft).map_or(draft, |(file, _)| file);
+        let source = super::draft_source(ctx, file)?;
+        let name =
+            self.where_source(ctx, true, source, None)?.unwrap_or_default();
+        let place = if here { "" } else { " in its window" };
+        Ok(if self.unsaved_draft(ctx, draft)? {
+            format!(
+                "W12: changed on disk, edits cannot be saved. \
+                 :e!{place} drops them: \"{name}\""
+            )
+        } else {
+            format!("W12: changed on disk. :e!{place} loads it: \"{name}\"")
+        })
+    }
+
+    /// Say why where the file is lost; any other result is as it was.
+    pub(super) fn or_lost(
+        &self,
+        ctx: &dyn Calls,
+        result: Result<String, Error>,
+    ) -> Result<String, Error> {
+        if result == Err(Error::Stale) && self.lost(ctx, self.stay()?.draft)? {
+            return self.stale_line(ctx, None);
+        }
+        result
     }
 
     /// The engine alone refuses an edit of bytes that are not UTF-8, so
@@ -581,6 +639,23 @@ impl Editor {
         self.redrawn(ctx, rd)
     }
 
+    /// The Server loads a file it reads from disk by pages; the draft has
+    /// no text of its own to compare.
+    fn load_large(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        h: Handle,
+    ) -> Result<(), Error> {
+        let source = super::draft_source(ctx, rd)?.ok_or(Error::Unsupported)?;
+        let buffer = peers::over(ctx, rd)?;
+        // Over a head that is saved nothing is lost, however old this is.
+        let head = (!saved(ctx, rd)?).then_some(h);
+        load_source(ctx, (buffer, source), head)?;
+        draft::Call(&mut ctx, h).reload()?;
+        self.redrawn(ctx, rd)
+    }
+
     /// The text of a draft loaded again, where it is the one shown.
     fn redrawn(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         if self.stay().is_ok_and(|stay| stay.draft == rd) {
@@ -624,6 +699,12 @@ fn behind(
     let shared = shared?;
     Ok(shared.head != local.head
         || saved && shared.published != local.published)
+}
+
+/// Whether the Server has no unsaved text for the Buffer of a draft.
+fn saved(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    let now = peers::shared(ctx, draft)?;
+    Ok(now.head == now.published)
 }
 
 /// What became of the Buffer since a draft was read from it.

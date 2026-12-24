@@ -12,6 +12,8 @@ use std::path::Path;
 mod behind;
 #[path = "kept.rs"]
 mod kept;
+#[path = "lost.rs"]
+mod lost_file;
 #[path = "syncing.rs"]
 mod syncing;
 #[path = "theirs.rs"]
@@ -38,7 +40,9 @@ const CHANGES: [Change; 4] =
     [Change::InPlace, Change::Renamed, Change::SameBytes, Change::Touched];
 const REFUSED: &str = "\"f\" WARNING: The file has been changed since \
                        reading it!!! (add ! to override)";
-const LOST: &str = "W12: changed by another program. :e! takes theirs";
+const LOST: &str = "W12: changed on disk, edits cannot be saved. \
+                    :e! drops them: \"f\"";
+const LOST_CLEAN: &str = "W12: changed on disk. :e! loads it: \"f\"";
 const KEPT: &str = "W12: unsaved edits elsewhere: :e! drops them";
 
 impl View {
@@ -133,8 +137,11 @@ fn refused(view: View, change: Change, setup: &str, write: &str) {
     let shown = if setup.is_empty() { first(&scene) } else { view.edit().1 };
     let theirs = change.make(&scene);
     assert_ne!(scene.go(&format!("{write}<CR>")), Step::Quit(0), "{case}");
-    let expected =
-        if lost(view, change, setup.contains(":w")) { LOST } else { REFUSED };
+    let expected = match lost(view, change, setup.contains(":w")) {
+        true if setup.is_empty() => LOST_CLEAN,
+        true => LOST,
+        false => REFUSED,
+    };
     assert_eq!(scene.editor.message(), expected, "{case}");
     assert_eq!(first(&scene), theirs, "{case}");
     assert!(view.shows(&scene, shown), "{case}: {}", scene.editor.text());

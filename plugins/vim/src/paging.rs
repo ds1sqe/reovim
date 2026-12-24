@@ -308,6 +308,7 @@ impl Vim {
             name,
             "" | "write"
                 | "update"
+                | "wall"
                 | "wq"
                 | "xit"
                 | "exit"

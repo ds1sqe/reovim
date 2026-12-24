@@ -75,9 +75,9 @@ pub fn dispatch(
         "mount" => {
             let args: reovim_plugin_vim::bins::mounted::Args =
                 reovim_sdk::decode(input)?;
-            vim.mount(ctx, &args.name)
+            vim.or_lost(ctx, vim.mount(ctx, &args.name))
         }
-        "umount" => vim.umount(ctx),
+        "umount" => vim.or_lost(ctx, vim.umount(ctx)),
         _ => Err(Error::Unsupported),
     }
 }
