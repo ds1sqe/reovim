@@ -145,6 +145,8 @@ impl Vim {
             size.saturating_add(gap + typed.len() + tail)
         });
         if !self.room(size, 1) {
+            // Nothing is put in, which would have told it.
+            self.trial.joining = self.joining;
             self.trial.block = Some(insert);
             return Some(Effect::Moved);
         }

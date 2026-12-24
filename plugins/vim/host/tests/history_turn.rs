@@ -810,7 +810,19 @@ fn a_refused_edit_leaves_no_place_for_an_undo() {
 /// before it, which stays, and the row says why there was one.
 #[test]
 fn a_refused_block_insert_waits_for_the_write_before_it() {
-    let rig = Rig::new("history-refused-block");
+    refused_behind_a_write("history-refused-block", &"Q".repeat(400));
+}
+
+/// An arrow key makes it two undos. Both are done, and the row still says
+/// why after the second, which waits for a reply of its own.
+#[test]
+fn a_refused_block_insert_of_two_steps_goes_whole_and_says_why() {
+    let letters = format!("Q<Left>{}", "Q".repeat(400));
+    refused_behind_a_write("history-refused-steps", &letters);
+}
+
+fn refused_behind_a_write(name: &str, letters: &str) {
+    let rig = Rig::new(name);
     let old = "x\n".repeat(40_000);
     rig.file("file", old.as_bytes());
     let host = rig.utilities();
@@ -831,7 +843,7 @@ fn a_refused_block_insert_waits_for_the_write_before_it() {
     for _ in 0..8 {
         host.poll_owned();
     }
-    typed(&mut tui, &format!("j<C-v>GI{}<Esc>", "Q".repeat(400)));
+    typed(&mut tui, &format!("j<C-v>GI{letters}<Esc>"));
     assert!(editor.waiting());
     assert!(editor.message().contains("waiting for write"));
     rig.hold_flush(false);
@@ -852,4 +864,30 @@ fn a_refused_block_insert_waits_for_the_write_before_it() {
     let bytes = ops::bytes(&own, rd).unwrap();
     let last = reovim_client_region::messages::parse(&bytes).unwrap().pop();
     assert_eq!(last.unwrap().level, 3, "an error, or it is not shown");
+}
+
+/// As typed in the app: every key has its frame, and nothing is held.
+#[test]
+fn a_refused_block_insert_leaves_no_letter_typed_before_an_arrow() {
+    for letters in ["Q<Left>", "Q<Left>W<Left>"] {
+        let rig = Rig::new("history-refused-arrows");
+        let old = "x\n".repeat(40_000);
+        rig.file("file", old.as_bytes());
+        let (editor, mut tui) = opened_client(&rig);
+        tui.frame(80, 24).unwrap();
+        let typed = format!("j<C-v>GI{letters}{}<Esc>", "Q".repeat(400));
+        for key in reovim_plugin_vim::notation::keys(&typed).unwrap() {
+            tui.key(key).unwrap();
+            tui.tick().unwrap();
+            tui.frame(80, 24).unwrap();
+        }
+        let mut frames = 0;
+        while editor.waiting() && frames < 4096 {
+            tui.tick().unwrap();
+            tui.frame(80, 24).unwrap();
+            frames += 1;
+        }
+        assert_eq!(editor.message(), "E: the change is over 15 MiB");
+        assert!(editor.text() == old, "{letters}: {:.12}", editor.text());
+    }
 }

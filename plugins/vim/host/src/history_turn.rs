@@ -113,7 +113,9 @@ impl Editor {
         };
         self.draining.set(self.draining.get() || history.deferred);
         self.finish_history(ctx, &history, result)?;
-        Ok(false)
+        // An undo of more than one step waits again, and what it holds is
+        // no wait of the model, whose end would clear the row.
+        Ok(self.history.borrow().is_some())
     }
 
     /// Tell the engine which state the step went over, and where it is.

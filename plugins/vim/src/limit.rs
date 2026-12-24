@@ -49,7 +49,8 @@ type Taken = (Option<char>, Register, Took);
 pub struct Trial {
     /// Where, how much now stands there, and what stood there.
     swapped: Vec<(usize, usize, String)>,
-    joining: bool,
+    /// Whether the letters typed before it are of an undo step still open.
+    pub joining: bool,
     taken: Vec<Taken>,
     last: Option<Vec<Key>>,
     /// The block insert that ends with this change.
