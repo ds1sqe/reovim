@@ -532,6 +532,34 @@ fn edits_of_a_late_server_stay_apart_over_64_mib() {
     assert!(disk == file, "{:?}", &disk[..8]);
 }
 
+/// All room for requests is taken, by answers that nobody collected yet:
+/// what is typed then is kept, and sent once there is room.
+#[test]
+fn keys_typed_without_room_for_a_request_are_kept() {
+    let file = b"abcdef\n";
+    let (rig, ()) = beside_silence("no-room", file, |host, tui, _| {
+        let mut asked = Vec::new();
+        for _ in 0..50 {
+            turn(host, tui);
+            let mut wire = host.wire();
+            let ask = || wire.submit_owned(Op::Info { rd: Rd(0) }).ok();
+            asked.extend(std::iter::from_fn(ask));
+        }
+        let end = Instant::now() + DISK_WAIT;
+        while host.unheard() > 0 {
+            assert!(Instant::now() < end, "no answer");
+            host.wire().poll_owned();
+        }
+        typed(tui, "xxxu");
+        for id in asked {
+            host.wire().take_completion(id);
+        }
+        typed(tui, ":w<CR>");
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("file"), b"cdef\n");
+}
+
 /// The undo is made, and the server falls silent before it says what the
 /// text is now: the undo is not asked for again, and the keys behind it
 /// change the text that it leaves.

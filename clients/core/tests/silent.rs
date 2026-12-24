@@ -299,3 +299,24 @@ fn an_ask_on_its_way_is_given_up_when_the_server_falls_silent() {
     }
     assert!(server.closed.get(), "the late handle stays open");
 }
+
+/// Each of these asks finds the server not heard lately and asks it for a
+/// word first. Those answers leave room for what is sent after them.
+#[test]
+fn many_slow_asks_in_one_turn_leave_the_silence_noticed() {
+    let (host, server) = editor();
+    let own = host.own();
+    let log = own.open(LOG, Rights::WRITE).unwrap();
+    let ask = |_| {
+        NOW.set(now() + 10 * MILLI);
+        ops::lookup(&own, SYS, "x")
+    };
+    let answers: Vec<_> = (0..40).map(ask).collect();
+    server.silent.set(true);
+    NOW.set(now() + 10 * MILLI);
+    // Unnoticed, the silence would hold what is no read for good.
+    let (refused, took) = timed(|| ops::write(&own, log, 0, b"x".to_vec()));
+    assert_eq!(refused, Err(Error::Busy));
+    assert!((50..=60).contains(&took), "{took}");
+    assert!(answers.iter().all(|a| *a == Err(Error::Gone)), "{answers:?}");
+}

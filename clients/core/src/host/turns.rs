@@ -111,6 +111,8 @@ impl Host {
         }
         drop(wire);
         self.poll_events();
+        // Answers left lying here would take the room of later requests.
+        self.poll_reply();
     }
 
     pub(super) fn poll_metadata(&self) -> Option<Fault> {
@@ -161,15 +163,20 @@ impl Host {
         }
     }
 
+    /// Take every answer that nobody waits for.
     fn poll_reply(&self) {
-        let Some(id) = self.turns.borrow().replies.first().copied() else {
-            return;
-        };
-        let Some(receipt) = self.wire.borrow_mut().take_completion(id) else {
-            return;
-        };
-        self.turns.borrow_mut().replies.remove(0);
-        match receipt.result {
+        let asked = core::mem::take(&mut self.turns.borrow_mut().replies);
+        for id in asked {
+            let receipt = self.wire.borrow_mut().take_completion(id);
+            match receipt {
+                Some(receipt) => self.collected(receipt.result),
+                None => self.turns.borrow_mut().replies.push(id),
+            }
+        }
+    }
+
+    fn collected(&self, result: Result<Out, Fault>) {
+        match result {
             Err(fault @ (Fault::Carrier | Fault::Wire)) => {
                 self.turns.borrow_mut().fault = Some(fault);
             }

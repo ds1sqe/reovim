@@ -75,7 +75,13 @@ impl Buffers {
         if !host.waits_bounded() {
             return Ok(Some(seen::sent(ctx, h, api, many)));
         }
-        let id = host.draft_request(seen::many(h, api, &many))?;
+        let id = match host.draft_request(seen::many(h, api, &many)) {
+            // No room for the request now: a later turn sends it.
+            Err(Error::Busy) => {
+                return self.freeze_owned(ctx, rd).map(|()| None);
+            }
+            id => id?,
+        };
         let (mut receipt, mut left) = (None, false);
         while receipt.is_none() && !left {
             host.wait_turn();
