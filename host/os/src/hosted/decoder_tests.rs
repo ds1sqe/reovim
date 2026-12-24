@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use std::time::{Duration, Instant};
 
-use super::{Decoder, ESC_WAIT, REST_WAIT};
+use super::{Decoder, ESC_WAIT, LATE_WAIT, REST_WAIT};
 use crate::Error;
 use crate::term::{Event, Key, Pointer};
 
@@ -284,6 +284,48 @@ fn a_sequence_in_pieces_is_the_sequence_and_never_an_error() {
             }
         }
     }
+}
+
+/// The Escape was given as a key: what one read brings right behind it is
+/// still the sequence, and typed keys are still those keys.
+#[test]
+fn the_rest_of_a_sequence_is_known_behind_an_escape_already_given() {
+    let start = Instant::now();
+    let before = LATE_WAIT.checked_sub(Duration::from_nanos(1)).unwrap();
+    for rest in [
+        &b"[A"[..],
+        b"[1;5C",
+        b"[7~",
+        b"[120;5u",
+        b"[120;1:3u",
+        b"[?1u",
+        b"[15;5~",
+        b"[<0;12;7M",
+        b"[<0;12;7m",
+        b"[200~dd",
+        b"[B\x1b[B",
+    ] {
+        let mut want = alloc::vec![Event::Key(Key::Esc)];
+        want.extend(whole(&[b"\x1b", rest].concat(), start));
+        for (gap, known) in
+            [(ESC_WAIT, true), (before, true), (LATE_WAIT, false)]
+        {
+            let found = events(&[(b"\x1b", gap), (rest, gap)], start);
+            let typed = found.get(1) == Some(&Event::Key(Key::Char('[')));
+            let text = rest.escape_ascii();
+            assert_eq!((found == want, typed), (known, !known), "{text}");
+        }
+    }
+    for text in ["[", "[p", "[[", "[]", "[h", "[I", "[(", "[<", "OHi", "OA"] {
+        let parts = [&b"\x1b"[..], text.as_bytes()];
+        let mut want = alloc::vec![Event::Key(Key::Esc)];
+        want.extend(text.chars().map(|c| Event::Key(Key::Char(c))));
+        assert_eq!(events(&parts.map(|part| (part, ESC_WAIT)), start), want);
+    }
+    // In reads of their own `[` and `A` are typed.
+    let parts = [&b"\x1b"[..], b"[", b"A"].map(|key| (key, ESC_WAIT));
+    let want = [Key::Esc, Key::Char('['), Key::Char('A')].map(Event::Key);
+    assert_eq!(events(&parts, start), want);
 }
 
 #[test]

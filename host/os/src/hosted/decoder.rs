@@ -14,6 +14,9 @@ pub(super) const ESC_WAIT: Duration = Duration::from_millis(10);
 /// `ESC [` and `ESC O` begin a sequence, and are Alt and a letter too. A
 /// slow link has this long to bring the rest.
 const REST_WAIT: Duration = Duration::from_secs(3);
+/// This long behind an Escape that was given as a key, the rest of a
+/// sequence is still known by its form.
+const LATE_WAIT: Duration = Duration::from_millis(100);
 /// A longer sequence is dropped, up to its last byte.
 const SEQUENCE: usize = 64;
 
@@ -22,6 +25,8 @@ pub(super) struct Decoder {
     used: usize,
     started: Option<Instant>,
     explicit_alt: bool,
+    /// When the Escape came that was the last key, if it stood alone.
+    escaped: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,6 +49,7 @@ impl Decoder {
             used: 0,
             started: None,
             explicit_alt: false,
+            escaped: None,
         }
     }
 
@@ -74,6 +80,10 @@ impl Decoder {
         emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.expire(at, emit)?;
+        let escaped = self.escaped.take();
+        if escaped.is_some_and(|esc| at < esc + LATE_WAIT) && late(bytes) {
+            put(self, 27, at);
+        }
         bytes.iter().try_for_each(|byte| push(self, *byte, at, emit))
     }
 }
@@ -86,7 +96,26 @@ fn expire(
     if decoder.deadline().is_none_or(|deadline| now < deadline) {
         return Ok(());
     }
+    if decoder.used == 1 {
+        decoder.escaped = decoder.started;
+    }
     cut(decoder, now, emit)
+}
+
+/// Whether one read begins with a whole sequence but for its Escape: `[`
+/// and an arrow, Home or End, or `[` and what has a number in it. No hand
+/// types that at once, and no command is spelled so.
+///
+/// `O` and a letter is not told apart: `OH` opens a line and types too.
+fn late(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"[") else { return false };
+    let params = rest.iter().take_while(|byte| matches!(byte, b'0'..=b'?'));
+    let (params, last) = rest.split_at(params.count());
+    match last.first() {
+        Some(code) if params.is_empty() => direction(*code).is_some(),
+        Some(0x40..=0x7e) => params.iter().any(u8::is_ascii_digit),
+        _ => false,
+    }
 }
 
 /// No more comes of the bytes so far: they are the keys they can be when
