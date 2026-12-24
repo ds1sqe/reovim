@@ -12,6 +12,15 @@ readonly RUNS="${REOVIM_RUNS:-/tmp}"
 # so one that takes longer is a fault of the editor's own.
 readonly QUIT_SECONDS=5
 
+# End the script's own tmux server. tmux leaves its socket file behind.
+tmux_gone() {
+    local socket
+    socket="$("${TMUX[@]}" display-message -p '#{socket_path}' 2>/dev/null)" \
+        || return 0
+    "${TMUX[@]}" kill-server 2>/dev/null || true
+    rm -f -- "$socket"
+}
+
 # Wait until the command given succeeds, as long as the disk may take.
 on_disk() {
     within "$DISK_SECONDS" "$@"

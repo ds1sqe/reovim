@@ -297,7 +297,7 @@ class Editor:
             for i, value in enumerate(arrivals)])
         return arrivals, durations
 
-    def settled_frames(self, frame, attempt, started):
+    def settled_frames(self, frame, attempt, started, keyword=None):
         observed = not self.baseline and self.active["syntax.query"]
         presenting = not self.baseline and self.active["present.frame"]
         attempt["settlement_observed"] = observed
@@ -330,7 +330,8 @@ class Editor:
                             frame_trace(counters, number))
                 unseen = sequence + 1
             settled = not observed or counters["syntax.token.settled"] == 1
-            # Off-mode has no settlement observation. Drain past one idle poll.
+            # Off-mode has no settlement observation: silence may be a pause.
+            settled &= keyword in (None, fence_keyword(fenced_line(frame)))
             quiet = .002 if observed else .040
             ready = self.pending or select.select([self.fd], [], [], quiet)[0]
             emitted = (counters["present.frame.attempts"]
@@ -519,7 +520,8 @@ class Editor:
         assert delta[stage + ".timed"] == expected, (stage, delta)
         assert delta[stage + ".failures"] == 0, (stage, delta)
 
-    def key(self, key, operation="setup", expected=None, measured=False):
+    def key(self, key, operation="setup", expected=None, measured=False,
+            keyword=None):
         self.step = operation if operation != "setup" else f"setup {key!r}"
         attempt = {"operation": operation, "key_hex": key.hex(),
                    "measured": measured, "success": False}
@@ -550,7 +552,7 @@ class Editor:
                 attempt["continuation_service_observed"] = False
             else:
                 frame, settled_counters = self.settled_frames(
-                    frame, attempt, started)
+                    frame, attempt, started, keyword)
             plain = self.input_text(frame, operation)
             if expected is not None:
                 assert plain.startswith(expected), (expected, plain[:120])
@@ -816,7 +818,7 @@ def fenced_fixture():
 
 
 def fenced_line(frame):
-    return source_frame(frame).split(b"\r\n")[1]
+    return b"".join(source_frame(frame).split(b"\r\n")[1:2])
 
 
 def fence_keyword(line):
@@ -830,21 +832,19 @@ def fenced_pane(binary, directory):
     record_environment(binary, directory, original, False, {
         "insert_pairs": 200, "warmup_pairs": 10, "workload": "fenced_typing",
     }, False)
-    editor = None
-    result = {"success": False, "workload": "fenced_typing"}
+    editor, result = None, {"success": False, "workload": "fenced_typing"}
     try:
         editor = Editor(binary, directory, False, "fixture.md")
         editor.start()
-        editor.key(b"j")
-        editor.key(b"A")
+        for key in b"j", b"A": editor.key(key)
         for index in range(210):
             time.sleep(.001 + (index % 5) * .001)
             for key, operation, text in (
                     (b"n", "insert", b"fn"), (b"\x7f", "backspace", b"f")):
-                frame = editor.key(key, operation, measured=index >= 10)
+                frame = editor.key(key, operation, measured=index >= 10,
+                                   keyword=text == b"fn")
                 line = fenced_line(frame)
                 assert text_columns(ANSI.sub(b"", line)).strip() == text, line
-                assert fence_keyword(line) == (text == b"fn"), line
                 if index == 10:
                     (directory / (operation + ".ansi")).write_bytes(frame)
         editor.key(b"\x1b")

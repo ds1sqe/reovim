@@ -7,6 +7,7 @@
 # number of cases that differ.
 #
 #   apps/reovim/parity.sh BINARY [CASE...]     default: every case
+#   REOVIM_RUNS and REOVIM_DISK_SECONDS are told in disk-wait.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source apps/reovim/disk-wait.sh
@@ -37,7 +38,7 @@ SESSION=""
 # editor is looked for by binary; check.sh runs the scripts serially.
 cleanup() {
     local code=$? i
-    "${TMUX[@]}" kill-server 2>/dev/null || true
+    tmux_gone
     for ((i = 0; i < 100; i++)); do
         pgrep -f "^$BIN( |\$)" >/dev/null || break
         sleep 0.01

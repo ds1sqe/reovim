@@ -4,6 +4,7 @@
 # the pinned syntax payload/parsers installed by scripts/check.sh.
 #
 #   apps/reovim/smoke.sh [BINARY]     default target/debug/reovim
+#   REOVIM_RUNS and REOVIM_DISK_SECONDS are told in disk-wait.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source apps/reovim/disk-wait.sh
@@ -55,7 +56,7 @@ cleanup() {
     if [[ -n "${SUSPENDED_PID:-}" ]]; then
         kill -CONT "$SUSPENDED_PID" 2>/dev/null || true
     fi
-    "${TMUX[@]}" kill-server 2>/dev/null || true
+    tmux_gone
     if [[ "$code" == 0 ]]; then
         rm -rf -- "$DIR"
     else
@@ -309,7 +310,8 @@ holds "$DIR/poured" first
 holds "$DIR/poured" $'first\nsecond'
 pkill -INT -f "^$BIN cli follow $tailed \| pour /module/fs/root$DIR/poured\$"
 ended pours
-[[ "$ENDED" == 0 ]] || fail "the follower did not end on SIGINT"
+[[ "$ENDED" == 0 ]] || fail \
+    "the follower ended with $ENDED: $("${TMUX[@]}" capture-pane -p -t pours)"
 
 # The cli as a shell in a terminal of its own: the prompt says where
 # the line stands, `cd` moves it, a listing comes from there, and
@@ -826,7 +828,7 @@ shown hexleave 'xtee$'
 keys hexleave ':bd!' Enter
 shown hexleave 'you$'
 keys hexleave ':wqa' Enter
-ended_saving hexleave
+ended hexleave
 [[ "$(stat -c '%i %y' "$DIR/leave/u.txt")" == "$before_hex" ]] ||
     fail "write-all rewrote the discarded hex source"
 [[ "$ENDED" == 0 ]] || fail "forced quit did not leave after hex"
@@ -1043,18 +1045,16 @@ keys tree-cli ':qa!' Enter
 ended tree-cli
 [[ "$ENDED" == 0 ]] || fail "the shell did not return to the file window"
 
-# Check the actual preset and the editor's own message stream.
+# Check the actual preset and the kind it asks the window for.
 check_kind_preset() {
-    local root=/session/1/client/1/self/vim
+    local self=/session/1/client/1/self
     local -a cli=("$BIN" cli)
     if [[ -n "${1:-}" ]]; then cli+=(--socket "$1"); fi
-    "${cli[@]}" cat "$root/keymap" > "$DIR/kind-map"
+    "${cli[@]}" cat "$self/vim/keymap" > "$DIR/kind-map"
     grep -Fx 'bind -in window.kind=directory q "quit" "Close the listing"' \
         "$DIR/kind-map" || fail 'missing directory binding'
-    "${cli[@]}" cat "$root/messages" > "$DIR/kind-messages"
-    if grep -aFq 'unserved fact window.kind' "$DIR/kind-messages"; then
-        fail 'window.kind unavailable at startup'
-    fi
+    [[ -n "$("${cli[@]}" cat "$self/dev/windows/0/kind")" ]] \
+        || fail 'window.kind unavailable at startup'
 }
 
 # Both splits return to the shared unnamed draft after the listing closes.
