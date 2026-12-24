@@ -7,7 +7,7 @@ use std::rc::Rc;
 use reovim_client::{Calls, Carrier, Client, Fault, Host, ROOT};
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_kernel_interface::{
-    Error, Handle, Kind, Op, Out, Rd, Reply, Rights,
+    Error, Handle, Kind, Op, Out, Rd, Reply, Rights, Token,
 };
 use reovim_sdk::{cell, ops};
 
@@ -32,6 +32,9 @@ struct Server {
     slow: Cell<u64>,
     log: RefCell<Vec<Vec<u8>>>,
     closed: Cell<bool>,
+    /// When another Client answers what the server passes on to it.
+    passed: Cell<u64>,
+    asks: Cell<u64>,
 }
 
 struct Link {
@@ -42,7 +45,17 @@ struct Link {
 impl Link {
     fn answer(&self, bytes: &[u8]) -> Vec<u8> {
         let (seq, message) = wire::decode(bytes).unwrap();
+        if matches!(message, Message::Request(Op::Ask { .. })) {
+            self.server.asks.set(self.server.asks.get() + 1);
+            assert!(self.server.asks.get() < 100, "asks without a pause");
+        }
         let answer = match message {
+            Message::Request(Op::Children { .. } | Op::Ask { .. })
+                if now() < self.server.passed.get() =>
+            {
+                let pending = Message::Reply(Reply::Pending(Token(1)));
+                return wire::encode(seq, &pending);
+            }
             Message::Connect { .. } => Ok(Out::Rds(vec![Rd(1), Rd(2)])),
             Message::Request(op) => self.done(op),
             other => panic!("{other:?}"),
@@ -69,6 +82,7 @@ impl Link {
                 Out::Unit
             }
             Op::Watch { .. } => Out::Unit,
+            Op::Children { .. } | Op::Ask { .. } => Out::Rds(vec![LOG]),
             _ => return Err(Error::Gone),
         })
     }
@@ -100,6 +114,14 @@ impl Carrier for Link {
     fn pause(&mut self) {
         NOW.set(now() + MILLI);
     }
+
+    /// Ends at once where a reply is there, as that of a socket does.
+    fn wait(&mut self) {
+        let due = self.replies.front().is_some_and(|(at, _)| *at <= now());
+        if self.server.silent.get() || !due {
+            self.pause();
+        }
+    }
 }
 
 fn editor() -> (Host, Rc<Server>) {
@@ -121,6 +143,34 @@ fn timed<T>(ask: impl FnOnce() -> T) -> (T, u64) {
     let from = now();
     let answer = ask();
     (answer, (now() - from) / MILLI)
+}
+
+#[test]
+fn an_answer_that_is_there_is_taken_without_a_wait() {
+    let (host, _server) = editor();
+    let ((), took) = timed(|| {
+        ops::since(&host.own(), 0).unwrap();
+        assert_eq!(ops::lookup(&host.own(), ROOT, "sys"), Ok(SYS));
+        put(&host, "one").unwrap();
+    });
+    assert_eq!(took, 0);
+    // Not heard for some time, the server is asked for a word first.
+    NOW.set(now() + 10 * MILLI);
+    let ask = || ops::lookup(&host.own(), SYS, "x");
+    assert_eq!(timed(ask), (Err(Error::Gone), 0));
+}
+
+/// It is asked for again and again, with a pause between two times.
+#[test]
+fn an_answer_of_another_client_is_asked_for_once_each_millisecond() {
+    let (host, server) = editor();
+    let ask = || timed(|| ops::children(&host.own(), SYS));
+    server.passed.set(now() + 30 * MILLI);
+    assert_eq!(ask(), (Ok(vec![LOG]), 30));
+    // The first time without one.
+    assert_eq!(server.asks.get(), 31);
+    server.passed.set(now());
+    assert_eq!(ask(), (Ok(vec![LOG]), 0));
 }
 
 #[test]

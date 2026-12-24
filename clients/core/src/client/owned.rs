@@ -138,6 +138,8 @@ pub(super) struct Owned {
     active: Option<Active>,
     poisoned: bool,
     fault: Option<Fault>,
+    /// Whether the last reply was one more `Pending` to an `Ask`.
+    again: bool,
 }
 
 impl Client {
@@ -170,13 +172,21 @@ impl Client {
                 .all(|record| record.events || record.completion.is_some())
     }
 
-    /// Give the machine back while the other end answers.
+    /// Give the machine back while the other end answers. What can be sent
+    /// is sent first: nothing would end a wait for the answer to it.
     pub(crate) fn wait_turn(&mut self) {
-        let owes = |r: &Record| r.completion.is_none() && r.token.is_some();
-        if self.owned.records.iter().any(owes) {
+        if self.owned.put_off() {
             // Another Client has the answer.
             self.tree.carrier.pause();
-        } else {
+            return;
+        }
+        let mut moved = true;
+        while moved && self.busy() && !self.owned.waits() {
+            let before = self.owned.flight();
+            self.poll_owned();
+            moved = self.owned.flight() != before;
+        }
+        if self.busy() {
             self.tree.carrier.wait();
         }
     }
@@ -404,6 +414,34 @@ impl Owned {
         self.records.iter_mut().find(|r| r.id == id)
     }
 
+    fn flight(&self) -> Option<Flight> {
+        self.active.as_ref().map(|active| active.flight)
+    }
+
+    /// Whether only the other end, or the clock, can move the request on.
+    fn waits(&self) -> bool {
+        matches!(
+            self.flight(),
+            Some(
+                Flight::Receive
+                    | Flight::Rejoin
+                    | Flight::ConnectReceive
+                    | Flight::ReplayReceive
+            )
+        )
+    }
+
+    /// Whether the next request would ask again at once for an answer that
+    /// was not there just now.
+    fn put_off(&self) -> bool {
+        self.again
+            && self.active.is_none()
+            && self
+                .records
+                .iter()
+                .all(|r| r.completion.is_some() || r.token.is_some())
+    }
+
     fn advance(&mut self, tree: &mut Tree) {
         if self.poisoned {
             return;
@@ -442,6 +480,7 @@ impl Owned {
     }
 
     fn schedule(&mut self, tree: &mut Tree) {
+        self.again = false;
         let Some(at) = self.records.iter().position(|r| r.completion.is_none())
         else {
             return;
@@ -488,7 +527,10 @@ impl Owned {
         tree.heard = (tree.clock)();
         let record = self.record_mut(active.id).expect("active record");
         match reply {
-            Reply::Pending(token) => record.token = Some(token),
+            Reply::Pending(token) => {
+                let before = record.token.replace(token);
+                self.again = before.is_some();
+            }
             Reply::Ready(result) => record.replied(active, result),
         }
     }

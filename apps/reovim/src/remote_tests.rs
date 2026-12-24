@@ -203,7 +203,7 @@ fn each_request_waits_for_another_editor_from_its_own_start() {
     let (mut remote, worker) =
         Remote::open(&socket.0).unwrap_or_else(|e| panic!("{e}"));
     let peer = link::accept(&listener).unwrap();
-    for _ in 0..4 {
+    for _ in 0..7 {
         link::send(&peer, b"pending", MAX_FRAME_BYTES).unwrap();
     }
     remote.exchange(b"request").unwrap();
@@ -215,6 +215,18 @@ fn each_request_waits_for_another_editor_from_its_own_start() {
     assert_eq!(remote.pending, since, "the same request");
     remote.exchange(b"ask").unwrap();
     remote.exchange(b"another request").unwrap();
+    assert_eq!(remote.pending, None);
+    // The same where the reply is taken in a later turn.
+    remote.pause();
+    let since = remote.pending;
+    remote.send_owned(b"ask".to_vec()).unwrap();
+    remote.wait();
+    received(&mut remote).unwrap();
+    remote.pause();
+    assert_eq!(remote.pending, since, "the same request");
+    remote.send_owned(b"ask".to_vec()).unwrap();
+    received(&mut remote).unwrap();
+    remote.send_owned(b"another request".to_vec()).unwrap();
     assert_eq!(remote.pending, None);
     drop(remote);
     finished(worker);

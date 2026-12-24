@@ -134,6 +134,13 @@ impl Remote {
         Ok((remote, worker))
     }
 
+    /// A frame went out. Only one behind a pause asks the same again.
+    fn follows(&mut self) {
+        if !std::mem::take(&mut self.paused) {
+            self.pending = None;
+        }
+    }
+
     /// Between two of the same question, for `words` once it is long.
     fn put_off(&mut self, words: &str, pause: Duration) {
         self.paused = true;
@@ -179,7 +186,9 @@ impl Carrier for Remote {
         if bytes.len() > MAX_FRAME_BYTES {
             return Err(Error::Invalid.into());
         }
-        self.command(Command::Frame(bytes))
+        self.command(Command::Frame(bytes))?;
+        self.follows();
+        Ok(())
     }
 
     fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
@@ -201,9 +210,7 @@ impl Carrier for Remote {
         if bytes.len() > MAX_FRAME_BYTES {
             return Err(Error::Invalid.into());
         }
-        if !std::mem::take(&mut self.paused) {
-            self.pending = None;
-        }
+        self.follows();
         self.blocking_send(Command::Frame(bytes.to_vec()))?;
         let receive = &self.receive;
         let asked = term::asked();
@@ -223,7 +230,6 @@ impl Carrier for Remote {
     }
 
     fn wait(&mut self) {
-        (self.pending, self.paused) = (None, false);
         if self.ready.is_none() {
             let wait = Duration::from_millis(1);
             self.ready = self.receive.recv_timeout(wait).ok();
