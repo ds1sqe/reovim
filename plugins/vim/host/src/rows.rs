@@ -1,6 +1,7 @@
 //! Only the layout service owns wrapped source-to-screen geometry.
 
 use crate::Editor;
+use crate::reload::Place;
 use reovim_client_api::windows::pointer_rows;
 use reovim_client_api::{chrome::rows, draft, window::View};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
@@ -33,7 +34,7 @@ impl Editor {
             return Ok(());
         }
         stay.reads.set(reads + 1);
-        self.sync(ctx)?;
+        self.sent_or_kept(ctx, Place::Active)?;
         let result = self.row_position(ctx, want);
         if matches!(result, Err(Error::Stale | Error::Busy)) {
             return Ok(());

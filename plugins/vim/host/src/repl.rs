@@ -10,6 +10,7 @@ use reovim_client_sh::{Act, Line};
 use reovim_kernel_interface::{Calls, Error, Flags, Handle, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, ops, sgr, walk::ROOT};
 
+use crate::reload::Place;
 use crate::{
     DRIVER, Edit, Editor, Input, Key, Mode, NONE, buffers, count, drafted,
 };
@@ -146,7 +147,7 @@ impl Editor {
             self.fails(crate::E37);
             return Ok(Err(crate::E37.into()));
         }
-        self.sync(ctx)?;
+        self.sent_or_kept(ctx, Place::Other)?;
         let retained = binding.is_some();
         let repl = prepared(ctx, binding)?;
         let name = repl.name.clone();

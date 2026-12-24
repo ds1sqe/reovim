@@ -14,11 +14,26 @@ pub(super) fn project(
     area: &geometry::Rect,
     layout: Option<&crate::layout::Layout>,
 ) -> Result<(u64, u64), Error> {
-    if let Some(layout) = layout.filter(|layout| layout.local.get())
-        && let Some(cursor) = layout.drawn_cursor.get()
+    let drawn = layout.and_then(|layout| layout.drawn_cursor.get());
+    if let Some(cursor) = drawn
+        && layout.is_some_and(|layout| layout.local.get())
     {
         return Ok(cursor);
     }
+    match read(ctx, window, area, layout) {
+        // Rows of a large file that are not loaded wait for edits that are
+        // not sent. The cursor is where the last frame has it.
+        Err(Error::Busy) => Ok(drawn.unwrap_or_default()),
+        cursor => cursor,
+    }
+}
+
+fn read(
+    ctx: &dyn Calls,
+    window: Rd,
+    area: &geometry::Rect,
+    layout: Option<&crate::layout::Layout>,
+) -> Result<(u64, u64), Error> {
     let view = snapshot(ctx, window)?;
     if view.over == NONE {
         return Ok((0, 0));

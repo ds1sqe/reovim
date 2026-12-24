@@ -12,6 +12,8 @@ use std::path::Path;
 mod behind;
 #[path = "kept.rs"]
 mod kept;
+#[path = "looking.rs"]
+mod looking;
 #[path = "lost.rs"]
 mod lost_file;
 #[path = "syncing.rs"]

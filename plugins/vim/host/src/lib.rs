@@ -2992,7 +2992,7 @@ impl Editor {
             return Ok(false);
         }
         let guarded = match draft_source(ctx, stay.draft)? {
-            Some(_) => include_named,
+            Some(_) => include_named || self.edits_go(ctx, stay),
             None => self.draft_names.borrow().contains_key(&stay.draft),
         };
         if !guarded {

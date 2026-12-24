@@ -108,13 +108,15 @@ and last-window quit remain explicit caller policy. Never silently discard.
 
 ## Composition and geometry
 
-`window_owner` v1 on a Plugin's `windows` resource is composition-only.
+`window_owner` v2 on a Plugin's `windows` resource is composition-only.
 Attach prepares a View for the explicit window, optionally copying an origin.
 Activate hands over the single modal transaction. Detach retires that context.
 Check_detach is composition-only READ and performs no mutation. After
 successful checks, detach introduces no new refusal until a checked context
 changes; Core's change guard keeps it so. Group close preflights every target
 before changing layout or retiring any context, failing as a whole unchanged.
+`first` starts a group, and each answer is for closing the window with all
+those asked for since: together they may be the last ones on a text.
 Show prepares a replacement from that window's Ask, returning its new View;
 preparation failure preserves the old View, input handoff and Ask. Its parent
 publishes the existing context facts and a READ `over` cell containing the

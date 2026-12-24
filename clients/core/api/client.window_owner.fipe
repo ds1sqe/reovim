@@ -9,11 +9,13 @@
 ##! input block before changing context; passive View reads run no input.
 ##! Check_detach performs no mutation. After successful checks, detach
 ##! introduces no new refusal until a checked context changes; Core's
-##! change guard keeps it so. Group close checks every target first.
+##! change guard keeps it so. Group close checks every target first:
+##! First starts a group, and each answer is for closing the window with
+##! all windows asked for since, as they may be the last on one text.
 ##! Only Client composition may call these operations; Plugins and
 ##! remote callers are Denied. An unknown origin/window is Gone, an
 ##! occupied attachment Busy. See windows.md for the lifecycle.
-##! window_owner api, version 1.
+##! window_owner api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.window_owner>
 ## The Attach type.
@@ -22,6 +24,13 @@ pub type Attach {
     pub window: Rd<()>,
     ## The origin field.
     pub origin: Rd<()>,
+}
+## The Check type.
+pub type Check {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The first field.
+    pub first: Bool,
 }
 ## Needs WRITE.
 pub attach: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> (origin: Rd<()>) -> Rd<()>
@@ -32,4 +41,4 @@ pub activate: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> ()
 ## Needs WRITE.
 pub show: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> Rd<()>
 ## Needs READ.
-pub check_detach: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> ()
+pub check_detach: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> (first: Bool) -> ()

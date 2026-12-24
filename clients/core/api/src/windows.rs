@@ -308,18 +308,21 @@ declare! {
     /// input block before changing context; passive View reads run no input.
     /// Check_detach performs no mutation. After successful checks, detach
     /// introduces no new refusal until a checked context changes; Core's
-    /// change guard keeps it so. Group close checks every target first.
+    /// change guard keeps it so. Group close checks every target first:
+    /// First starts a group, and each answer is for closing the window with
+    /// all windows asked for since, as they may be the last on one text.
     /// Only Client composition may call these operations; Plugins and
     /// remote callers are Denied. An unknown origin/window is Gone, an
     /// occupied attachment Busy. See windows.md for the lifecycle.
-    api window_owner ver 1 {
+    api window_owner ver 2 {
         0 attach(request: Attach) -> Rd: WRITE;
         1 detach(window: Rd) -> (): WRITE;
         2 activate(window: Rd) -> (): WRITE;
         3 show(window: Rd) -> Rd: WRITE;
-        4 check_detach(window: Rd) -> (): READ;
+        4 check_detach(request: Check) -> (): READ;
     }
     record Attach { window: Rd, origin: Rd }
+    record Check { window: Rd, first: bool }
 }
 
 declare! {

@@ -42,12 +42,16 @@ fn presentable(ctx: &dyn Calls, view: Rd) -> Result<(), Error> {
 }
 
 /// The text below a view, read again. Where nobody typed in either one,
-/// what it takes is another Client's.
+/// what it takes is another Client's. Edits that were not sent stay: the
+/// text is behind, and reading it would drop them without a word.
 fn refreshed(
     ctx: &dyn Calls,
     original: Rd,
     views: &[(Rd, Rd)],
 ) -> Result<(), Error> {
+    if crate::theirs::unsent(ctx, original, original) {
+        return Ok(());
+    }
     let mut own = crate::peers::own_edits(ctx, original)?;
     for (draft, _) in views {
         own |= crate::peers::own_edits(ctx, *draft)?;
@@ -319,6 +323,8 @@ impl Editor {
         for (draft, _) in mounted.drafts.iter().rev() {
             self.save_goes_on(*draft, mounted.original);
             let closed = buffers::Call(&mut calls, h).close(*draft);
+            // One that is behind is closed too, and answers `Stale`.
+            let closed = crate::closed_draft(closed);
             result = result.and(closed);
         }
         let _ = ops::close(ctx, h);

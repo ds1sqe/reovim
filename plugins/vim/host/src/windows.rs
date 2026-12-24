@@ -257,7 +257,7 @@ impl window_owner::Api for Editor {
             })?;
         let want = self.vim.borrow().window_page_wanted(window)?;
         let prepared = if let Some(want) = want {
-            self.sync(ctx)?;
+            self.sent_or_kept(ctx, Place::Other)?;
             let height = target.surface.region()?.size(ctx)?.rows;
             Some(crate::paging::prepare_focus(
                 ctx,
@@ -277,7 +277,7 @@ impl window_owner::Api for Editor {
             let effect = self.vim.borrow_mut().finish_window();
             self.act(ctx, effect)?;
         }
-        self.sync(ctx)?;
+        self.sent_or_kept(ctx, Place::Other)?;
         if let Some(prepared) = prepared {
             self.activate_prepared(ctx, window, &target, &old, prepared)?;
         } else {
@@ -359,22 +359,26 @@ impl window_owner::Api for Editor {
         &self,
         ctx: &dyn Calls,
         _: Rd,
-        window: Rd,
+        request: window_owner::Check,
     ) -> Result<(), Error> {
+        let window = request.window;
         let stay =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
-        if self.discard_detached.get()
+        let discards = self.discard_detached.get();
+        if discards
             && stay.mounted.get().is_some()
             && self.discard_busy(ctx, stay.draft)?
         {
             return Err(Error::Busy);
         }
-        if self.stay().is_ok_and(|stay| stay.window == window)
-            && self.save_awaited()
-        {
+        let active = self.stay().is_ok_and(|stay| stay.window == window);
+        if active && self.save_awaited() {
             return Err(Error::Busy);
         }
-        Ok(())
+        if discards {
+            return Ok(());
+        }
+        self.keeps_view(ctx, &stay, (active, request.first))
     }
 }
 
@@ -462,7 +466,7 @@ impl Editor {
         }
         let effect = self.vim.borrow_mut().finish_window();
         self.act(ctx, effect)?;
-        self.sync(ctx)?;
+        self.sent_or_kept(ctx, Place::Other)?;
         self.stay.borrow_mut().take();
         Ok(())
     }

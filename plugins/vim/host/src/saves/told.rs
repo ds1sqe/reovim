@@ -1,11 +1,15 @@
 //! A forced write goes over what a row has told of, and nothing else.
 
+use alloc::format;
+use core::mem;
+
 use reovim_client_api::outside;
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::{ops, store::version};
 
 use super::{Content, Overwrite, file_error, landed::Others};
-use crate::{Editor, Handle, changes, draft_source, peers::over, theirs};
+use crate::reload::Place;
+use crate::{Editor, Handle, Stay, changes, draft_source, peers::over, theirs};
 
 /// Where `draft` is, and the edit elsewhere it is behind and never had.
 pub(super) fn unseen(ctx: &dyn Calls, draft: Rd) -> Option<(u64, u64)> {
@@ -43,11 +47,27 @@ impl Editor {
     /// the same words said again, and asking for it would cost a message
     /// at every key.
     pub(crate) fn told_behind(&self, ctx: &dyn Calls, draft: Rd) {
-        let Ok(here) = theirs::known(ctx, draft, draft, 0) else { return };
-        let told = self.unwritten.borrow().elsewhere.get(&draft).copied();
-        if told.is_none_or(|(at, _)| at != here.head) {
-            self.told_now(ctx, draft);
+        let Ok((here, told)) = self.told_here(ctx, draft) else { return };
+        if told {
+            return;
         }
+        self.told_now(ctx, draft);
+        // No `!` writes a view, so only where it is counts.
+        if self.mounted_file(draft).is_some() {
+            self.unwritten.borrow_mut().elsewhere.insert(draft, (here, here));
+        }
+    }
+
+    /// Where `draft` is, and whether W12 told of an edit elsewhere since.
+    fn told_here(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(u64, bool), Error> {
+        let file = self.mounted_file(draft).map_or(draft, |(file, _)| file);
+        let here = theirs::known(ctx, file, draft, 0)?.head;
+        let told = self.unwritten.borrow().elsewhere.get(&draft).copied();
+        Ok((here, told.is_some_and(|(at, _)| at == here)))
     }
 
     /// The person asked how `draft` stands, so the answer tells of the
@@ -56,6 +76,78 @@ impl Editor {
         if let Some(edit) = unseen(ctx, draft) {
             self.unwritten.borrow_mut().elsewhere.insert(draft, edit);
         }
+    }
+
+    /// The edits sent before a command that changes no text. A draft that
+    /// is behind keeps them, in every window that shows it, so nothing
+    /// waits for that. The row says W12 unless it has: the edit may have
+    /// been typed just before the command, which can leave the window.
+    pub(crate) fn sent_or_kept(
+        &self,
+        ctx: &dyn Calls,
+        next: Place,
+    ) -> Result<(), Error> {
+        match self.sync(ctx) {
+            Err(Error::Stale) => {}
+            other => return other,
+        }
+        let draft = self.stay()?.draft;
+        if self.told_here(ctx, draft)?.1 {
+            return Ok(());
+        }
+        if !matches!(next, Place::Other) {
+            return self.warn_stale(ctx, None);
+        }
+        self.told_behind(ctx, draft);
+        let name = self.file_name(ctx, draft);
+        self.fails(&format!(
+            "W12: {name} changed in another Client, mine kept"
+        ));
+        Ok(())
+    }
+
+    fn unsent_view(&self, ctx: &dyn Calls, draft: Rd) -> bool {
+        self.mounted_file(draft)
+            .is_some_and(|(file, _)| theirs::unsent(ctx, file, draft))
+    }
+
+    /// Whether showing another file in place of `stay` drops edits: those
+    /// of a text stay with its draft, those of a view go with its window.
+    pub(crate) fn edits_go(&self, ctx: &dyn Calls, stay: &Stay) -> bool {
+        self.last_mounted_window(stay) && self.unsent_view(ctx, stay.draft)
+    }
+
+    /// Closing the last window of a view drops its draft. One that is
+    /// behind has edits that nobody else has, so the window stays. Those
+    /// that close together are asked for in turn, from the `first` on, so
+    /// the last of them that shows the view answers for all.
+    pub(crate) fn keeps_view(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        (active, first): (bool, bool),
+    ) -> Result<(), Error> {
+        let mut group = mem::take(&mut self.unwritten.borrow_mut().group);
+        if first {
+            group.clear();
+        }
+        group.push(stay.window);
+        self.unwritten.borrow_mut().group.clone_from(&group);
+        if stay.mounted.get().is_none() {
+            return Ok(());
+        }
+        if active {
+            // What was just typed may be refused only now.
+            self.sent_or_kept(ctx, Place::Active)?;
+        }
+        let shown = self.stays.borrow().values().any(|other| {
+            other.draft == stay.draft && !group.contains(&other.window)
+        });
+        if shown || !self.unsent_view(ctx, stay.draft) {
+            return Ok(());
+        }
+        self.unwritten.borrow_mut().closing = Some(stay.draft);
+        Err(Error::Stale)
     }
 
     /// Whether a forced write of `draft` would go over an edit elsewhere

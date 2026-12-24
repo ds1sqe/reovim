@@ -216,23 +216,23 @@ impl Dev {
     }
 
     pub(super) fn check_windows(&self, windows: &[Rd]) -> Result<(), Error> {
-        windows.iter().try_for_each(|&window| self.check_window(window))
-    }
-
-    fn check_window(&self, window: Rd) -> Result<(), Error> {
-        let owners: Vec<_> = {
-            let state = self.state.borrow();
-            let pane = state.pane(window)?;
-            pane.region
-                .iter()
-                .chain(pane.parked.values())
-                .filter_map(|region| region.owner)
-                .collect()
-        };
-        for owner in owners {
-            self.owner_call(owner, Rights::READ, |c| c.check_detach(window))?;
+        let mut asked = alloc::collections::BTreeSet::new();
+        for (owner, window) in self.owners(windows)? {
+            let first = asked.insert(owner);
+            let ask = window_owner::Check { window, first };
+            self.owner_call(owner, Rights::READ, |c| c.check_detach(ask))?;
         }
         Ok(())
+    }
+
+    fn owners(&self, windows: &[Rd]) -> Result<Vec<(Rd, Rd)>, Error> {
+        let (state, mut owners) = (self.state.borrow(), Vec::new());
+        for &window in windows {
+            let pane = state.pane(window)?;
+            let regions = pane.region.iter().chain(pane.parked.values());
+            owners.extend(regions.filter_map(|r| Some((r.owner?, window))));
+        }
+        Ok(owners)
     }
 
     pub(super) fn activate_window(&self, window: Rd) -> Result<(), Error> {

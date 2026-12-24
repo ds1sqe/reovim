@@ -538,6 +538,10 @@ impl Editor {
         ctx: &dyn Calls,
         numbered: Option<Rd>,
     ) -> Result<(), Error> {
+        let closing = self.unwritten.borrow_mut().closing.take();
+        let current = self.stay()?.draft;
+        let closing = closing.filter(|draft| *draft != current);
+        let numbered = numbered.or(closing);
         let line = self.stale_line(ctx, numbered)?;
         self.fails(&line);
         if numbered.is_none() {
@@ -596,13 +600,16 @@ impl Editor {
         })
     }
 
-    /// Say why where the file is lost; any other result is as it was.
+    /// Say why where the file is lost or the text is behind; any other
+    /// result is as it was.
     pub(super) fn or_lost(
         &self,
         ctx: &dyn Calls,
         result: Result<String, Error>,
     ) -> Result<String, Error> {
-        if result == Err(Error::Stale) && self.lost(ctx, self.stay()?.draft)? {
+        if result == Err(Error::Stale)
+            && (self.refused(ctx)? || self.lost(ctx, self.stay()?.draft)?)
+        {
             return self.stale_line(ctx, None);
         }
         result

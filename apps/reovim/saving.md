@@ -61,6 +61,10 @@ do the same.
 A window that still shows older text changes nothing for the others: an
 edit, `u`, `Ctrl-R` and `:w` say `W12`, until `:e!` loads the file. Edits
 there are shown and not sent: you can type on, and `:q` asks for them.
+Whatever changes no text works as ever: moving, searching, yanking, other
+windows, tabs and files. A second window over the text shows it with those
+edits. The last window of a Hex view with such edits stays until `:e!`, as
+they would go with it.
 `:w!` writes the text such a window shows, as one change. If no `W12` has
 told of the edit it goes over, it is refused once with that row, and so are
 `:wq!`, `:x!` and `:wa!`; given again they write. If that replaced an edit

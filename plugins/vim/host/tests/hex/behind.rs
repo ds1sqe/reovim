@@ -3,7 +3,7 @@
 use super::{Change, KEPT, Scene, Step, View, completed, first, peer};
 
 const VIEWS: [View; 3] = [View::Text, View::Hex, View::Paged];
-const W12: &str = "W12: changed in another Client";
+pub const W12: &str = "W12: changed in another Client";
 pub const OVER: &str = "written over edits elsewhere: u shows them";
 
 /// The keys with which another Client opens the view and edits a byte.

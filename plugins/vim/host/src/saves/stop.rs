@@ -46,6 +46,10 @@ pub struct Unwritten {
     /// By draft, where it was when W12 told of an edit elsewhere, and
     /// that edit.
     pub elsewhere: BTreeMap<Rd, (u64, u64)>,
+    /// The view whose window did not close, as W12 of it says.
+    pub closing: Option<Rd>,
+    /// The windows asked for so far, of those that close together.
+    pub group: Vec<Rd>,
     /// The version on the disk that a row told of, by file.
     pub told: BTreeMap<Rd, u64>,
 }
