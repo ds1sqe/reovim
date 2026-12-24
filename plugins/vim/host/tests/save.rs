@@ -12,6 +12,8 @@ mod queued_quit;
 mod refused;
 #[path = "save/stop.rs"]
 mod stop;
+#[path = "save/undone.rs"]
+mod undone;
 
 use std::rc::Rc;
 

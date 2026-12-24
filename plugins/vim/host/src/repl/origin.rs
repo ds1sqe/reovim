@@ -6,7 +6,7 @@ use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_sdk::ops;
 
 use super::{Binding, close_draft, output::live};
-use crate::{Editor, NONE, unsaved_draft};
+use crate::{Editor, NONE};
 
 impl Editor {
     fn repl_origin(
@@ -65,7 +65,7 @@ impl Editor {
         let Some(binding) = self.repl_origin(ctx, draft)? else {
             return Ok(false);
         };
-        if !unsaved_draft(ctx, binding.rd)? {
+        if !self.unsaved_draft(ctx, binding.rd)? {
             return Ok(false);
         }
         let number = ops::info(ctx, binding.rd)?.name.ok_or(Error::Invalid)?;
@@ -91,7 +91,7 @@ impl Editor {
         if name != number {
             return Ok(false);
         }
-        if !bang && unsaved_draft(ctx, binding.rd)? {
+        if !bang && self.unsaved_draft(ctx, binding.rd)? {
             self.fails(&format!(
                 "E89: No write since last change for buffer {number} ",
             ));

@@ -1,7 +1,7 @@
 //! File names for buffer commands before and after a first save.
 use super::{
     Calls, Editor, Error, Listed, ROOT, Rd, as_given, bufferlist, cell,
-    draft_source, named, ops, unsaved_draft,
+    draft_source, named, ops,
 };
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
@@ -114,7 +114,8 @@ impl Editor {
             ' '
         };
         drop(vim);
-        let modified = if unsaved_draft(ctx, draft)? { '+' } else { ' ' };
+        let unsaved = self.unsaved_draft(ctx, draft)?;
+        let modified = if unsaved { '+' } else { ' ' };
         let name = named(ctx, draft)?;
         Ok(format!("{name} {marker}{modified} {path}"))
     }

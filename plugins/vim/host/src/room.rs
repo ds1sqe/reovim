@@ -8,7 +8,7 @@ use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::{cell, ops, walk::ROOT};
 use reovim_text_api::leaving::{self, Ask, Left};
 
-use crate::{Editor, Listed, drafted, logged, saves::Writing, unsaved_draft};
+use crate::{Editor, Listed, drafted, logged, saves::Writing};
 
 /// A text below this gives little room, and goes after all larger ones.
 const SMALL: u64 = 1 << 20;
@@ -134,7 +134,7 @@ impl Editor {
         let writing = writing.as_ref().and_then(Writing::draft);
         if writing == Some(draft)
             || self.view_of(draft).is_some()
-            || unsaved_draft(ctx, draft)?
+            || self.unsaved_draft(ctx, draft)?
         {
             return Ok(false);
         }

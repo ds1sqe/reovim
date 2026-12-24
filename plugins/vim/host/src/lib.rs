@@ -2505,10 +2505,14 @@ impl Editor {
         quit: Option<Quit>,
     ) -> Result<bool, Error> {
         let held = |draft| self.draft_names.borrow().contains_key(&draft);
-        let forced = quit.is_some_and(Quit::forced);
-        let saving = self.saving_all(ctx)?.filter(|_| forced);
-        let skipped = |draft| draft == current || saving == Some(draft);
-        let Some((draft, source)) = other_unsaved(ctx, skipped, held)? else {
+        let waits = quit.is_some_and(saves::runs_after_save);
+        let skipped = |draft| {
+            draft == current
+                || waits
+                    && self.text_state(ctx, draft) == Ok(saves::Text::Saving)
+        };
+        let Some((draft, source)) = self.other_unsaved(ctx, skipped, held)?
+        else {
             return Ok(false);
         };
         let message = self.draft_path(ctx, draft, source)?.map_or_else(
@@ -2648,7 +2652,7 @@ impl Editor {
         if bang && self.discard_busy(ctx, draft)? {
             return Ok(());
         }
-        if !(bang || own && self.is_repl()) && unsaved_draft(ctx, draft)? {
+        if !(bang || own && self.is_repl()) && self.unsaved_draft(ctx, draft)? {
             self.fails(&format!(
                 "E89: No write since last change for buffer {} \
                  (add ! to override)",
@@ -3033,7 +3037,7 @@ impl Editor {
 
     fn unsaved_stay(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         stay: &Stay,
         include_named: bool,
     ) -> Result<bool, Error> {
@@ -3047,8 +3051,7 @@ impl Editor {
         if !guarded {
             return Ok(false);
         }
-        let revisions = history::Call(&mut ctx, stay.h).current()?;
-        Ok(revisions.head != revisions.published)
+        self.unsaved_draft(ctx, stay.draft)
     }
 }
 
@@ -3065,26 +3068,6 @@ fn draft_source(ctx: &dyn Calls, draft: Rd) -> Result<Option<Rd>, Error> {
         Err(error) if missing(error) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn other_unsaved(
-    ctx: &dyn Calls,
-    skipped: impl Fn(Rd) -> bool,
-    include_unnamed: impl Fn(Rd) -> bool,
-) -> Result<Option<(Rd, Option<Rd>)>, Error> {
-    let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-    for draft in ops::children(ctx, list)? {
-        if skipped(draft) || !bufferlist::listed(ctx, draft)? {
-            continue;
-        }
-        let source = draft_source(ctx, draft)?;
-        if (source.is_some() || include_unnamed(draft))
-            && unsaved_draft(ctx, draft)?
-        {
-            return Ok(Some((draft, source)));
-        }
-    }
-    Ok(None)
 }
 
 fn select_tab(mut ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
@@ -3122,10 +3105,6 @@ fn neighbour(
         (None, true) => len - 1,
     };
     Some(&list[index])
-}
-
-fn unsaved_draft(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
-    changes(ctx, draft).map(|now| now.head != now.published)
 }
 
 /// The newest change of `draft`, and the newest one in its file.

@@ -108,13 +108,17 @@ sealed write, but the editor stops waiting for it and takes keys again.
 Its result appears when it arrives, under the same save number, even if
 its window or its Hex view is gone. Until then another save is refused with
 `The last save is still finishing`. What you change after the Ctrl-C is in
-no write, so a quit asks about it as usual.
+no write, so a quit asks about it as usual. That includes an undo, because
+the save still writes the undone change. If the text is the one that the
+save writes, `:q` and `:qa` wait for the save, and Ctrl-C stops that wait
+too. If the save fails, the editor stays open.
 
 If you leave before the result, with `:q!` for example, the terminal comes
 back at once and the editor's process ends when the file is written. The
 other editors attached to a hosting editor lose their link at once. They
-do not wait for its save. If the save never ends, because the disk hangs,
-the process stays and no signal but SIGKILL ends it.
+do not wait for its save. If the disk is slow, the terminal says `reovim:
+still saving "NAME"`. If the save never ends, because the disk hangs, the
+process stays and no signal but SIGKILL ends it.
 
 If you leave while a save has failed, the terminal gets one line for its
 file, such as `reovim: not written: "NAME": E212: ...`, and the exit code

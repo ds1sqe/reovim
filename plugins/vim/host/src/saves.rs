@@ -6,6 +6,7 @@ mod all;
 mod copies;
 mod quit;
 mod stop;
+pub use quit::{Text, runs_after_save};
 #[cfg(test)]
 mod tests;
 use super::source_names::Named;
@@ -101,11 +102,9 @@ pub struct Writing {
     pub(super) global: bool,
     /// Ctrl-C ended the wait. Only the result is still to come.
     let_go: bool,
-    /// The newest change that no quit asks about: the last one in this
-    /// write, or a later one that a forced quit gave up.
-    settled: Option<u64>,
-    /// The changes after this write go once it has ended.
-    discard: bool,
+    /// A forced quit gave up the changes after this write, up to here.
+    /// They go once it has ended.
+    given: Option<u64>,
 }
 
 enum Overwrite {
@@ -242,7 +241,7 @@ impl Editor {
         let stay = self.stay()?;
         if only_changed
             && stay.modifiable
-            && !super::unsaved_draft(ctx, stay.draft)?
+            && !self.unsaved_draft(ctx, stay.draft)?
         {
             return self.finish_quit(ctx, Quit::Write);
         }
@@ -446,11 +445,6 @@ impl Editor {
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
         self.track(ctx, (job, held), content, target, None, made);
-        if let (Some(write), Content::Buffer(draft)) =
-            (self.writing.borrow_mut().as_mut(), content)
-        {
-            write.settled = super::changes(ctx, draft).ok().map(|now| now.head);
-        }
         Ok(true)
     }
 
@@ -477,8 +471,7 @@ impl Editor {
             quit: None,
             global: false,
             let_go: false,
-            settled: None,
-            discard: false,
+            given: None,
         }));
         self.says("writing");
     }
@@ -615,10 +608,10 @@ impl Editor {
         ctx: &dyn Calls,
         write: &Writing,
     ) -> Result<(), Error> {
-        let Some(draft) = write.draft().filter(|_| write.discard) else {
+        let (Some(draft), Some(given)) = (write.draft(), write.given) else {
             return Ok(());
         };
-        if write.settled != Some(super::changes(ctx, draft)?.head) {
+        if given != super::changes(ctx, draft)?.head {
             return Ok(());
         }
         self.abandon(ctx, draft)

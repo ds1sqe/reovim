@@ -104,13 +104,21 @@ impl Scene {
     }
 
     fn finish(&self, links: Option<&RefCell<Links>>) -> Result<u8, Fail> {
+        self.finish_on(links, &mut Vec::new())
+    }
+
+    fn finish_on(
+        &self,
+        links: Option<&RefCell<Links>>,
+        terminal: &mut Vec<u8>,
+    ) -> Result<u8, Fail> {
         finish_terminal(
             &self.host,
             &self.editor,
             links.map(|links| (links, &*self.kernel)),
             Ok(0),
             || Ok(()),
-            &mut Vec::new(),
+            terminal,
         )
     }
 }
@@ -124,6 +132,32 @@ fn open(host: &Host) {
     let file = cell::resolve(&ctx, ROOT, "/module/slow/file").unwrap();
     buffers::Call(&mut caller, held).open(file).unwrap();
     ops::close(&ctx, held).unwrap();
+}
+
+/// What the terminal gets when the disk answers after `messages`.
+fn said_during_the_wait(name: &str, mut messages: i32) -> String {
+    let scene = Scene::left(name, ":q!<CR>");
+    let disk = scene.disk.clone();
+    scene.each(move || {
+        messages -= 1;
+        if messages == 0 {
+            disk.complete(Ok(()));
+        }
+        true
+    });
+    let mut terminal = Vec::new();
+    let result = scene.finish_on(None, &mut terminal);
+    assert!(matches!(result, Ok(0)), "{name}");
+    assert_eq!(scene.disk.bytes(), b"xslow\n", "{name}");
+    String::from_utf8(terminal).unwrap()
+}
+
+/// The editor has left the screen, and the process waits for the disk.
+#[test]
+fn a_long_wait_for_the_disk_names_the_file_on_the_terminal() {
+    let line = "reovim: still saving \"module/slow/file\"\n";
+    assert_eq!(said_during_the_wait("wait-says-slow", 600), line);
+    assert_eq!(said_during_the_wait("wait-says-quick", 1), "");
 }
 
 /// The disk answers only once the attached Client is gone.

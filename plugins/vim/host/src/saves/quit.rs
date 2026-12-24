@@ -1,15 +1,33 @@
 //! A forced quit throws away only changes nobody asked to save: it runs
 //! after the save that is running.
 
+use reovim_client_api::draft;
 use reovim_plugin_vim::Effect;
-
-use reovim_text_api::SAVE_CANCELLED;
+use reovim_text_api::{SAVE_CANCELLED, history::Current};
 
 use super::{
-    Calls, Content, E37, E212, Editor, Error, Quit, Rd, Rights, String,
-    Writing, file_error, format, publish, status,
+    Calls, Content, E37, E212, Editor, Error, Quit, Rd, Rights,
+    SAVE_STATUS_BYTES, String, Writing, decode, file_error, format, ops,
+    publish, status,
 };
-use crate::changes;
+use crate::mount::all_sent;
+use crate::{ROOT, bufferlist, cell, changes, draft_source};
+
+/// What the files have of a text.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Text {
+    Saved,
+    /// The running save writes it.
+    Saving,
+    /// A quit would lose it.
+    Changed,
+}
+
+/// Whether a running save ends before this quit. A text that the save
+/// writes does not hold it up then.
+pub const fn runs_after_save(how: Quit) -> bool {
+    how.forced() || matches!(how, Quit::Ask | Quit::All(false))
+}
 
 impl Editor {
     /// Whether the command that ended the terminal was a forced quit.
@@ -29,8 +47,7 @@ impl Editor {
     pub(crate) fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         // Typed keys wait in the queue. A script has no queue to wait in.
         if how.forced() && self.save_awaited() {
-            self.held_quit.set(Some(how));
-            return Ok(());
+            return self.quit_waits(how);
         }
         match how {
             Quit::Abort => return self.ended(ctx, how),
@@ -53,9 +70,22 @@ impl Editor {
         {
             return Ok(());
         }
-        if matches!(how, Quit::Ask | Quit::All(false)) && self.unsaved(ctx)? {
+        let plain = !how.forced() && runs_after_save(how);
+        let saving = plain && self.saving_all(ctx)?;
+        if plain
+            && self.unsaved(ctx)?
+            && !(saving
+                && self.text_state(ctx, self.stay()?.draft)? == Text::Saving)
+        {
             self.fails(E37);
             return Ok(());
+        }
+        if saving && self.guard_quit(ctx, how)? {
+            return Ok(());
+        }
+        // Only the end of the save tells whether the text is on disk.
+        if saving {
+            return self.quit_waits(how);
         }
         if self.save_awaited() {
             return self.quit_after(how);
@@ -69,6 +99,15 @@ impl Editor {
             self.discard_at_exit(ctx, draft)?;
         }
         self.ended(ctx, how)
+    }
+
+    /// Run this quit once the save has ended, also one that a Ctrl-C had
+    /// stopped waiting for. A save that fails drops it.
+    fn quit_waits(&self, how: Quit) -> Result<(), Error> {
+        let mut writing = self.writing.borrow_mut();
+        writing.as_mut().ok_or(Error::Closed)?.let_go = false;
+        self.held_quit.set(Some(how));
+        Ok(())
     }
 
     fn quit_after(&self, how: Quit) -> Result<(), Error> {
@@ -162,6 +201,20 @@ impl Editor {
         Some(told.unwrap_or_default() + &unsure)
     }
 
+    /// The file that the running save writes, as the messages name it.
+    ///
+    /// ```
+    /// # use reovim_kernel_interface::Calls;
+    /// # use reovim_plugin_vim_host::Editor;
+    /// fn waits(editor: &Editor, ctx: &dyn Calls) -> Option<String> {
+    ///     editor.saving_name(ctx).map(|name| format!("still saving {name}"))
+    /// }
+    /// ```
+    pub fn saving_name(&self, ctx: &dyn Calls) -> Option<String> {
+        let writing = self.writing.borrow();
+        writing.as_ref().map(|write| self.write_name(ctx, write))
+    }
+
     /// The draft whose write has no result yet. A quit gets here during
     /// a write only after a Ctrl-C.
     pub(crate) fn installing(&self) -> Option<Rd> {
@@ -178,16 +231,85 @@ impl Editor {
         }
     }
 
-    /// The draft that needs no other save than the running one. With a
-    /// newer change it counts as changed, as it does with no save.
-    pub(crate) fn saving_all(
+    /// Whether the text that began the running save needs no other one.
+    fn saving_all(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let Some(draft) = self.installing() else { return Ok(false) };
+        Ok(self.text_state(ctx, draft)? == Text::Saving)
+    }
+
+    /// The change of `draft` that needs no other save than the running
+    /// one: the one it writes, or a newer one that was given up.
+    fn settled(&self, ctx: &dyn Calls, draft: Rd) -> Option<u64> {
+        // A mounted view and its text are two drafts of one Buffer.
+        let file = |rd| self.mounted_file(rd).map_or(rd, |(file, _)| file);
+        let (held, given) = {
+            let writing = self.writing.borrow();
+            let write = writing.as_ref()?;
+            write.draft().filter(|rd| file(*rd) == file(draft))?;
+            (write.held, write.given)
+        };
+        given.or_else(|| {
+            let bytes = ops::read(ctx, held, 0, SAVE_STATUS_BYTES).ok()?;
+            let status: publish::Status = decode(&bytes).ok()?;
+            Some(status.revision)
+        })
+    }
+
+    /// Whether the text of `draft` is not in its file, or the running
+    /// save writes another one over it.
+    pub(crate) fn unsaved_draft(
         &self,
         ctx: &dyn Calls,
-    ) -> Result<Option<Rd>, Error> {
-        let Some(draft) = self.installing() else { return Ok(None) };
-        let settled = self.writing.borrow().as_ref().and_then(|w| w.settled);
-        let head = changes(ctx, draft)?.head;
-        Ok((settled == Some(head)).then_some(draft))
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        self.text_state(ctx, draft).map(|text| text != Text::Saved)
+    }
+
+    pub(crate) fn text_state(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<Text, Error> {
+        // First, as reading the save can find it at its end.
+        let settled = self.settled(ctx, draft);
+        let state = |now: Current| match settled {
+            Some(at) if at != now.head => Text::Changed,
+            _ if now.head == now.published => Text::Saved,
+            Some(_) => Text::Saving,
+            None => Text::Changed,
+        };
+        let own = state(changes(ctx, draft)?);
+        // A mounted view changes and saves the same Buffer.
+        let Some(buffer) = self.buffer_of(draft).filter(|_| own != Text::Saved)
+        else {
+            return Ok(own);
+        };
+        let h = ctx.open(draft, Rights::READ | Rights::WRITE)?;
+        let sent = draft::Call(&mut &*ctx, h).sync();
+        ops::close(ctx, h)?;
+        if sent.is_err() || !all_sent(ctx, draft)? {
+            return Ok(Text::Changed);
+        }
+        changes(ctx, buffer).map(state)
+    }
+
+    pub(crate) fn other_unsaved(
+        &self,
+        ctx: &dyn Calls,
+        skipped: impl Fn(Rd) -> bool,
+        include_unnamed: impl Fn(Rd) -> bool,
+    ) -> Result<Option<(Rd, Option<Rd>)>, Error> {
+        let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+        let unsaved = |draft| {
+            let source = draft_source(ctx, draft)?;
+            let asked = bufferlist::listed(ctx, draft)?
+                && (source.is_some() || include_unnamed(draft))
+                && self.unsaved_draft(ctx, draft)?;
+            Ok(asked.then_some((draft, source)))
+        };
+        let drafts = ops::children(ctx, list)?.into_iter();
+        let mut others = drafts.filter(|draft| !skipped(*draft));
+        others.find_map(|draft| unsaved(draft).transpose()).transpose()
     }
 
     /// Give up what `draft` changed after its running write, once the
@@ -202,8 +324,7 @@ impl Editor {
         }
         let head = changes(ctx, draft)?.head;
         if let Some(write) = self.writing.borrow_mut().as_mut() {
-            write.settled = Some(head);
-            write.discard = true;
+            write.given = Some(head);
         }
         Ok(true)
     }
@@ -241,7 +362,7 @@ impl Writing {
         };
         let h = ctx.open(draft, Rights::WRITE)?;
         let stopped = publish::Call(&mut ctx, h).cancel(self.job);
-        super::ops::close(ctx, h)?;
+        ops::close(ctx, h)?;
         stopped
     }
 }

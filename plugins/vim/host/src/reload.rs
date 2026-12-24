@@ -70,7 +70,7 @@ impl Editor {
                 super::window_commands::last_window(ctx, call)
             })?
             || self.repl_guard_origin(ctx, rd, false)?
-            || super::other_unsaved(ctx, |draft| draft == rd, held)?.is_some()
+            || self.other_unsaved(ctx, |draft| draft == rd, held)?.is_some()
         {
             self.fails(PENDING);
         } else {
@@ -127,7 +127,7 @@ impl Editor {
         }
         if Self::pending_discard(ctx, rd)? {
             self.warn_pending(rd);
-        } else if super::unsaved_draft(ctx, rd)? {
+        } else if self.unsaved_draft(ctx, rd)? {
             self.discard_at_exit(ctx, rd)?;
         }
         Ok(())
@@ -138,7 +138,7 @@ impl Editor {
         ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<(), Error> {
-        if super::unsaved_draft(ctx, rd)? {
+        if super::changes(ctx, rd).map(|now| now.head != now.published)? {
             self.discard_file(ctx, rd)?;
         }
         Ok(())

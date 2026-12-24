@@ -15,6 +15,9 @@ pub type Served<'a> = (&'a RefCell<Links>, &'a Kernel);
 /// How long a quit waits for a server that does not answer.
 const LEAVE: Duration = Duration::from_secs(1);
 
+/// After so many looks at the save, 5 ms apart, the wait for it shows.
+const SLOW: u32 = 60;
+
 // The embedded server runs on this thread. A lookup of a peer's
 // state pumps its requests through Local::pause, including the reads
 // that advance a paged write. Recheck all peers after any wait.
@@ -47,19 +50,26 @@ fn writing(ctx: &dyn Calls, client: reovim_client::Rd) -> bool {
 /// since. Whoever started the editor learns of them no other way. A
 /// running one is awaited first. A signal or a Ctrl-C ends that wait
 /// only for an editor on a server: main waits for the files of this
-/// process anyway, and says nothing before.
+/// process anyway. If that takes long, `terminal` says what it is.
 fn after_save(
     host: &Host,
     editor: &Editor,
     mut links: Option<Served>,
+    terminal: &mut dyn Write,
 ) -> Option<String> {
     let remote = links.is_none();
+    let name = editor.saving_name(&host.own()).unwrap_or_default();
+    let mut turns = 0;
     editor.finish_save(&host.own(), || {
         // Nobody serves the other editors from here on.
         if let Some((links, kernel)) = links.take() {
             links.borrow_mut().close(kernel);
         }
-        std::thread::sleep(Duration::from_millis(5));
+        turns += 1;
+        if turns == SLOW {
+            let _ = writeln!(terminal, "reovim: still saving {name}");
+        }
+        sleep(Duration::from_millis(5));
         host.poll_owned();
         // An editor on the same server may be asking for our state.
         let _ = host.wire().since();
@@ -117,7 +127,7 @@ pub fn finish_terminal(
         report_exit(&served.own(), &message, terminal);
     }
     let line = matches!(result, Ok(_) | Err(Fail::Signal))
-        .then(|| after_save(served, editor, links))
+        .then(|| after_save(served, editor, links, terminal))
         .flatten();
     if links.is_none() && !matches!(result, Err(Fail::Signal)) {
         say_quit(served);

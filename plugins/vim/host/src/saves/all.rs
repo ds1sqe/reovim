@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 
 use super::{Calls, E212, Editor, Error, Rd};
-use crate::{named, unsaved_draft};
+use crate::named;
 
 /// Carries the last reported refusal through later successful writes.
 pub(super) struct Batch {
@@ -88,7 +88,7 @@ impl Editor {
         current: Rd,
         bang: bool,
     ) -> Result<bool, Error> {
-        if !unsaved_draft(ctx, draft)? {
+        if !self.unsaved_draft(ctx, draft)? {
             return Ok(true);
         }
         if draft != current {

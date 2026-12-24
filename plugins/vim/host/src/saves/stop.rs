@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use reovim_text_api::SAVE_CANCELLED;
 
 use super::{Batch, Calls, Content, E212, Editor, Error, Rd, Writing, ops};
-use crate::{Key, TYPED, unsaved_draft};
+use crate::{Key, TYPED};
 
 /// The longest file name the row shows whole, with its quotes.
 const NAME: usize = 26;
@@ -214,7 +214,7 @@ impl Editor {
     ) -> Result<Vec<String>, Error> {
         let mut names = Vec::new();
         for draft in drafts {
-            let changed = unsaved_draft(ctx, draft)?;
+            let changed = self.unsaved_draft(ctx, draft)?;
             names.extend(changed.then(|| self.file_name(ctx, draft)));
         }
         Ok(names)

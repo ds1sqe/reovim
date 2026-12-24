@@ -209,6 +209,12 @@ impl Editor {
         Some((mounted.original, mount))
     }
 
+    /// The Buffer that a mounted view changes beside the draft `original`.
+    pub(super) fn buffer_of(&self, original: Rd) -> Option<Rd> {
+        let state = self.mounted.borrow();
+        state.as_ref().filter(|m| m.original == original).map(|m| m.buffer)
+    }
+
     pub(super) fn view_of(&self, original: Rd) -> Option<Rd> {
         let state = self.mounted.borrow();
         let mount = state.as_ref().filter(|m| m.original == original)?;
