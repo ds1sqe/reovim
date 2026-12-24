@@ -59,13 +59,26 @@ impl Editor {
         edits: Vec<text::Edit>,
     ) -> Result<(), Error> {
         if !join {
-            self.sync(ctx)?;
+            self.flush_before(ctx)?;
         }
         self.put(ctx, join, edits)?;
+        self.stay()?.warned.set(false);
         if !join {
             self.vim.borrow_mut().sent();
         }
         Ok(())
+    }
+
+    /// A draft that is behind keeps an edit all the same, and the row says
+    /// so once it is done. But a macro or a repeat that finds it behind
+    /// stops there: nobody has seen W12 yet.
+    fn flush_before(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let known = self.refused(ctx)?;
+        let typed = !self.vim.borrow().fed();
+        match self.sync(ctx) {
+            Err(Error::Stale) if known || typed => Ok(()),
+            other => other,
+        }
     }
 
     /// Only for [`Self::replace`]: the way each kind of edit goes.

@@ -210,11 +210,11 @@ fn an_edit_is_not_sent_after_a_flush_that_was_refused() {
     // Two keys as one write, one tick: both land in the same frame,
     // so the flush the second `x` ends its own revision with — which
     // sends the first `x`'s edit — finds the head already moved, and
-    // the second `x` is never sent at all.
+    // the second `x` is never sent at all. It stays on the screen too.
     typed_together(&host, &[Key::Char('x'), Key::Char('x')]);
     assert_eq!(tui.tick().unwrap(), Step::Changed);
 
-    assert_eq!(lines(&mut tui)[..1], ["ne"], "one x gone, not two");
+    assert_eq!(lines(&mut tui)[..1], ["e"], "both are shown");
     assert_eq!(said(&mut tui), W12);
     assert_eq!(
         other.read_all(buffer).unwrap(),

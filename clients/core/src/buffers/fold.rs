@@ -79,7 +79,8 @@ fn landing(all: &[Stretch], bytes: &[u8]) -> Option<Vec<text::Edit>> {
 impl Draft {
     /// What is pending with `edits` behind it, folded, where it is too
     /// much for the draft otherwise and fits so. Letters typed one by one
-    /// past the most edits still begin a new step.
+    /// past the most edits still begin a new step, and a draft that is
+    /// behind sends nothing more.
     pub(super) fn folded(
         &self,
         edits: &[text::Edit],
@@ -87,6 +88,7 @@ impl Draft {
         let bytes = edits.iter().map(|edit| edit.text.len()).sum();
         let typed = edits.len() == 1 && !self.over_budget(0, bytes);
         if typed
+            || self.stale.is_some()
             || self.pending.is_empty()
             || self.paging.is_some()
             || !self.over_budget(edits.len(), bytes)

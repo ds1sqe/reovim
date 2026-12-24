@@ -1195,7 +1195,7 @@ fn a_flush_that_found_the_head_moved_is_refused_and_keeps_the_edits() {
     let insert = text::Edit { at: 0, len: 0, text: String::from("zero\n") };
     other.call_by_name(over, "replace", encode(&insert)).unwrap();
     assert_eq!(it.synced(draft), Err(Error::Stale));
-    assert_eq!(it.reserve(draft, 2), Err(Error::Stale));
+    assert_eq!(it.reserve(draft, 2), Ok(()), "a later edit has room here");
 
     // The server holds only the other's run.
     let held = b"zero\none\ntwo\n";
@@ -1208,11 +1208,11 @@ fn a_flush_that_found_the_head_moved_is_refused_and_keeps_the_edits() {
     assert_eq!(it.bytes(draft.rd), b"one\nTWO\ntwo\n");
     assert_eq!(it.tree(draft), pending, "still predicting the same node");
 
-    // Stale from here on: every one of these answers it without ever
-    // asking the server again.
+    // A later edit stays beside the first, and nothing asks the server.
     let sent = rig.sent();
+    it.edit(draft, 0, 0, "x").unwrap();
+    assert_eq!(it.bytes(draft.rd), b"xone\nTWO\ntwo\n");
     assert_eq!(it.synced(draft), Err(Error::Stale));
-    assert_eq!(it.edit(draft, 0, 0, "x"), Err(Error::Stale));
     assert_eq!(it.walk(draft, true), Err(Error::Stale));
     let saved = it.on(|ctx| publish::Call(ctx, draft.h).save());
     assert_eq!(saved, Err(Error::Stale));

@@ -66,7 +66,9 @@ fn two_clients_share_one_refresh_but_only_the_clean_draft_adopts_it() {
     assert_eq!((refused.error.as_str(), refused.external), ("Stale", true));
     assert_eq!(second.bytes(b.rd), b"typed before\n");
     assert_eq!(second.sync(b), Err(Error::Stale));
-    assert_eq!(second.edit(b, 0, 0, "more"), Err(Error::Stale));
+    second.edit(b, 0, 0, "more ").unwrap();
+    assert_eq!(second.bytes(b.rd), b"more typed before\n");
+    assert_eq!(second.sync(b), Err(Error::Stale));
     second.reload(b).unwrap();
     assert_eq!(second.bytes(b.rd), b"after\n");
     let cleared = start(&second, b);

@@ -243,8 +243,7 @@ fn own_edits_another_client_went_on_from_are_kept_and_said() {
         assert_eq!(rig.disk("a"), b"PEER\nabc\nMINE\n", "{way}");
         vi.go(way);
         assert_eq!(vi.editor.text(), "abc\nMINE\n", "{way}");
-        let warned = "W12: changed in another Client. :e! takes theirs";
-        assert_eq!(said(&mut vi.tui), warned, "{way}");
+        assert_eq!(said(&mut vi.tui), W12, "{way}");
         // The first is refused once more: it would drop a head this
         // draft never held.
         vi.go(":e!<CR>:e!<CR>");

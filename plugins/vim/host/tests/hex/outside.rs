@@ -382,10 +382,7 @@ fn a_reload_never_drops_an_edit_on_its_way() {
 #[test]
 fn stale_paged_view_offers_reload() {
     let mut scene = Scene::large("stale-paged");
-    let _peer = stale_view(
-        &mut scene,
-        "W12: changed in another Client. :e! takes theirs",
-    );
+    let _peer = stale_view(&mut scene);
     scene.go(":e!<CR>");
     assert!(View::Paged.shows(&scene, 0x0b));
     scene.go(":w<CR>");

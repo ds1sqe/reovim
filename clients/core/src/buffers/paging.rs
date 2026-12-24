@@ -159,7 +159,8 @@ impl Buffers {
                 (
                     draft.paging.clone(),
                     draft.h,
-                    draft.local_changes(),
+                    // Behind, the rows to load are of a newer text.
+                    draft.local_changes() || draft.stale.is_some(),
                     draft.generation,
                     draft.bytes.len() as u64,
                 )

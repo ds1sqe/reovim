@@ -25,9 +25,6 @@ impl Draft {
         &self,
         edits: &[text::Edit],
     ) -> Result<(Vec<u8>, bool), Error> {
-        if self.stale.is_some() {
-            return Err(Error::Stale);
-        }
         if self.byte_source {
             return Err(Error::Denied);
         }

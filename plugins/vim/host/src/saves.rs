@@ -4,9 +4,11 @@
 
 mod all;
 mod copies;
+mod landed;
 mod quit;
 mod starting;
 mod stop;
+mod told;
 pub use quit::{Text, runs_after_save};
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,7 @@ use all::{Batch, advance};
 use alloc::string::String;
 use alloc::vec::Vec;
 use copies::CopyJob;
-use core::fmt::Write as _;
+use landed::Others;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
@@ -121,15 +123,18 @@ pub struct Writing {
     /// A forced quit gave up the changes after this write, up to here.
     /// They go once it has ended.
     given: Option<u64>,
-    /// It saves text another Client made.
-    theirs: bool,
+    others: Others,
 }
 
 enum Overwrite {
     Ordinary,
-    Staged,
+    /// The text is staged, over an edit never shown here or not.
+    Staged(bool),
     Refused,
 }
+
+/// What helps where the text shown cannot stand for the shared one.
+pub const NOT_MINE: &str = ":w! cannot keep mine, :e! drops it";
 
 pub fn advice(mut ctx: &dyn Calls, rd: Rd) -> Result<&'static str, Error> {
     use reovim_client_api::outside;
@@ -144,9 +149,9 @@ pub fn advice(mut ctx: &dyn Calls, rd: Rd) -> Result<&'static str, Error> {
         Err(Error::Invalid | Error::NoSpace) => {
             Ok(":w NAME saves a copy, :e! takes theirs")
         }
-        Ok(false) | Err(Error::Busy | Error::Unsupported) => {
-            Ok(":e! takes theirs")
-        }
+        // A file read in pages, with an edit of its own.
+        Err(Error::Unsupported) => Ok(NOT_MINE),
+        Ok(false) | Err(Error::Busy) => Ok(":e! takes theirs"),
         Err(error) => Err(error),
     }
 }
@@ -162,9 +167,13 @@ impl Editor {
         if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
             return Ok(Overwrite::Ordinary);
         }
+        if self.tells_behind(ctx, rd)? {
+            return Ok(Overwrite::Refused);
+        }
+        let over = told::unseen(ctx, rd).is_some();
         let message = match outside::Call(&mut ctx, h).overwrite(true) {
             Ok(false) => return Ok(Overwrite::Ordinary),
-            Ok(true) => return Ok(Overwrite::Staged),
+            Ok(true) => return Ok(Overwrite::Staged(over)),
             Err(Error::Invalid) => "Cannot overwrite: text is not valid UTF-8",
             Err(Error::Busy) => "Cannot overwrite while a change is pending",
             Err(Error::NoSpace) => "Draft too large to overwrite in one change",
@@ -342,7 +351,7 @@ impl Editor {
         match overwrite {
             Overwrite::Refused => return Ok(false),
             Overwrite::Ordinary => self.fixing(ctx)?,
-            Overwrite::Staged => {
+            Overwrite::Staged(_) => {
                 let mut vim = self.vim.borrow_mut();
                 // The Client already included this edit in the replacement.
                 drop(vim.fixed_eol());
@@ -362,7 +371,10 @@ impl Editor {
                     publish::SaveAs { expected: 0, target, guarded: !bang },
                 ),
             };
-        self.watch_job(ctx, started, target, Content::Buffer(stay.draft), made)
+        let content = Content::Buffer(stay.draft);
+        let watched = self.watch_job(ctx, started, target, content, made)?;
+        self.goes_over(watched, &overwrite);
+        Ok(watched)
     }
 
     pub(super) fn start_bytes(
@@ -376,7 +388,11 @@ impl Editor {
         }
         self.save_capacity()?;
         let stay = self.stay()?;
-        if Some(target) == self.vim.borrow().source()
+        let own = Some(target) == self.vim.borrow().source();
+        if own && self.tells_behind(ctx, stay.draft)? {
+            return Ok(false);
+        }
+        if own
             && ops::info(ctx, stay.draft)?.apis.contains(&write_guard::hash())
         {
             let start = starting::partial(stay.h, bytes);
@@ -418,20 +434,22 @@ impl Editor {
             return Ok(false);
         };
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
-        if bang
-            && target.is_none()
-            && matches!(
-                self.prepare_overwrite(ctx, draft, h)
-                    .inspect_err(|_| ops::shut(ctx, &[h]))?,
-                Overwrite::Refused
-            )
-        {
+        let overwrite = if bang && target.is_none() {
+            self.prepare_overwrite(ctx, draft, h)
+                .inspect_err(|_| ops::shut(ctx, &[h]))?
+        } else {
+            Overwrite::Ordinary
+        };
+        if matches!(overwrite, Overwrite::Refused) {
             ops::close(ctx, h)?;
             return Ok(false);
         }
         let started = start_draft(ctx, h, draft, bang, target);
         let _ = ops::close(ctx, h);
-        self.watch_job(ctx, started, target, Content::Buffer(draft), made)
+        let content = Content::Buffer(draft);
+        let watched = self.watch_job(ctx, started, target, content, made)?;
+        self.goes_over(watched, &overwrite);
+        Ok(watched)
     }
 
     fn watch_job(
@@ -485,8 +503,7 @@ impl Editor {
             Err(start) => (Begun::NONE, Some(start)),
         };
         let named = self.named(ctx, target, content);
-        let theirs = matches!(content, Content::Buffer(draft)
-            if super::peers::theirs(ctx, draft) == Ok(true));
+        let others = Others::of(ctx, content);
         self.writing.replace(Some(Writing {
             job,
             held,
@@ -503,7 +520,7 @@ impl Editor {
             global: false,
             let_go: false,
             given: None,
-            theirs,
+            others,
         }));
         self.says("writing");
     }
@@ -642,7 +659,8 @@ impl Editor {
         if matches!(&result, Ok(status) if !status.done) {
             return Ok(());
         }
-        let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
+        let mut write =
+            self.writing.borrow_mut().take().ok_or(Error::Closed)?;
         if result.is_err() && self.unsure(ctx, &self.write_name(ctx, &write)) {
             return Ok(());
         }
@@ -683,8 +701,9 @@ impl Editor {
             Ok(())
         };
         self.saved_after_all(ctx, &write);
+        let row = self.over_row(ctx, &mut write);
         let made = write.made.as_deref().unwrap_or(&directory);
-        self.written(made, &partial, write.theirs);
+        self.written(row, made, &partial);
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
@@ -713,34 +732,6 @@ impl Editor {
             return Ok(());
         }
         self.abandon(ctx, draft)
-    }
-
-    fn written(&self, directory: &str, partial: &str, theirs: bool) {
-        // A later ordinary write in :wa must not hide the directory.
-        let mut state = self.save_state.borrow_mut();
-        let path = if directory.is_empty() {
-            state.directory.clone()
-        } else {
-            format!("{}/", self.directory_name(directory))
-        };
-        if state.directory.is_empty() {
-            state.directory.clone_from(&path);
-        }
-        drop(state);
-        let mut message = String::from("written");
-        if theirs {
-            message.push_str(", with another Client's changes");
-        }
-        if !path.is_empty() {
-            let _ = write!(message, "; made directory {path}");
-        }
-        if !partial.is_empty() {
-            let _ = write!(
-                message,
-                " (could not remove an earlier partial copy {partial})"
-            );
-        }
-        self.says(&message);
     }
 
     fn failed_job(
@@ -789,7 +780,7 @@ impl Editor {
             next.quit = write.quit;
             next.global = write.global;
             next.refusal = write.refusal;
-            next.theirs |= write.theirs;
+            next.others = next.others.max(write.others);
             return Ok(());
         }
         if let Some(how) = write.quit {

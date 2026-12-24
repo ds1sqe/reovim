@@ -7,7 +7,7 @@ fn current(draft: &Draft, expected: u64) -> Result<(), Error> {
     if draft.command.is_some() {
         return Err(Error::Busy);
     }
-    if draft.stale.is_some() || draft.generation != expected {
+    if draft.generation != expected {
         return Err(Error::Stale);
     }
     if draft.byte_source {
@@ -26,7 +26,9 @@ fn checked(
 }
 
 fn composed(draft: &Draft, edit: &text::Edit) -> Result<Option<String>, Error> {
-    let Some(last) = draft.pending.last() else { return Ok(None) };
+    // Nothing goes on from what was pending when a draft became stale.
+    let pending = draft.pending.last().filter(|_| draft.stale.is_none());
+    let Some(last) = pending else { return Ok(None) };
     let Some(offset) = edit.at.checked_sub(last.at) else { return Ok(None) };
     let from = usize::try_from(offset).map_err(|_| Error::Invalid)?;
     let len = usize::try_from(edit.len).map_err(|_| Error::Invalid)?;

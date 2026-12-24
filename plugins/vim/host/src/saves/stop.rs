@@ -1,6 +1,7 @@
 //! Typed keys wait for a save to end. A typed Ctrl-C ends the wait, and
 //! a save that is refused or fails drops the keys behind it.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -41,6 +42,9 @@ pub struct Unwritten {
     /// A Ctrl-C stopped that `:wa`. The row named the files, and only a
     /// lost server names them again.
     pub stopped: bool,
+    /// By draft, where it was when W12 told of an edit elsewhere, and
+    /// that edit.
+    pub elsewhere: BTreeMap<Rd, (u64, u64)>,
 }
 
 impl Editor {
@@ -561,7 +565,7 @@ fn quoted(name: Option<&str>) -> String {
 }
 
 /// The end of a long name says more than its start.
-fn cut(name: &str) -> String {
+pub(super) fn cut(name: &str) -> String {
     let long = name.chars().count().saturating_sub(NAME);
     if long == 0 {
         return name.into();

@@ -579,8 +579,8 @@ impl Buffers {
     }
 
     /// `edits` into the draft `rd` as part of the pending revision:
-    /// stale first, then the budget, then the bytes, then one local
-    /// Modify, which is what makes the screen follow.
+    /// the budget, then the bytes, then one local Modify, which is what
+    /// makes the screen follow. A stale draft keeps them and sends none.
     ///
     /// `expected` is the revision the caller saw, 0 for any, and one
     /// that is not what [`Draft::tree`] reports is `Stale`.
@@ -594,9 +594,7 @@ impl Buffers {
         if self.on(rd, |draft| draft.command.is_some())? {
             return Err(Error::Busy);
         }
-        if self.on(rd, |draft| draft.stale.is_some())? {
-            return Err(Error::Stale);
-        }
+        let unsent = self.on(rd, Draft::keeps_unsent)?;
         if self.on(rd, |draft| draft.byte_source)? {
             return Err(Error::Denied);
         }
@@ -605,8 +603,8 @@ impl Buffers {
         let more = edits.len();
         let bytes = edits.iter().map(|edit| edit.text.len()).sum();
         let folded = self.on(rd, |draft| draft.folded(edits))?;
-        let overflow =
-            folded.is_none() && self.reserve_pending(ctx, rd, more, bytes)?;
+        let overflow = folded.is_none()
+            && (unsent || self.reserve_pending(ctx, rd, more, bytes)?);
         let mut s = self.state.borrow_mut();
         let draft = drafted(&mut s, rd)?;
         if expected != 0 && expected != draft.revision()? {
@@ -1062,7 +1060,7 @@ impl draft::Api for Buffers {
             return Err(Error::Invalid);
         }
         if self.on(rd, |draft| draft.stale.is_some())? {
-            return Err(Error::Stale);
+            return Ok(());
         }
         self.reserve_pending(ctx, rd, edits, 0).map(|_| ())
     }

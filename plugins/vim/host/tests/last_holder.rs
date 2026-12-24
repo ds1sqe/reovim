@@ -468,6 +468,63 @@ fn an_editor_that_stays_after_all_lets_another_one_leave() {
     vi.asked(":qa<CR>", "\"a\", \"b\"");
 }
 
+/// Left alone with the text or not, `:wq!` goes over an edit that never
+/// showed here only once W12 has told of it.
+#[test]
+fn a_forced_write_quit_asks_once_for_text_it_has_not_shown() {
+    for last in [true, false] {
+        let rig = Rig::new("holder-forced");
+        let (mut vi, mut peer) = two(&rig, false, false);
+        if last {
+            rig.end(1);
+        }
+        assert_ne!(vi.go(":wq!<CR>"), Step::Quit(0), "{last}");
+        let row = said(&mut vi.tui);
+        assert!(row.starts_with("W12: changed in another"), "{last}: {row}");
+        assert_eq!(rig.disk("a"), DISK, "{last}");
+        assert_eq!(vi.go(":wq!<CR>"), Step::Quit(0), "{last}");
+        assert_eq!(rig.disk("a"), DISK, "{last}");
+        if !last {
+            peer.go(":e!<CR>");
+            assert_eq!(peer.editor.text().as_bytes(), DISK);
+            peer.go("u");
+            assert_eq!(peer.editor.text().as_bytes(), THEIRS);
+        }
+    }
+}
+
+/// What shows here is written, whoever typed it, and nothing is asked.
+#[test]
+fn a_forced_write_quit_saves_the_text_of_another_client_that_shows() {
+    for last in [true, false] {
+        let rig = Rig::new("holder-forced-shown");
+        let (mut vi, _peer) = two(&rig, true, false);
+        if last {
+            rig.end(1);
+        }
+        assert_eq!(vi.go(":wq!<CR>"), Step::Quit(0), "{last}");
+        assert_eq!(rig.disk("a"), THEIRS, "{last}");
+    }
+}
+
+/// The row for a window that is not the active one has told of it too.
+#[test]
+fn a_forced_write_goes_over_an_edit_told_of_beside_the_window() {
+    let rig = Rig::new("holder-forced-beside");
+    rig.file("a", DISK);
+    rig.file("b", b"ghi\n");
+    rig.file("c", b"jkl\n");
+    let mut vi = Vi::open(&rig, "a");
+    vi.go("rM:e b<CR>:tabnew c<CR>");
+    let mut peer = Vi::open(&rig, "a");
+    peer.go("GoPEER<Esc>");
+    vi.go(":bd b<CR>");
+    let row = said(&mut vi.tui);
+    assert_eq!(row, "W12: \"a\" changed in another Client, mine kept");
+    assert_eq!(vi.go(":wqa!<CR>"), Step::Quit(0), "{}", said(&mut vi.tui));
+    assert_eq!(rig.disk("a"), b"Mbc\n");
+}
+
 /// A view has a handle of its own on the text, which goes along.
 #[test]
 fn an_editor_with_a_view_of_the_text_is_one_holder() {

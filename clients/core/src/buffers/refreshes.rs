@@ -78,7 +78,7 @@ impl outside::Api for Buffers {
     }
 
     fn can_overwrite(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
-        if self.on(rd, |d| super::overwrite::candidate(d))??.is_none() {
+        if self.overwrites(ctx, rd)?.is_none() {
             return Ok(false);
         }
         self.check_live_text(ctx, rd)?;
@@ -107,7 +107,7 @@ impl outside::Api for Buffers {
         rd: Rd,
         fix_eol: bool,
     ) -> Result<bool, Error> {
-        if self.on(rd, |d| super::overwrite::candidate(d))??.is_none() {
+        if self.overwrites(ctx, rd)?.is_none() {
             return Ok(false);
         }
         let staged =

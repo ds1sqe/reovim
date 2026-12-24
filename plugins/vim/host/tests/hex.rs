@@ -1380,13 +1380,16 @@ fn no_restore(scene: &Scene) {
     });
 }
 
-fn stale_view(scene: &mut Scene, warning: &str) -> (Rc<Host>, Tui) {
+const NOT_MINE: &str =
+    "W12: changed in another Client. :w! cannot keep mine, :e! drops it";
+
+fn stale_view(scene: &mut Scene) -> (Rc<Host>, Tui) {
     scene.go(":mount hex<CR>");
     let peer = peer_edit(scene);
     assert_eq!(scene.source_byte(0), 0x0b);
     for keys in ["10lrA", ":w<CR>", ":w!<CR>"] {
         scene.go(keys);
-        assert_eq!(scene.editor.message(), warning, "{keys}");
+        assert_eq!(scene.editor.message(), NOT_MINE, "{keys}");
         assert_eq!(scene.source_byte(0), 0x0b);
     }
     peer
@@ -1395,28 +1398,24 @@ fn stale_view(scene: &mut Scene, warning: &str) -> (Rc<Host>, Tui) {
 #[test]
 fn stale_hex_offers_only_reload() {
     let mut scene = Scene::new("stale-hex");
-    let _peer = stale_view(
-        &mut scene,
-        "W12: changed in another Client. :e! takes theirs",
-    );
+    let _peer = stale_view(&mut scene);
     scene.go(":e!<CR>");
     assert!(scene.editor.text().starts_with("00000000: 0b"));
 }
 
 #[test]
 fn rescue_stale_view_never_creates_a_file() {
-    refuse_copy(Scene::new("rescue-hex"), ":e! takes theirs");
+    refuse_copy(Scene::new("rescue-hex"));
 }
 
 #[test]
 fn rescue_stale_paged_view_never_creates_a_file() {
-    refuse_copy(Scene::large("rescue-paged"), ":e! takes theirs");
+    refuse_copy(Scene::large("rescue-paged"));
 }
 
-fn refuse_copy(mut scene: Scene, advice: &str) {
+fn refuse_copy(mut scene: Scene) {
     scene.rig.file("other", b"other\n");
-    let warning = format!("W12: changed in another Client. {advice}");
-    let _peer = stale_view(&mut scene, &warning);
+    let _peer = stale_view(&mut scene);
     for write in [":w copy<CR>", ":w! copy<CR>", ":w! other<CR>"] {
         scene.go(write);
         assert!(!scene.rig.dir().join("copy").exists());

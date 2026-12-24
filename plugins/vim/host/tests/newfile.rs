@@ -21,6 +21,9 @@ use reovim_rig::{Rig, frame, opened, status};
 const E13: &str = "E13: File exists (add ! to override)";
 /// What a write says when the host would not make the file.
 const E212: &str = "E212: Can't open file for writing";
+const OVER: &str = "written over edits elsewhere: u shows them";
+const W12: &str =
+    "W12: changed in another Client. :w! keeps mine, :e! takes theirs";
 
 /// The editor `file` opens in, started in `dir`, at `line`: the tui
 /// and the Vim the table gave it.
@@ -1168,21 +1171,18 @@ fn rescue_behind_file() {
 }
 
 #[test]
-fn rescue_idle_client_can_only_reload() {
+fn rescue_idle_client_can_write_what_it_shows_or_reload() {
     let rig = Rig::new("rescue-idle");
     rig.file("t", b"tee\n");
     let (peer, mut other) = open(&rig, "t");
     let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
     typed(&peer, &mut other, "ix<Esc>");
-    for write in [":w<CR>", ":w!<CR>"] {
+    for (write, said) in [(":w<CR>", W12), (":w!<CR>", OVER)] {
         typed(&host, &mut tui, write);
-        assert_eq!(
-            vim.message(),
-            "W12: changed in another Client. :e! takes theirs"
-        );
+        assert_eq!(vim.message(), said);
         assert_eq!(rig.disk("t"), b"tee\n");
     }
-    typed(&host, &mut tui, ":e!<CR>");
+    typed(&host, &mut tui, "u");
     assert_eq!(vim.text(), "xtee\n");
 }
 
@@ -1401,21 +1401,21 @@ fn copy_w12_tracks_a_later_hex_edit() {
 }
 
 #[test]
-fn copy_idle_behind_without_lf_only_offers_reload() {
-    for size in [3, (15 << 20) + 10] {
+fn copy_idle_behind_without_lf_offers_a_write_unless_too_large() {
+    for large in [false, true] {
         let rig = Rig::new("copy-idle");
         let mut bytes = b"tee".to_vec();
-        bytes.resize(size, b'a');
+        bytes.resize(if large { (15 << 20) + 10 } else { 3 }, b'a');
         rig.file("t", &bytes);
         let (peer, mut other) = open(&rig, "t");
         let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
         typed(&peer, &mut other, "ix<Esc>");
-        for command in [":w<CR>", ":w!<CR>"] {
+        let row = "W12: changed in another Client. :e! takes theirs";
+        let (row, writes) = if large { (row, 2) } else { (W12, 1) };
+        // The text that is too large is refused with `!` as well.
+        for command in &[":w<CR>", ":w!<CR>"][..writes] {
             typed(&host, &mut tui, command);
-            assert_eq!(
-                vim.message(),
-                "W12: changed in another Client. :e! takes theirs"
-            );
+            assert_eq!(vim.message(), row);
             assert!(vim.text().as_bytes().iter().eq(&bytes));
             assert!(!status(&mut tui).contains("[+]"));
             assert!(rig.disk("t").iter().eq(&bytes));
@@ -1437,7 +1437,7 @@ fn copy_overwrite_undo_at_the_pending_limit() {
         typed(&host, &mut tui, "iy");
         typed(&peer, &mut other, "ix<Esc>");
         typed(&host, &mut tui, "<Esc>:w!<CR>");
-        assert_eq!(vim.message(), "written");
+        assert_eq!(vim.message(), OVER);
         assert!(rig.disk("t").iter().eq(b"y".iter().chain(with_eol(&bytes))));
         typed(&host, &mut tui, "u");
         assert!(vim.text().as_bytes().iter().eq(b"x".iter().chain(&bytes)));

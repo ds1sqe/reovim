@@ -44,7 +44,8 @@ fn opened<T>(
     result
 }
 
-fn known(
+/// Where `draft`, over `file`, is, and whether it had the edit `head`.
+pub fn known(
     mut ctx: &dyn Calls,
     file: Rd,
     draft: Rd,
@@ -53,6 +54,11 @@ fn known(
     opened(ctx, file, |h| {
         outside::Call(&mut ctx, h).known(outside::Seen { draft, head })
     })
+}
+
+/// Whether `draft`, a view of `file`, holds an edit that was not sent.
+pub fn unsent(ctx: &dyn Calls, file: Rd, draft: Rd) -> bool {
+    known(ctx, file, draft, 0).is_ok_and(|known| known.edited)
 }
 
 impl Editor {

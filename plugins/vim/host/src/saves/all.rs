@@ -3,8 +3,9 @@
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use super::stop::text_now;
+use super::stop::{self, text_now};
 use super::{Calls, Editor, Error, Rd};
 use crate::{draft_source, named};
 
@@ -16,6 +17,8 @@ pub(super) struct Batch {
     /// A write was refused or failed. A Buffer that was passed over
     /// because it has no name does not count.
     pub lost: bool,
+    /// The files whose write replaced an edit never shown here.
+    pub over: Vec<String>,
 }
 
 impl Batch {
@@ -77,8 +80,13 @@ impl Editor {
             let left = &mut *self.unwritten.borrow_mut();
             (left.asked, left.stopped) = (asked, false);
         }
-        let batch =
-            Batch { remaining, force: bang, failure: None, lost: false };
+        let batch = Batch {
+            remaining,
+            force: bang,
+            failure: None,
+            lost: false,
+            over: Vec::new(),
+        };
         advance(self, ctx, batch)
     }
 
@@ -159,6 +167,17 @@ pub(super) fn advance(
             write.batch = Some(batch);
             return Ok(true);
         }
+    }
+    // Said last, so that no later "written" hides it.
+    let files = match &*batch.over {
+        [] => None,
+        [name] => Some(stop::cut(name)),
+        names => Some(format!("{} files", names.len())),
+    };
+    if let Some(files) = files {
+        editor
+            .says(&format!("{files}: edits elsewhere replaced, u shows them"));
+        editor.publish_message(ctx)?;
     }
     if let Some(error) = batch.failure {
         let held_quit = editor.held_quit.get();

@@ -26,6 +26,13 @@ impl Editor {
             && self.history.borrow().is_none())
     }
 
+    pub(crate) fn frame_flush(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.stale(ctx, Some(super::EDIT), |ctx| self.sync(ctx))?;
+        // No key was at work, so the next macro or repeat still runs.
+        self.vim.borrow_mut().rung();
+        Ok(())
+    }
+
     /// Take the warning to log after leaving the terminal frame.
     ///
     /// ```
@@ -233,6 +240,7 @@ impl Editor {
         if self.greeting.borrow().is_some() {
             return Ok(());
         }
+        self.told_behind(ctx, rd);
         // `:e!` typed now would be for another file.
         let elsewhere = self.passing.get() || matches!(place, Place::Other);
         let warning = if elsewhere {
@@ -320,7 +328,13 @@ impl Editor {
         if self.lost(ctx, draft)? {
             return self.lost_line(ctx, draft, here);
         }
+        self.told_behind(ctx, draft);
         let advice = match self.mounted_file(draft) {
+            // An edit of the view's own cannot be kept, and is not lost
+            // without a word.
+            Some((file, _)) if super::theirs::unsent(ctx, file, draft) => {
+                super::saves::NOT_MINE
+            }
             Some(_) => ":e! takes theirs",
             None => super::saves::advice(ctx, draft)?,
         };

@@ -1420,7 +1420,7 @@ impl Editor {
         self.refused_behind(ctx)?;
         let state = self.vim.borrow().state();
         if self.between_edits(ctx)? {
-            self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
+            self.frame_flush(ctx)?;
         }
         let stay = self.stay()?;
         let generation = draft::Call(&mut &*ctx, stay.h).generation()?;

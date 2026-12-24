@@ -54,9 +54,16 @@ file. `:e` never drops an edit. A text and a view that `:mount hex` shows
 do the same.
 
 A window that still shows older text changes nothing for the others: an
-edit, `u`, `Ctrl-R` and `:w` say `W12`, until `:e!` loads the file. The
-first edit there is shown and not sent. In a text window that shows such an
-edit, `:w!` writes the text it shows.
+edit, `u`, `Ctrl-R` and `:w` say `W12`, until `:e!` loads the file. Edits
+there are shown and not sent: you can type on, and `:q` asks for them.
+`:w!` writes the text such a window shows, as one change. If no `W12` has
+told of the edit it goes over, it is refused once with that row, and so are
+`:wq!`, `:x!` and `:wa!`; given again they write. If that replaced an edit
+of another Client that was never shown here, the row says `written over
+edits elsewhere: u shows them`, and after `:wa!` it names the file. A Hex
+view or a file over 64 MiB cannot do that, and rows it has not loaded wait
+too: its `W12` offers only `:e!`, and says so when that drops an edit made
+there.
 
 A new mode, owner, name or attribute leaves the bytes alone, so the file
 is read and saved as before. New times, as `touch` sets them, look like a
