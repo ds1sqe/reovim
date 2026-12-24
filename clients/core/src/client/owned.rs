@@ -563,12 +563,7 @@ impl Active {
     /// `Connect` on the fresh link, again after a pause for as long as
     /// the server is yet to hear that the old link ended.
     fn rejoin(&mut self, tree: &mut Tree) -> Result<Option<Reply<Out>>, Fault> {
-        let (since, again) = self.rejoin;
-        let now = (tree.clock)();
-        if now.saturating_sub(since) >= REJOIN {
-            return Err(Fault::Carrier);
-        }
-        if now >= again {
+        if (tree.clock)() >= self.rejoin.1 {
             self.connect = Some(tree.endpoint.send_bounded(&tree.resume())?);
             self.flight = Flight::ConnectSend;
         }
@@ -606,13 +601,15 @@ impl Active {
             return Err(Fault::Carrier);
         };
         self.connect = None;
+        let now = (tree.clock)();
+        let waits = now.saturating_sub(self.rejoin.0) < REJOIN;
         self.flight = match joined {
             Ok(out) => {
                 tree.connected(&out)?;
                 Flight::ReplaySend
             }
-            Err(Error::Busy) => {
-                self.rejoin.1 = (tree.clock)().saturating_add(REJOIN_PAUSE);
+            Err(Error::Busy) if waits => {
+                self.rejoin.1 = now.saturating_add(REJOIN_PAUSE);
                 Flight::Rejoin
             }
             Err(_) => return Err(Fault::Carrier),

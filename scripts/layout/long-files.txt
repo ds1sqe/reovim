@@ -1,4 +1,4 @@
-apps/reovim/smoke.sh 2790
+apps/reovim/smoke.sh 2801
 apps/reovim/src/tui.rs 1244
 clients/core/api/src/lib.rs 1083
 clients/core/src/buffers.rs 1333

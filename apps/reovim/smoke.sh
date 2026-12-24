@@ -2501,7 +2501,7 @@ ended_saving refusals
     fail "the refused edit lost its buffer"
 
 # The attached client ends when its Server dies after a successful frame.
-for file in recovery oversized undo twice; do
+for file in recovery oversized undo held twice; do
     cp "$DIR/refusals/note" "$DIR/refusals/$file"
 done
 socket="$DIR/run/severed.sock"
@@ -2595,6 +2595,17 @@ history="$("${TMUX[@]}" capture-pane -p -t undo)"
 keys undo ':qa!' Enter
 ended undo
 [[ "$ENDED" == 0 ]] || fail "editor did not quit after replaying undo"
+finish_relay
+
+start_relay held
+keys held i changed- Escape
+shown held '^changed-unsaved-kept'
+touch "$DIR/garble"
+keys held u
+shown held 'Reconnecting to the server. Ctrl-C twice leaves.' bottom
+keys held C-c C-c
+ended held
+[[ "$ENDED" == 1 ]] || fail "leaving a reconnect exited $ENDED"
 finish_relay
 
 start_relay twice

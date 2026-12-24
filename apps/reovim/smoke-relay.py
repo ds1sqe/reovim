@@ -1,7 +1,8 @@
 """The relay of smoke.sh: breaks one reply between an editor and its Server.
 
 Passes whole frames on, and closes the old link before it takes the next,
-but for `undo`: there the Server hears of the end 1.8 seconds late.
+but for `undo`: there the Server hears of the end 1.8 seconds late, and
+for `held`: there only when the relay ends.
 """
 import os, socket, sys, threading
 
@@ -14,7 +15,7 @@ def frame(sock):
 
 def target(request):
     # Skip the size and sequence. An undo is `seen.step`: method 0, 9 bytes.
-    if name in ("undo", "oversized"):
+    if name in ("undo", "held", "oversized"):
         return request[12:14] + request[30:36] == b'\x01\x04\0\0\x09\0\0\0'
     return request[12:14] == b'\x01\x0a'  # Request, Info
 
@@ -29,7 +30,7 @@ with socket.socket(socket.AF_UNIX) as listener:
         client, _ = listener.accept()
         with client, socket.socket(socket.AF_UNIX) as upstream:
             upstream.connect(server)
-            if name == "undo" and attempt == 0:
+            if name in ("undo", "held") and attempt == 0:
                 # The Server hears late that this link ended.
                 kept = upstream.dup()
                 late = lambda: kept.shutdown(socket.SHUT_RDWR)
