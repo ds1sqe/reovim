@@ -16,7 +16,8 @@ pub type Listing: Show {
     pub long: Bool, pub all: Bool,
 }
 impl Listing: Show { show: Self -> String }
-## List resources under the target directories.
+## List resources under the target directories. In color, a control
+## character in a name shows in the form `^[`.
 pub ls: (long: Bool = False) -> (all: Bool = False) ->
     (targets: Vec<String> = []) -> Listing
 ## Whether an entry is a container.

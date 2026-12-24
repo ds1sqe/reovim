@@ -29,6 +29,7 @@ pub mod ops;
 pub mod path;
 pub mod progress;
 pub mod sgr;
+pub mod shown;
 pub mod source;
 pub mod source2;
 pub mod store;

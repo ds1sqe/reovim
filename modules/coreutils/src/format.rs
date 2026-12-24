@@ -2,6 +2,7 @@
 //! listed rd and the name it wears, the long line, a date, and the
 //! columns a listing is laid out down.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -11,6 +12,7 @@ use reovim_kernel_interface::{Calls, Error, Flags, Info, Rd};
 use reovim_sdk::date::civil;
 use reovim_sdk::ops;
 use reovim_sdk::sgr::{BLUE, GREEN, paint};
+use reovim_sdk::shown::one_line;
 
 /// One listed rd: its number, the name it shows under, and what the
 /// Kernel caches about it.
@@ -66,8 +68,10 @@ pub fn named(rd: Rd, info: &Info) -> String {
 
 /// A name as a listing shows it: a Container bold blue, a cell that
 /// offers an api green, anything else as it is, and only where the run
-/// asked for `color`.
+/// asked for `color`. A run in color is for a screen, which must get no
+/// control character of a name, so it shows them.
 pub fn painted(name: &str, info: &Info, color: bool) -> String {
+    let name = &*shown(name, color);
     if info.flags.contains(Flags::CONTAINER) {
         paint(color, BLUE, name)
     } else if info.apis.is_empty() {
@@ -75,6 +79,11 @@ pub fn painted(name: &str, info: &Info, color: bool) -> String {
     } else {
         paint(color, GREEN, name)
     }
+}
+
+/// `name` as a run in `color` shows it, or its bytes.
+pub fn shown(name: &str, color: bool) -> Cow<'_, str> {
+    if color { one_line(name) } else { Cow::Borrowed(name) }
 }
 
 /// `TYPE RIGHTS  MTIME  APIS  NAME`, the rd number first under `rds`. An

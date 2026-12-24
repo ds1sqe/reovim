@@ -12,6 +12,7 @@ use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Op, Rd};
 use reovim_sdk::cell::{self, Follow};
 use reovim_sdk::ops;
 use reovim_sdk::sgr::{BOLD, GREEN, RED, YELLOW, paint};
+use reovim_sdk::shown::one_line;
 
 use crate::Sysutils;
 
@@ -79,13 +80,15 @@ impl Follow for Happening {
 
 impl Happening {
     /// One event: `seq kind name`, the name of the child where the
-    /// event names one, else of the target itself.
+    /// event names one, else of the target itself. In color the lines are
+    /// for a screen, which must get no control character of a name.
     fn line(&self, ctx: &dyn Calls, event: Event) -> String {
         let named = |child: Rd| {
             let name = ops::info(ctx, child).ok().and_then(|info| info.name);
             name.unwrap_or_else(|| format!("rd:{}", child.0))
         };
         let name = event.child.map_or_else(|| self.name.clone(), named);
+        let name = if self.color { one_line(&name) } else { name.into() };
         format!("{} {} {name}\n", event.seq, self.kind(event.kind))
     }
 

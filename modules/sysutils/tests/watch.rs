@@ -27,6 +27,12 @@ fn events_color_refusals_and_cancellation() {
         assert!(shown.contains(&format!(" {kind} made\n")), "{shown}");
         assert!(!shown.contains("Attrib"), "{shown}");
         assert_eq!(stream.more(ctx).unwrap(), (Vec::new(), false));
+        let name = "a\x1b]2;t\x07";
+        ops::call_by_name(ctx, root, "create", encode(&name.to_string()))
+            .unwrap();
+        let shown = String::from_utf8(stream.more(ctx).unwrap().0).unwrap();
+        let name = if color { "a^[]2;t^G" } else { name };
+        assert!(shown.contains(&format!(" {kind} {name}\n")), "{shown}");
         stream.close(ctx).unwrap();
         assert!(ops::info(ctx, result.stream).is_err());
         let core = String::from_utf8(common::bytes(ctx, "/sys/core")).unwrap();

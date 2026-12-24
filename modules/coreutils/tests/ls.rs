@@ -48,3 +48,26 @@ fn layout_flags_color_and_relative_targets() {
     assert_eq!(line(ctx, "ls alpha /missing").tier, 2);
     assert_eq!(text(ctx, "ls | where container"), "empty\n");
 }
+
+/// In color the output is for a screen. Without, it is data.
+#[test]
+fn a_run_in_color_shows_the_control_characters_of_a_name() {
+    let rig = Rig::new("ls-shown");
+    let name = "a\x1b]2;t\x07\n\u{9b}b";
+    rig.file(name, b"");
+    std::fs::create_dir(rig.dir().join("d\x07")).unwrap();
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    set(ctx, "cwd", "/module/fs/root");
+    for width in ["0", "80"] {
+        set(ctx, "screen", width);
+        let gap = if width == "0" { "\n" } else { "  " };
+        set(ctx, "color", "false");
+        assert_eq!(text(ctx, "ls"), format!("{name}{gap}d\x07\n"));
+        set(ctx, "color", "true");
+        let seen = "\x1b[32ma^[]2;t^G^J<9b>b\x1b[0m";
+        let all = format!("{seen}{gap}\x1b[1;34md^G\x1b[0m\n");
+        assert_eq!(text(ctx, "ls"), all);
+    }
+    assert!(text(ctx, "ls -l").contains("  \x1b[32ma^[]2;t^G^J<9b>b\x1b[0m\n"));
+}

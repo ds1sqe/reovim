@@ -459,7 +459,8 @@ pub const BLOCK: u64 = 0;
 /// char begins however many cells it takes.
 pub const BAR: u64 = 1;
 
-pub use cells::{combining, one_line, visible, width};
+pub use cells::{combining, width};
+pub use reovim_sdk::shown::{one_line, visible};
 
 /// Whether a mark is a single printable scalar occupying one display cell.
 ///

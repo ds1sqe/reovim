@@ -148,7 +148,7 @@ fn shown(
         }
         children[parent].push(index);
     }
-    let mut text = format!("{}\n", tree.head);
+    let mut text = format!("{}\n", format::shown(&tree.head, color));
     draw(tree, &children, 0, "", color, &mut text);
     let containers =
         tree.nodes.iter().skip(1).filter(|node| node.entry.container).count();

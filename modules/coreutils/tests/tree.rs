@@ -34,6 +34,23 @@ fn drawing_order_depth_cwd_color_and_refusal() {
 }
 
 #[test]
+fn a_run_in_color_shows_the_control_characters_of_a_name() {
+    let rig = Rig::new("tree-shown");
+    std::fs::create_dir(rig.dir().join("d\x07")).unwrap();
+    rig.file("d\x07/a\x1b]2;t\nb", b"");
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    set(ctx, "cwd", "/module/fs/root/d\x07");
+    let end = "\n\n0 containers, 1 cells\n";
+    let bytes = format!("/module/fs/root/d\x07\n└── a\x1b]2;t\nb{end}");
+    assert_eq!(text(ctx, "tree"), bytes);
+    set(ctx, "color", "true");
+    let seen =
+        format!("/module/fs/root/d^G\n└── \x1b[32ma^[]2;t^Jb\x1b[0m{end}");
+    assert_eq!(text(ctx, "tree"), seen);
+}
+
+#[test]
 fn deep_cwd_uses_resource_identity() {
     let rig = Rig::new("tree-deep-value");
     let names: Vec<_> = (0..64).map(|i| format!("d{i}")).collect();

@@ -79,7 +79,7 @@ fn shown(
     for (group, target) in listing.targets.iter().enumerate() {
         let gap = if text.is_empty() { "" } else { "\n" };
         if listing.targets.len() > 1 {
-            let _ = writeln!(text, "{gap}{target}:");
+            let _ = writeln!(text, "{gap}{}:", format::shown(target, color));
         }
         let entries: Vec<_> = listing
             .entries
