@@ -137,6 +137,8 @@ impl Editor {
         let stay = self.stay()?;
         let keys = stay.surface.region()?.take_keys(ctx)?.len() as u64;
         stay.keyboard_pending.set(stay.keyboard_pending.get() + keys);
+        // Counted when it was laid aside.
+        self.aside.borrow_mut().clear();
         self.clear_inputs(ctx)
     }
 

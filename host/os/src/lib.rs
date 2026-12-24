@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 mod backend;
 
 pub mod job;
+mod paste;
 pub mod process;
 
 /// Coalesced notifications that interrupt a host wait.
@@ -709,6 +710,8 @@ pub mod link {
 pub mod term {
     use super::{Error, backend};
 
+    pub use super::paste::{PASTE, Paste, Refused};
+
     /// One key, decoded. Control and a letter is `Ctrl` with the
     /// letter in lower case.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -735,9 +738,11 @@ pub mod term {
 
     /// What the terminal gave: a key, or the terminal having taken a
     /// new shape, which [`size`] then says.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Eq, PartialEq)]
     pub enum Event {
         Key(Key),
+        /// Text the terminal marked as pasted, whole; see [`Paste`].
+        Paste(Paste),
         /// A terminal pointer packet; see [`Pointer`].
         Pointer(Pointer),
         Resize,
@@ -771,19 +776,22 @@ pub mod term {
         pub dx: i64,
     }
 
-    /// Enable button/drag capture with SGR coordinates for the TUI.
+    /// Ask for the mouse, with SGR coordinates, and for marked pastes.
     ///
-    /// [`leave`] disables capture while restoring the terminal.
+    /// [`leave`] ends both while restoring the terminal. A stop and a
+    /// continue of the process keep them. Without this a paste comes as
+    /// the keys it would be when typed, as it does from a terminal that
+    /// marks none.
     ///
     /// ```no_run
-    /// reovim_host::term::capture_pointer(true).unwrap();
-    /// reovim_host::term::capture_pointer(false).unwrap();
+    /// reovim_host::term::capture(true).unwrap();
+    /// reovim_host::term::capture(false).unwrap();
     /// ```
     ///
     /// # Errors
     /// `Io` from the terminal, `Unsupported` without a hosted backend.
-    pub fn capture_pointer(enabled: bool) -> Result<(), Error> {
-        backend::capture_pointer(enabled)
+    pub fn capture(enabled: bool) -> Result<(), Error> {
+        backend::capture(enabled)
     }
 
     /// Whether stdin is a terminal. The empty backend says no.

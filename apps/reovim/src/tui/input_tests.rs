@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use reovim_host::term::{Event, Key, Pointer};
+use reovim_host::term::{Event, Key, Paste, Pointer, Refused};
 
 use super::input::{acting_of, kept};
 use super::typed::pending_input;
@@ -17,6 +17,8 @@ const PRESS: Event = Event::Pointer(Pointer {
     dx: 0,
 });
 
+const CTRL_C: Event = Event::Key(Key::Ctrl('c'));
+
 fn next(queued: &mut VecDeque<Event>, admit: bool) -> Option<Event> {
     pending_input(queued, admit, &mut |_| Ok(None))
         .unwrap_or_else(|fail| panic!("{fail}"))
@@ -25,39 +27,44 @@ fn next(queued: &mut VecDeque<Event>, admit: bool) -> Option<Event> {
 #[test]
 fn keys_and_the_mouse_wait_in_order_while_work_runs() {
     let mut queued = VecDeque::new();
-    let typed = [Event::Key(Key::Char('j')), PRESS, Event::Key(Key::Esc)];
-    for event in typed {
+    let paste = || Event::Paste(Paste::new(vec![b'x'; 1 << 20]));
+    let typed =
+        || [Event::Key(Key::Char('j')), PRESS, paste(), Event::Key(Key::Esc)];
+    for event in typed() {
         assert_eq!(kept(&mut queued, Some(event)), None);
     }
     assert_eq!(kept(&mut queued, None), None);
     assert_eq!(kept(&mut queued, Some(Event::Resize)), Some(Event::Resize));
     assert_eq!(next(&mut queued, false), None);
-    assert_eq!(typed.map(Some), [(); 3].map(|()| next(&mut queued, true)));
+    assert_eq!(queued.len(), 4, "a paste is one event");
+    assert_eq!(typed().map(Some), [(); 4].map(|()| next(&mut queued, true)));
     assert_eq!(next(&mut queued, true), None);
 }
 
 #[test]
 fn ctrl_c_acts_at_once_and_drops_what_was_typed_before_it() {
-    let mut queued = VecDeque::from([Event::Key(Key::Char('j')), PRESS]);
-    let ctrl_c = Some(Event::Key(Key::Ctrl('c')));
-    assert_eq!(kept(&mut queued, ctrl_c), ctrl_c);
-    assert_eq!(next(&mut queued, true), None);
+    // Also the one that gives up a paste without an end.
+    let given_up = || Event::Paste(Paste::refused(Refused::GivenUp));
+    for (ctrl_c, acts) in [(CTRL_C, CTRL_C), (given_up(), given_up())] {
+        let mut queued = VecDeque::from([Event::Key(Key::Char('j')), PRESS]);
+        assert_eq!(kept(&mut queued, Some(ctrl_c)), Some(acts));
+        assert_eq!(next(&mut queued, true), None);
+    }
 }
 
 #[test]
 fn one_turn_takes_all_that_came_before_ctrl_c() {
     let mut queued = VecDeque::new();
-    let ctrl_c = Some(Event::Key(Key::Ctrl('c')));
-    let after = Event::Key(Key::Char('k'));
-    let before = [PRESS, Event::Key(Key::Char('j'))];
-    let mut come = before.into_iter().cycle().take(300).chain(ctrl_c);
+    let after = || Event::Key(Key::Char('k'));
+    let before = || [PRESS, Event::Key(Key::Char('j'))];
+    let mut come = (0..150).flat_map(|_| before()).chain([CTRL_C]);
     let acts = acting_of(&mut queued, Some(PRESS), &mut || Ok(come.next()));
-    assert_eq!(acts.unwrap_or_else(|fail| panic!("{fail}")), ctrl_c);
+    assert_eq!(acts.unwrap_or_else(|fail| panic!("{fail}")), Some(CTRL_C));
     assert_eq!(next(&mut queued, true), None);
-    let mut come = std::iter::once(after);
+    let mut come = std::iter::once(after());
     let acts = acting_of(&mut queued, Some(PRESS), &mut || Ok(come.next()));
     assert_eq!(acts.unwrap_or_else(|fail| panic!("{fail}")), None);
-    assert_eq!(queued, [PRESS, after], "in their order");
+    assert_eq!(queued, [PRESS, after()], "in their order");
 }
 
 #[test]

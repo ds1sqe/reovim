@@ -12,7 +12,7 @@ use reovim_client::dev::{self, Table, Want};
 use reovim_client::present::Stage;
 use reovim_client::{Calls, Error, Fault, Host};
 use reovim_client_api::reference::split;
-use reovim_client_api::{BAR, Key, display};
+use reovim_client_api::{BAR, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
 use reovim_host::{term, wake};
@@ -32,7 +32,7 @@ use attached::{GONE, native, work};
 mod exit;
 pub use exit::{Served, finish_terminal};
 mod input;
-use input::{acting, pointer_step};
+use input::{acting, map, paste_step, pasted, pointer_step};
 mod services;
 use services::Services;
 mod typed;
@@ -61,17 +61,15 @@ fn table(vim: Rc<Editor>) -> Table {
             ),
             Want::Named("explorer") | Want::Container => (
                 "explorer",
-                crate::startup::during(
-                    "construct.explorer",
-                    reovim_plugin_explorer::boot,
-                ),
+                crate::startup::during("construct.explorer", || {
+                    reovim_plugin_explorer::pasting(pasted(&vim))
+                }),
             ),
             Want::Named("cli") => (
                 "cli",
-                crate::startup::during(
-                    "construct.cli",
-                    reovim_plugin_cli::boot,
-                ),
+                crate::startup::during("construct.cli", || {
+                    reovim_plugin_cli::pasting(pasted(&vim))
+                }),
             ),
             Want::Named(_) => return None,
         };
@@ -540,6 +538,7 @@ fn terminal_step(
         Some(term::Event::Pointer(point)) => {
             pointer_step(tui, point, queued, editor)?
         }
+        Some(term::Event::Paste(paste)) => paste_step(tui, &paste, editor)?,
         // A resize is a reason to draw: `draw` reads the terminal
         // again, so the frame the Plugin makes is the new shape's.
         Some(term::Event::Resize) => {
@@ -566,7 +565,7 @@ fn drive(
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
     let mut shape = None;
-    term::capture_pointer(true)?;
+    term::capture(true)?;
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
@@ -599,7 +598,7 @@ fn drive(
         };
         let event = event.or_else(|failure| hosted_notice(tui, failure))?;
         #[cfg(test)]
-        history_tests::before_background(event);
+        history_tests::before_background(event.as_ref());
         let event = if event.is_some() {
             event
         } else {
@@ -620,10 +619,7 @@ fn drive(
         } else {
             event
         };
-        let key = matches!(
-            event,
-            Some(term::Event::Key(_) | term::Event::Pointer(_))
-        );
+        let key = !matches!(event, None | Some(term::Event::Resize));
         let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();
         if !quiet {
@@ -810,26 +806,6 @@ pub fn out(bytes: &[u8]) -> Result<(), Fault> {
         .map_err(|_| Fault::Carrier)
 }
 
-const fn map(key: term::Key) -> Key {
-    match key {
-        term::Key::Char(c) => Key::Char(c),
-        term::Key::Enter => Key::Enter,
-        term::Key::ShiftEnter => Key::ShiftEnter,
-        term::Key::CtrlEnter => Key::CtrlEnter,
-        term::Key::Tab => Key::Tab,
-        term::Key::Backspace => Key::Backspace,
-        term::Key::Left => Key::Left,
-        term::Key::Right => Key::Right,
-        term::Key::Up => Key::Up,
-        term::Key::Down => Key::Down,
-        term::Key::Home => Key::Home,
-        term::Key::End => Key::End,
-        term::Key::Ctrl(c) => Key::control(c),
-        term::Key::Esc => Key::Esc,
-        term::Key::Alt(c) => Key::Alt(c),
-    }
-}
-
 /// How long after a request for this Client's tree another is likely: a
 /// shell that walks the tree asks one after the other, and none waits
 /// for a whole idle turn.
@@ -973,13 +949,13 @@ mod tests {
         assert!(result.is_none());
         assert!(polled.get());
         assert!(links.borrow_mut().has_message());
-        let input = term::Event::Key(term::Key::Char('x'));
+        let input = || term::Event::Key(term::Key::Char('x'));
         let result =
             super::serve_bare_to(&links, &kernel, Instant::now(), || {
-                Ok(Some(input))
+                Ok(Some(input()))
             })
             .unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(result, Some(input));
+        assert_eq!(result, Some(input()));
         assert!(links.borrow_mut().has_message());
         polled.set(false);
         let result = super::serve_bare_to(
@@ -1034,6 +1010,7 @@ mod tests {
     use crate::client;
     use crate::local::Local;
     use crate::server;
+    use reovim_client_api::Key;
 
     #[test]
     fn early_input_keeps_rust_until_one_hundred_ms_idle() {
@@ -1065,9 +1042,7 @@ mod tests {
             &host.own(),
             std::time::Duration::from_millis(99),
         );
-        for key in
-            [super::Key::Char('i'), super::Key::Char('x'), super::Key::Esc]
-        {
+        for key in [Key::Char('i'), Key::Char('x'), Key::Esc] {
             tui.key(key).unwrap();
         }
         assert_eq!(editor.text(), "xabc\n");
@@ -1079,9 +1054,7 @@ mod tests {
             &host.own(),
             std::time::Duration::from_millis(100),
         );
-        for key in
-            [super::Key::Char('i'), super::Key::Char('z'), super::Key::Esc]
-        {
+        for key in [Key::Char('i'), Key::Char('z'), Key::Esc] {
             tui.key(key).unwrap();
         }
         assert_eq!(editor.text(), "zxabc\n");

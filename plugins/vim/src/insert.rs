@@ -1,6 +1,7 @@
 //! Insert and Replace mode: entered, moved in, and left. A count before
 //! one types its keys again on Esc, by the same way they were typed.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -8,7 +9,9 @@ use reovim_client_api::Key;
 use reovim_client_api::resolver::Outcome;
 
 use crate::macros::BUDGET;
-use crate::{Edit, Effect, Mode, Vim, collect, counted, edited, effect_edits};
+use crate::{
+    CHANGE, Edit, Effect, Mode, Vim, collect, counted, edited, effect_edits,
+};
 
 /// What a count types again, and how often.
 #[derive(Debug, Default)]
@@ -23,6 +26,8 @@ pub struct Repeating {
 #[derive(Clone, Debug)]
 pub enum Typed {
     Key(Outcome),
+    /// A paste, which goes in as it is.
+    Pasted(Rc<str>),
     /// What the pair provider made of a key: `text` for the `len` bytes
     /// `ahead` of the cursor, which then goes `step` bytes on. Ahead are
     /// closing characters that were there and equal the ones it adds.
@@ -99,6 +104,7 @@ impl Vim {
     fn type_again(&mut self, typed: Typed) -> Effect {
         let (ahead, len, text, step) = match typed {
             Typed::Key(outcome) => return self.inserted_once(outcome),
+            Typed::Pasted(text) => return self.pasted_in(&text),
             Typed::Paired { ahead, len, text, step } => {
                 (ahead, len, text, step)
             }
@@ -146,7 +152,13 @@ impl Vim {
         let what =
             if self.mode == Mode::Replace { "Replace" } else { "Insert" };
         let keys = typed.len() + usize::from(opened);
-        let refused = keys.saturating_mul(count) > BUDGET;
+        let pasted = typed.iter().map(|typed| match typed {
+            Typed::Pasted(text) => text.len(),
+            _ => 0,
+        });
+        // More than one change takes would only be made and taken back.
+        let refused = keys.saturating_mul(count) > BUDGET
+            || pasted.sum::<usize>().saturating_mul(count) > CHANGE;
         let again = if refused || keys == 0 { 0 } else { count.max(1) - 1 };
         // What the provider answered is kept: it is not asked again.
         let pairing = core::mem::take(&mut self.pairing);

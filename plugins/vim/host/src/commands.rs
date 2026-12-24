@@ -476,6 +476,7 @@ fn search_flag(tail: &str) -> (&str, &str) {
 }
 
 fn quote(line: &mut String, text: &str) {
+    use core::fmt::Write;
     line.push('"');
     for ch in text.chars() {
         match ch {
@@ -484,6 +485,10 @@ fn quote(line: &mut String, text: &str) {
             '\n' => line.push_str("\\n"),
             '\r' => line.push_str("\\r"),
             '\t' => line.push_str("\\t"),
+            // A pasted line may have any; the parser takes none as it is.
+            ch if ch.is_ascii_control() => {
+                let _ = write!(line, "\\x{:02x}", u32::from(ch));
+            }
             ch => line.push(ch),
         }
     }

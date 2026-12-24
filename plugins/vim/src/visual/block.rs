@@ -175,9 +175,16 @@ impl Vim {
     }
 
     pub(super) fn block_start(&self) -> usize {
+        self.block_from().0
+    }
+
+    /// Where the block's first row begins, and the cells of a split tab
+    /// or wide character before it, which a delete leaves as spaces.
+    pub(crate) fn block_from(&self) -> (usize, usize) {
         let block = self.corners();
         let start = self.line_at(block.first).unwrap_or(0);
-        edge(self, start, 0, block.left).at
+        let left = edge(self, start, 0, block.left);
+        (left.at, left.before)
     }
 
     pub(super) fn block_spans(

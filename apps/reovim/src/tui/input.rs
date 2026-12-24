@@ -1,7 +1,9 @@
 //! What the terminal sends, in the order it acts in.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use reovim_client_api::Key;
 use reovim_client_tui::{Step, Tui};
 use reovim_host::term;
 use reovim_plugin_vim_host::Editor;
@@ -16,6 +18,17 @@ const TAKING: Duration = Duration::from_millis(8);
 /// more only: a paste that does not end fills no memory.
 const KEPT: usize = 1 << 19;
 
+/// Whether `event` is `<C-c>`, also where it gave up a paste.
+pub fn stops(event: &term::Event) -> bool {
+    match event {
+        term::Event::Key(key) => *key == term::Key::Ctrl('c'),
+        term::Event::Paste(paste) => {
+            paste.text() == Err(term::Refused::GivenUp)
+        }
+        _ => false,
+    }
+}
+
 /// What of `event` acts while long work runs: `<C-c>`, which ends the work
 /// and drops what was typed before it, and a resize. Any other event waits
 /// in `queued`, in its order, for the work to end; the keys of a macro
@@ -26,9 +39,9 @@ pub fn kept(
 ) -> Option<term::Event> {
     match event {
         Some(term::Event::Resize) => event,
-        Some(term::Event::Key(term::Key::Ctrl('c'))) => {
+        Some(event) if stops(&event) => {
             queued.retain(|event| *event == term::Event::Resize);
-            event
+            Some(event)
         }
         event => {
             queued.extend(event);
@@ -61,6 +74,40 @@ pub fn acting_of(
         event = more()?;
     }
     Ok(event)
+}
+
+/// The line of a paste for a Plugin beside Vim, whose Editor has the text.
+pub fn pasted(vim: &Rc<Editor>) -> impl Fn(u32) -> String + 'static {
+    let vim = Rc::clone(vim);
+    move |number| vim.pasted_line(number)
+}
+
+/// A paste is one key to the editor, which keeps the text by it.
+pub fn paste_step(
+    tui: &mut Tui,
+    paste: &term::Paste,
+    editor: &Editor,
+) -> Result<Step, Fail> {
+    let refused = match paste.text() {
+        Ok(text) => return Ok(tui.key(editor.keep_paste(text))?),
+        Err(refused) => refused,
+    };
+    let said = match refused {
+        term::Refused::Long => {
+            format!("E: the paste is over {} MiB", term::PASTE >> 20)
+        }
+        term::Refused::Text => String::from("E: the paste is not UTF-8"),
+        term::Refused::GivenUp => {
+            // The key first: it takes the row away.
+            let step = tui.key(Key::Ctrl('c'))?;
+            if matches!(step, Step::Quit(_)) {
+                return Ok(step);
+            }
+            String::from("paste given up: keys are dropped until a pause")
+        }
+    };
+    tui.notice(said);
+    tui.tick().map_err(Into::into)
 }
 
 pub fn pointer_step(
@@ -98,5 +145,25 @@ pub fn pointer_event(
         dy: point.dy.saturating_mul(3),
         dx: point.dx.saturating_mul(3),
         host_momentum: false,
+    }
+}
+
+pub const fn map(key: term::Key) -> Key {
+    match key {
+        term::Key::Char(c) => Key::Char(c),
+        term::Key::Enter => Key::Enter,
+        term::Key::ShiftEnter => Key::ShiftEnter,
+        term::Key::CtrlEnter => Key::CtrlEnter,
+        term::Key::Tab => Key::Tab,
+        term::Key::Backspace => Key::Backspace,
+        term::Key::Left => Key::Left,
+        term::Key::Right => Key::Right,
+        term::Key::Up => Key::Up,
+        term::Key::Down => Key::Down,
+        term::Key::Home => Key::Home,
+        term::Key::End => Key::End,
+        term::Key::Ctrl(c) => Key::control(c),
+        term::Key::Esc => Key::Esc,
+        term::Key::Alt(c) => Key::Alt(c),
     }
 }

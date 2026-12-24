@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::{Editor, Fail, Host, Serve, term, wake};
+use super::{Editor, Fail, Host, Serve, input::stops, term, wake};
 
 /// Input read from the terminal that the editor has not taken yet.
 pub type Ahead = VecDeque<term::Event>;
@@ -63,9 +63,8 @@ pub fn save_stop(
     if !editor.save_awaited() {
         return Ok(None);
     }
-    let stop = term::Event::Key(term::Key::Ctrl('c'));
     while let Some(event) = term::poll(0)? {
-        if event == stop {
+        if stops(&event) {
             ahead.retain(|event| *event == term::Event::Resize);
             return Ok(Some(event));
         }

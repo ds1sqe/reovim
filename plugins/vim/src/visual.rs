@@ -411,7 +411,7 @@ impl Vim {
     /// `op_yank` to take, the one the file ends with being
     /// `fixeol`'s, so a charwise selection reaching that line's NUL
     /// takes no newline where an inner line's does.
-    fn selection(&self, kind: Visual) -> Span {
+    pub(crate) fn selection(&self, kind: Visual) -> Span {
         let (lo, hi) = self.ends();
         match kind {
             // A `V` selection begins at its first line's start.
@@ -437,7 +437,7 @@ impl Vim {
 
     /// An operator over the selection, `n` being its count, which
     /// only a shift uses: `3>` shifts three times.
-    fn visual_operate(
+    pub(crate) fn visual_operate(
         &mut self,
         kind: Visual,
         op: Operator,

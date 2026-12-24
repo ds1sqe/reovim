@@ -68,6 +68,7 @@ impl Line {
             Key::Ctrl(_)
             | Key::Esc
             | Key::Alt(_)
+            | Key::Paste(_)
             | Key::ShiftEnter
             | Key::CtrlEnter => Act::Nothing,
         }

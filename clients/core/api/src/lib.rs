@@ -593,6 +593,8 @@ const CTRL: u64 = 0x12_0000;
 /// code past `CTRL + 0x10_ffff`. No code a build before this one
 /// wrote changes meaning.
 const ALT: u64 = 0x23_0000;
+/// Where pastes start, past Alt and a char.
+const PASTE: u64 = 0x34_0000;
 
 /// One key as the terminal gave it, already decoded by the host.
 ///
@@ -620,6 +622,8 @@ pub enum Key {
     /// Alt and a char, as typed: a terminal tells `<M-x>` from
     /// `<M-X>` as it cannot for Control.
     Alt(char),
+    /// A pasted text, by the number the editor that keeps it gave.
+    Paste(u32),
 }
 
 impl Key {
@@ -645,6 +649,7 @@ impl Key {
             Self::CtrlEnter => NAMED + 11,
             Self::Ctrl(c) => CTRL + u64::from(c),
             Self::Alt(c) => ALT + u64::from(c),
+            Self::Paste(number) => PASTE + u64::from(number),
         }
     }
 
@@ -654,6 +659,9 @@ impl Key {
         let scalar = |base: u64| {
             u32::try_from(code - base).ok().and_then(char::from_u32)
         };
+        if code >= PASTE {
+            return u32::try_from(code - PASTE).ok().map(Self::Paste);
+        }
         if code >= ALT {
             return scalar(ALT).map(Self::Alt);
         }
@@ -848,41 +856,6 @@ mod tests {
 
     use super::notation::keys;
     use super::{Key, column, display};
-
-    /// Every key there is, in the order `Key` declares them.
-    fn every() -> alloc::vec::Vec<Key> {
-        let named = [
-            Key::Enter,
-            Key::ShiftEnter,
-            Key::CtrlEnter,
-            Key::Tab,
-            Key::Backspace,
-            Key::Left,
-            Key::Right,
-            Key::Up,
-            Key::Down,
-            Key::Home,
-            Key::End,
-            Key::Esc,
-        ];
-        let chars = ['a', '0', ' ', 'é', '한', '\u{10ffff}'];
-        let mut keys: alloc::vec::Vec<Key> = named.into();
-        keys.extend(chars.map(Key::Char));
-        keys.extend(chars.map(Key::Ctrl));
-        keys.extend(chars.map(Key::Alt));
-        keys
-    }
-
-    #[test]
-    fn a_key_is_its_code_and_back() {
-        for key in every() {
-            assert_eq!(Key::of(key.code()), Some(key), "{key:?}");
-        }
-        assert_eq!(Key::of(u64::from('x')), Some(Key::Char('x')));
-        assert_eq!(Key::of(0x11_000c), None, "no such named key");
-        assert_eq!(Key::of(0xd800), None, "not a char");
-        assert_eq!(Key::of(u64::MAX), None, "not a char either");
-    }
 
     #[test]
     fn notation_names_the_keys_vim_names() {

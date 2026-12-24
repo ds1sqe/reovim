@@ -108,6 +108,7 @@ mod notebook;
 mod options_list;
 mod output;
 mod paging;
+mod pasting;
 mod picking;
 mod pointer;
 mod prompts;
@@ -392,6 +393,8 @@ pub struct Editor {
     messages: RefCell<reovim_client_region::messages::Stream>,
     message_seq: Cell<u64>,
     queue: RefCell<VecDeque<Input>>,
+    /// See [`Self::next_input`].
+    aside: RefCell<VecDeque<Input>>,
     window_changed: Cell<bool>,
     settling_handover: Cell<bool>,
     pointer: Cell<Option<Handle>>,
@@ -1686,9 +1689,7 @@ impl Editor {
     }
 
     fn run_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        let Some(queued) = self.queue.borrow_mut().pop_front() else {
-            return Ok(false);
-        };
+        let Some(queued) = self.next_input(ctx)? else { return Ok(false) };
         self.observed(&queued);
         if queued.origin == TYPED && !queued.released {
             self.unwritten.borrow_mut().names.clear();
@@ -1699,30 +1700,28 @@ impl Editor {
             self.pair_clear(ctx);
         }
         let result = if self.routed(ctx, queued.clone())? {
-            self.acknowledged(ctx, &queued)?;
+            self.paste_routed(ctx, &queued)?;
             self.perform_prompt(ctx)
         } else if let Some(key) = self.directory_input(&queued) {
-            self.acknowledged(ctx, &queued)?;
             self.directory_action(ctx, key)
                 .or_else(|e| self.failed_effect(ctx, "explorer", e))
         } else if let Some(action) = self.output_key(&queued)? {
-            self.acknowledged(ctx, &queued)?;
             action
                 .apply(self, ctx)
                 .or_else(|e| self.failed_effect(ctx, "listing command", e))
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
-            self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
                 .or_else(|e| self.failed_effect(ctx, "REPL command", e))
         } else {
             self.read_facts(ctx)?;
-            let effect = self.key(queued.clone());
-            self.acknowledged(ctx, &queued)?;
+            let effect = self.key(queued);
             self.performed(ctx, effect)
         };
         self.vim.borrow_mut().unfed();
-        result.map(|()| true)
+        result?;
+        self.hand_on(ctx)?;
+        Ok(true)
     }
 
     /// One effect performed as a key's is, with the clipboard after

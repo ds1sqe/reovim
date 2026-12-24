@@ -33,6 +33,7 @@ mod creating;
 mod provider;
 pub use provider::provider;
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -41,7 +42,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 
 use reovim_client_api::chrome::prompt;
 use reovim_client_api::windows::command_line;
-use reovim_client_api::{BLOCK, BLUE, GREEN, Key, NONE, window};
+use reovim_client_api::{BLOCK, BLUE, GREEN, Key, NONE, keyboard, window};
 use reovim_client_region::{Surface, count, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Event, Flags, Handle, Hash, Kind,
@@ -54,10 +55,27 @@ use reovim_text_api::text;
 /// explorer's, as nvim says it.
 const E492: &str = "E492: Not an editor command: ";
 
+/// The most letters of a paste that go to a line of the Client's, one more
+/// than it takes, so it says when there are too many.
+const LINE: usize = 4097;
+
 /// The explorer, ready for a Client to load.
 #[must_use]
 pub fn boot() -> Booted {
-    let explorer = Rc::new(Loaded::default());
+    pasting(|_| String::new())
+}
+
+/// The explorer of [`boot`], told by `line` which line goes in where a paste
+/// is typed: the first of the text that [`Key::Paste`] has the number of.
+///
+/// ```
+/// let booted = reovim_plugin_explorer::pasting(|_| "a line".into());
+/// assert_eq!(booted.drivers.len(), 1);
+/// ```
+#[must_use]
+pub fn pasting(line: impl Fn(u32) -> String + 'static) -> Booted {
+    let explorer = Loaded { pasted: Some(Box::new(line)), ..Loaded::default() };
+    let explorer = Rc::new(explorer);
     Booted { module: explorer.clone(), drivers: alloc::vec![explorer] }
 }
 
@@ -139,6 +157,8 @@ struct Explorer {
 struct Loaded {
     state: RefCell<Explorer>,
     surface: Surface,
+    /// See [`pasting`].
+    pasted: Option<Box<dyn Fn(u32) -> String>>,
     prompt: OnceCell<Rd>,
     regions: OnceCell<Rd>,
     creating: Cell<bool>,
@@ -230,14 +250,28 @@ impl Loaded {
     fn input(
         &self,
         ctx: &dyn Calls,
-        press: &reovim_client_api::keyboard::Press,
+        press: &keyboard::Press,
     ) -> Result<(), Error> {
+        let key = Key::of(press.key);
         if self.routed(ctx, press.clone())? {
-            return Ok(());
+            let line = self.line_of(key);
+            let codes = line.chars().take(LINE).map(|c| Key::Char(c).code());
+            let mut presses =
+                codes.map(|key| keyboard::Press { key, ..press.clone() });
+            return presses
+                .try_for_each(|press| self.routed(ctx, press).map(|_| ()));
         }
-        let Some(key) = Key::of(press.key) else { return Ok(()) };
+        let Some(key) = key else { return Ok(()) };
         self.state.borrow_mut().message = String::new();
         self.pressed(ctx, key)
+    }
+
+    /// The line a paste puts in; empty for any other key.
+    fn line_of(&self, key: Option<Key>) -> String {
+        match (key, &self.pasted) {
+            (Some(Key::Paste(number)), Some(line)) => line(number),
+            _ => String::new(),
+        }
     }
 
     /// A child that appeared, went or was renamed under the Container
@@ -265,8 +299,10 @@ impl Loaded {
     /// One key: the prompt's while one is open, the second half of a
     /// `gg`, or the listing's own.
     fn pressed(&self, ctx: &dyn Calls, key: Key) -> Result<(), Error> {
+        let pasted = self.line_of(Some(key));
         let mut it = self.state.borrow_mut();
-        if it.prompt.is_some() {
+        if let Some(line) = &mut it.prompt {
+            line.push_str(&pasted);
             let line = it.typed(key);
             drop(it);
             return line.map_or(Ok(()), |line| self.ran(ctx, &line));

@@ -201,7 +201,7 @@ fn child() {
         host.serve();
         let event = term::poll(1).unwrap();
         let escaped = matches!(event, Some(term::Event::Key(term::Key::Esc)));
-        crate::tui::history_tests::key(&mut tui, &mut admitted, event);
+        crate::tui::history_tests::key(&mut tui, &mut admitted, event.as_ref());
         let shown = tui.frame(80, 24).unwrap();
         crate::tui::history_tests::painted(&shown, &mut shape);
         let bytes = ops::whole(&host.own(), h).unwrap();

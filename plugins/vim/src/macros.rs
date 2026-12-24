@@ -5,6 +5,7 @@
 //! Arbitrary constructed Unicode Ctrl values are outside this spelling,
 //! not additional control characters promised to round-trip.
 
+use crate::pasted::Pasted;
 use crate::visual::again::Size;
 use crate::{Effect, Fed, Key, Kind, Mode, Pending, Register, Vim};
 use alloc::string::String;
@@ -59,11 +60,11 @@ pub struct Repeat {
     pub first: bool,
 }
 
-fn encode(keys: &[Key]) -> String {
+fn encode(keys: &[Key], pasted: &Pasted) -> String {
     let mut text = String::new();
     for &key in keys {
         let c = match key {
-            Key::Char(c @ '\u{e000}'..='\u{e00a}') => {
+            Key::Char(c @ '\u{e000}'..='\u{e00c}') => {
                 text.push('\u{e00a}');
                 c
             }
@@ -85,6 +86,12 @@ fn encode(keys: &[Key]) -> String {
             Key::Alt(c) => {
                 text.push('\u{e007}');
                 c
+            }
+            Key::Paste(number) => {
+                let kept = pasted.text(number).unwrap_or_default();
+                text.push('\u{e00b}');
+                escape(&kept, &mut text);
+                '\u{e00c}'
             }
         };
         text.push(c);
@@ -134,7 +141,28 @@ fn operator_end(keys: &[Key]) -> usize {
     }
 }
 
-fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
+/// A paste in a register: its text, no char of which ends it.
+fn escape(pasted: &str, text: &mut String) {
+    for c in pasted.chars() {
+        if matches!(c, '\u{e000}'..='\u{e00c}') {
+            text.push('\u{e00a}');
+        }
+        text.push(c);
+    }
+}
+
+fn unescaped(chars: &mut impl Iterator<Item = char>) -> String {
+    let mut text = String::new();
+    while let Some(c) = chars.next().filter(|&c| c != '\u{e00c}') {
+        text.push(if c == '\u{e00a}' { chars.next().unwrap_or(c) } else { c });
+    }
+    text
+}
+
+fn decode(
+    mut chars: impl Iterator<Item = char>,
+    pasted: &mut Pasted,
+) -> Vec<Key> {
     let mut keys = Vec::new();
     while keys.len() < BUDGET + 1 {
         let Some(c) = chars.next() else { break };
@@ -154,6 +182,7 @@ fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
             '\u{e009}' => Key::CtrlEnter,
             '\u{e007}' => chars.next().map_or(Key::Char(c), Key::Alt),
             '\u{e00a}' => Key::Char(chars.next().unwrap_or(c)),
+            '\u{e00b}' => pasted.keep(&unescaped(&mut chars)),
             '\0' | '\u{1c}'..='\u{1f}' => {
                 Key::Ctrl(char::from_u32(u32::from(c) + 64).unwrap())
             }
@@ -206,7 +235,7 @@ impl Vim {
     pub fn recorded_keys(&mut self, name: char, keys: &[u64]) {
         let keys =
             keys.iter().filter_map(|code| Key::of(*code)).collect::<Vec<_>>();
-        let text = encode(&keys);
+        let text = encode(&keys, &self.pasted);
         let taken = Register { text, kind: Kind::Char };
         if name.is_ascii_uppercase() {
             self.append(name.to_ascii_lowercase(), &taken);
@@ -243,7 +272,8 @@ impl Vim {
         } else {
             ("", "", "")
         };
-        let keys = decode(head.chars().chain(text.chars()).chain(tail.chars()));
+        let chars = head.chars().chain(text.chars()).chain(tail.chars());
+        let keys = decode(chars, &mut self.pasted);
         let len = keys.len().saturating_mul(count).min(BUDGET + 1);
         let keys = keys.iter().copied().cycle().take(len).collect::<Vec<_>>();
         Effect::Fed(Fed { keys: crate::coded(&keys), repeat: false })
@@ -374,6 +404,26 @@ mod tests {
     use reovim_client_api::origin::{FED, TYPED};
 
     use crate::{Effect, Fed, Key, Vim, coded, tapped};
+
+    fn encode(keys: &[Key]) -> String {
+        super::encode(keys, &Pasted::default())
+    }
+
+    fn decode(chars: impl Iterator<Item = char>) -> Vec<Key> {
+        super::decode(chars, &mut Pasted::default())
+    }
+
+    #[test]
+    fn a_paste_in_a_register_is_text_again_and_ends_where_it_ended() {
+        let mut pasted = Pasted::default();
+        let text = "a\u{1b}\u{e00c}\u{e00a}\n\u{e000}";
+        let keys = [Key::Char('i'), pasted.keep(text), Key::Esc];
+        let register = super::encode(&keys, &pasted);
+        let mut other = Pasted::default();
+        let again = super::decode(register.chars(), &mut other);
+        assert_eq!(again, [Key::Char('i'), other.keep(text), Key::Esc]);
+        assert_eq!(again.len(), 3);
+    }
 
     /// The keys a run answers with, as the record spells them.
     fn replayed(keys: &[Key]) -> Effect {

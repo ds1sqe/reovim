@@ -562,6 +562,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// A cooked terminal's Ctrl-C can interrupt just the current command.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Whether the mouse and marked pastes were asked for.
+static CAPTURED: AtomicBool = AtomicBool::new(false);
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 static INSTALLED: Once = Once::new();
 static CATCHING: Once = Once::new();
@@ -620,22 +622,23 @@ pub fn leave() -> Result<(), Error> {
         return Ok(());
     }
     let stopped = input::stop();
-    let pointer = capture_pointer(false);
+    let captured = capture(false);
     let screen = screen(b"\x1b[<u\x1b[?25h\x1b[0 q\x1b[?1049l");
     let mode = terminal::disable_raw_mode();
     stopped?;
-    pointer?;
+    captured?;
     screen?;
     mode?;
     Ok(())
 }
 
-pub fn capture_pointer(enabled: bool) -> Result<(), Error> {
+pub fn capture(enabled: bool) -> Result<(), Error> {
     let bytes = if enabled {
-        b"\x1b[?1002h\x1b[?1006h"
+        b"\x1b[?1002h\x1b[?1006h\x1b[?2004h"
     } else {
-        b"\x1b[?1006l\x1b[?1002l"
+        b"\x1b[?2004l\x1b[?1006l\x1b[?1002l"
     };
+    CAPTURED.store(enabled, Ordering::Relaxed);
     screen(bytes).map_err(Into::into)
 }
 
@@ -813,9 +816,11 @@ fn poll_with(
         return Ok(None);
     }
     if SUSPEND.swap(false, Ordering::Relaxed) {
+        let captured = CAPTURED.load(Ordering::Relaxed);
         leave()?;
         sig::pause()?;
         enter()?;
+        captured.then(|| capture(true)).transpose()?;
         return Ok(Some(Event::Resize));
     }
     input::poll(ms, wake)

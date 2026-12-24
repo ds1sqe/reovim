@@ -33,6 +33,7 @@ mod motion;
 mod object;
 mod operator;
 mod paging;
+mod pasted;
 pub use paging::{PageWant, Paging, PreparedPage};
 mod raw;
 pub use raw::NOT_UTF8;
@@ -641,6 +642,7 @@ struct BufferState {
 #[derive(Debug, Default)]
 pub struct Vim {
     macros: macros::Macros,
+    pasted: pasted::Pasted,
     bell: bool,
     // One stay.
     global: global::Global,
@@ -1470,9 +1472,11 @@ impl Vim {
             Key::Home => Outcome::Home,
             Key::End => Outcome::End,
             Key::Esc => Outcome::Leave,
-            Key::Ctrl(_) | Key::Alt(_) | Key::ShiftEnter | Key::CtrlEnter => {
-                Outcome::Nothing
-            }
+            Key::Ctrl(_)
+            | Key::Alt(_)
+            | Key::Paste(_)
+            | Key::ShiftEnter
+            | Key::CtrlEnter => Outcome::Nothing,
         };
         self.inserted(outcome)
     }
@@ -2392,12 +2396,11 @@ impl Vim {
         if let Some(effect) = self.paged_key(key) {
             return effect;
         }
-        if matches!(self.mode, Mode::Insert | Mode::Replace)
-            && let Some(outcome) = self.normal_prefix(key)
-        {
+        let typing = matches!(self.mode, Mode::Insert | Mode::Replace);
+        if typing && let Some(outcome) = self.normal_prefix(key) {
             return self.acted_by(key, Some(outcome));
         }
-        if self.scripted && matches!(self.mode, Mode::Insert | Mode::Replace) {
+        if self.scripted && typing && !matches!(key, Key::Paste(_)) {
             self.resolving = Some(key);
             return self.taken.clone().map_or(Effect::Nothing, Effect::Resolve);
         }
@@ -2438,6 +2441,7 @@ impl Vim {
         // is still Normal here, so its own delete does not.
         let typed = matches!(self.mode, Mode::Insert | Mode::Replace);
         let effect = match self.mode {
+            _ if let Key::Paste(number) = key => self.put_pasted(number),
             Mode::Normal => self.normal(key),
             Mode::Insert | Mode::Replace => match decision {
                 Some(outcome) => self.inserted(outcome),

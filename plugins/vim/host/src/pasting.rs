@@ -1,0 +1,106 @@
+//! A paste in the queue of keys: when it is its turn, and the line it is
+//! put on.
+
+use reovim_client_api::Key;
+
+use super::{Calls, Editor, Error, Input, ROOT, String, TYPED, cell, ops};
+
+/// The most letters of a paste that go to a line, one more than any takes,
+/// so it says when there are too many.
+const LINE: usize = 4097;
+
+/// The number of the paste `input` is, when it is one.
+fn paste(input: &Input) -> Option<u32> {
+    match Key::of(input.press.key) {
+        Some(Key::Paste(number)) => Some(number),
+        _ => None,
+    }
+}
+
+impl Editor {
+    /// Keep `text`, which a terminal pasted, and give the key that puts it
+    /// in; see `Vim::pasted`.
+    pub fn keep_paste(&self, text: &str) -> Key {
+        self.vim.borrow_mut().pasted(text)
+    }
+
+    /// The next input to run. A paste typed behind half a command is laid
+    /// aside until the command has ended, in whichever window that is.
+    ///
+    /// The window counts the keys taken from the front of what it has, and
+    /// gives the rest to the next one: each is counted as it is taken.
+    pub(super) fn next_input(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<Option<Input>, Error> {
+        if self.vim.borrow().awaits_key() {
+            self.lay_aside(ctx)?;
+        } else if let Some(input) = self.aside.borrow_mut().pop_front() {
+            return Ok(Some(input));
+        }
+        let next = self.queue.borrow_mut().pop_front();
+        if let Some(input) = &next {
+            self.acknowledged(ctx, input)?;
+        }
+        Ok(next)
+    }
+
+    /// Take the pastes at the front of the queue.
+    fn lay_aside(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let pasted =
+            |input: &&Input| input.origin == TYPED && paste(input).is_some();
+        let mut queue = self.queue.borrow_mut();
+        let count = queue.iter().take_while(pasted).count();
+        let rest = queue.split_off(count);
+        let taken = core::mem::replace(&mut *queue, rest);
+        drop(queue);
+        taken.into_iter().try_for_each(|input| {
+            self.acknowledged(ctx, &input)?;
+            self.aside.borrow_mut().push_back(input);
+            Ok(())
+        })
+    }
+
+    /// What was laid aside, typed again where the command that ended left
+    /// for a Plugin that is not Vim: the Editor does not run there.
+    pub(super) fn hand_on(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let none = self.aside.borrow().is_empty();
+        if none || self.vim.borrow().awaits_key() {
+            return Ok(());
+        }
+        let stay = self.stay()?;
+        if self.active_context(ctx, &stay)? {
+            return Ok(());
+        }
+        let keyboard = cell::resolve(ctx, ROOT, "/self/dev/input/keyboard")?;
+        let aside = core::mem::take(&mut *self.aside.borrow_mut());
+        aside.into_iter().try_for_each(|input| {
+            let code = input.press.key.to_le_bytes().to_vec();
+            ops::put(ctx, keyboard, code).map(|_| ())
+        })
+    }
+
+    /// The first line of the paste `number`, for a line that takes typed
+    /// letters. Empty where the text is no longer kept.
+    #[must_use]
+    pub fn pasted_line(&self, number: u32) -> String {
+        let text = self.vim.borrow().pasted_text(number).unwrap_or_default();
+        text.split('\n').next().unwrap_or_default().into()
+    }
+
+    /// The first line of a paste, each char as if typed on the line that
+    /// took `input`. Nothing in it ends the line or runs it.
+    pub(super) fn paste_routed(
+        &self,
+        ctx: &dyn Calls,
+        input: &Input,
+    ) -> Result<(), Error> {
+        let Some(number) = paste(input) else { return Ok(()) };
+        for c in self.pasted_line(number).chars().take(LINE) {
+            let mut input = input.clone();
+            input.press.key = Key::Char(c).code();
+            self.routed(ctx, input)?;
+        }
+        Ok(())
+    }
+}

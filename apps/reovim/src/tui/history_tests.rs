@@ -43,8 +43,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn before_background(event: Option<term::Event>) {
-    if event != Some(term::Event::Key(term::Key::Char('j'))) {
+pub(super) fn before_background(event: Option<&term::Event>) {
+    if event != Some(&term::Event::Key(term::Key::Char('j'))) {
         return;
     }
     REMOTE.with_borrow_mut(|observer| {
@@ -283,7 +283,7 @@ fn paste_child() {
     while admitted.len() < 8194 {
         assert!(Instant::now() < end, "paste stalled at {}", admitted.len());
         let event = super::terminal_input(true, 1, None).unwrap();
-        key(&mut app.tui, &mut admitted, event);
+        key(&mut app.tui, &mut admitted, event.as_ref());
     }
     let expected = format!("{}before\n", "p".repeat(8192));
     assert_eq!(source(&app).0, expected.as_bytes());
@@ -623,7 +623,7 @@ fn child() {
             &mut |admit| Ok(super::terminal_input(admit, 1, None)?),
         )
         .unwrap_or_else(|error| panic!("{error}"));
-        let step = key(&mut app.tui, &mut admitted, event);
+        let step = key(&mut app.tui, &mut admitted, event.as_ref());
         if step == Step::Changed {
             paint(&mut app.tui, &mut shape);
         }
@@ -677,9 +677,9 @@ fn release(control: &mut UnixStream, rig: &Rig) {
 pub fn key(
     tui: &mut Tui,
     admitted: &mut Vec<Key>,
-    event: Option<term::Event>,
+    event: Option<&term::Event>,
 ) -> Step {
-    if let Some(term::Event::Key(key)) = event {
+    if let Some(&term::Event::Key(key)) = event {
         let key = super::map(key);
         admitted.push(key);
         return tui.key(key).unwrap();

@@ -8,7 +8,12 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::Error;
-use crate::term::{Event, Key, Pointer};
+use crate::term::{Event, Key, Paste, Pointer};
+
+#[path = "pasting.rs"]
+mod pasting;
+
+use pasting::Pasting;
 
 pub(super) const ESC_WAIT: Duration = Duration::from_millis(10);
 /// `ESC [` and `ESC O` begin a sequence, and are Alt and a letter too. A
@@ -32,6 +37,8 @@ pub(super) struct Decoder {
     quiet: Option<Instant>,
     /// When the Escape came that was the last key, if it stood alone.
     escaped: Option<Instant>,
+    /// The paste under way, whose bytes are text and never keys.
+    pasting: Option<Pasting>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +52,7 @@ enum Token {
     Legacy(KeyEvent),
     Escape,
     Evidence(bool),
+    Paste,
 }
 
 impl Decoder {
@@ -56,6 +64,7 @@ impl Decoder {
             explicit_alt: false,
             quiet: None,
             escaped: None,
+            pasting: None,
         }
     }
 
@@ -97,7 +106,31 @@ impl Decoder {
             put(self, 27, at);
         }
         self.quiet = Some(at);
-        bytes.iter().try_for_each(|byte| push(self, *byte, at, emit))
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            rest = self.next(rest, at, emit)?;
+        }
+        Ok(())
+    }
+
+    /// Take all `bytes` a paste under way has, or else one; the rest.
+    fn next<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        at: Instant,
+        emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
+    ) -> Result<&'a [u8], Error> {
+        let Some(pasting) = &mut self.pasting else {
+            let (first, rest) = bytes.split_at(bytes.len().min(1));
+            first.iter().try_for_each(|byte| push(self, *byte, at, emit))?;
+            return Ok(rest);
+        };
+        let taken = pasting.take(bytes, at);
+        if taken.over {
+            self.pasting = None;
+        }
+        taken.event.map_or(Ok(()), |event| emit(event, at))?;
+        Ok(taken.rest)
     }
 }
 
@@ -200,6 +233,7 @@ fn deliver(
             legacy(event, decoder.explicit_alt, at, emit)?;
         }
         Token::Evidence(explicit) => decoder.explicit_alt |= explicit,
+        Token::Paste => decoder.pasting = Some(Pasting::new(now)),
         Token::Skip | Token::Broken => {}
     }
     decoder.used = 0;
@@ -447,6 +481,7 @@ fn tilde(params: &str) -> Result<Token, Error> {
     let key = match code {
         1 | 7 => KeyCode::Home,
         4 | 8 => KeyCode::End,
+        200 => return Ok(Token::Paste),
         _ => return Ok(Token::Skip),
     };
     Ok(Token::Key(KeyEvent::from(key)))
@@ -490,3 +525,7 @@ fn encoded_code(code: u32) -> Option<KeyCode> {
 #[cfg(test)]
 #[path = "decoder_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pasting_tests.rs"]
+mod pasting_tests;

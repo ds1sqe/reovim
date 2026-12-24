@@ -68,6 +68,24 @@ fn create_uses_minibuffer_and_selects_the_file_and_directory() {
     assert_eq!(listing_frame(&mut tui).lines, ["../"]);
 }
 
+/// A paste goes in where a name or a command is typed. In the listing,
+/// where a letter is a command, it is nothing.
+#[test]
+fn a_paste_goes_to_the_line_that_takes_letters() {
+    let (rig, _host, mut tui) = creation_scene("pasted");
+    let before = listing_frame(&mut tui).lines;
+    press(&mut tui, Key::Paste(1));
+    assert_eq!(listing_frame(&mut tui).lines, before);
+    reovim_rig::typed(&mut tui, "a");
+    press(&mut tui, Key::Paste(2));
+    assert_eq!(frame(&mut tui).lines.last().unwrap(), "Create: pasted 2");
+    reovim_rig::typed(&mut tui, "x<CR>");
+    assert_eq!(std::fs::read(rig.dir().join("work/pasted 2x")).unwrap(), b"");
+    reovim_rig::typed(&mut tui, ":n");
+    press(&mut tui, Key::Paste(3));
+    assert!(frame(&mut tui).status.ends_with(":npasted 3"));
+}
+
 #[test]
 fn existing_and_invalid_names_notify_without_changing_the_selection() {
     let (rig, host, mut tui) = creation_scene("create-refused");
@@ -154,7 +172,9 @@ fn table(seen: &Seen) -> Table {
     let seen = seen.clone();
     Box::new(move |want| match want {
         Want::Container => {
-            Some((String::from("explorer"), reovim_plugin_explorer::boot()))
+            let line = |number| format!("pasted {number}");
+            let explorer = reovim_plugin_explorer::pasting(line);
+            Some((String::from("explorer"), explorer))
         }
         Want::Cell => {
             Some((String::from("stub"), Stub::booted(&seen, "-- STUB --")))

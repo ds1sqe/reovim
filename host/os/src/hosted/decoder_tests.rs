@@ -256,7 +256,7 @@ const KNOWN: [(&[u8], usize); 27] = [
     (b"\x1b[<65;12;7M", 1),
     (b"\x1b[I", 0),
     (b"\x1b[O", 0),
-    (b"\x1b[200~", 0),
+    (b"\x1b[200~x\x1b[201~", 1),
     (b"\x1b[201~", 0),
     (b"\x1bOP", 0),
     (b"\x1bO5P", 0),
@@ -314,7 +314,7 @@ fn the_rest_of_a_sequence_is_known_behind_an_escape_already_given() {
         b"[15;5~",
         b"[<0;12;7M",
         b"[<0;12;7m",
-        b"[200~dd",
+        b"[200~dd\x1b[201~",
         b"[B\x1b[B",
     ] {
         let mut want = alloc::vec![Event::Key(Key::Esc)];
@@ -371,7 +371,7 @@ fn what_is_no_key_is_dropped_alone() {
 #[test]
 fn half_a_sequence_ends_where_another_key_begins() {
     let at = Instant::now();
-    let up = Event::Key(Key::Up);
+    let up = || Event::Key(Key::Up);
     for half in [&b"\x1b[1;"[..], b"\x1b[<0;1", b"\x1bO5", b"\xe2\x82"] {
         for (next, key) in [
             (&b"\x1b[A"[..], Key::Up),
@@ -380,12 +380,13 @@ fn half_a_sequence_ends_where_another_key_begins() {
             ("é".as_bytes(), Key::Char('é')),
         ] {
             let bytes = [half, next, b"\x1b[A"].concat();
-            assert_eq!(whole(&bytes, at), [Event::Key(key), up], "{bytes:?}");
+            let events = [Event::Key(key), up()];
+            assert_eq!(whole(&bytes, at), events, "{bytes:?}");
         }
     }
-    let [esc, x] = [Key::Esc, Key::Char('x')].map(Event::Key);
-    assert_eq!(whole(b"\x1b\xffx", at), [esc, x]);
-    assert_eq!(whole(b"\x1b\xc3x", at), [esc, x]);
+    let keys = [Key::Esc, Key::Char('x')];
+    assert_eq!(whole(b"\x1b\xffx", at), keys.map(Event::Key));
+    assert_eq!(whole(b"\x1b\xc3x", at), keys.map(Event::Key));
 }
 
 /// Alt and `[` or `O` begin a sequence too: with nothing behind them for
@@ -395,10 +396,10 @@ fn alt_and_a_letter_that_begins_a_sequence_is_a_key_in_the_end() {
     let at = Instant::now();
     for c in ['[', 'O'] {
         let typed = [27, u8::try_from(c).unwrap()];
-        let alt = Event::Key(Key::Alt(c));
-        assert_eq!(whole(&typed, at), [alt]);
+        let alt = || Event::Key(Key::Alt(c));
+        assert_eq!(whole(&typed, at), [alt()]);
         let ctrl = [&typed[..], b"\x03"].concat();
-        assert_eq!(whole(&ctrl, at), [alt, Event::Key(Key::Ctrl('c'))]);
+        assert_eq!(whole(&ctrl, at), [alt(), Event::Key(Key::Ctrl('c'))]);
         // A terminal that tells Alt by itself sent an Escape and `c`.
         let told = [&b"\x1b[?1u"[..], &typed].concat();
         let keys = [Key::Esc, Key::Char(c)].map(Event::Key);

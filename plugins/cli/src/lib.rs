@@ -29,6 +29,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -51,7 +52,20 @@ use reovim_text_api::text;
 /// The cli buffer, ready for a Client to load.
 #[must_use]
 pub fn boot() -> Booted {
-    let cli = Rc::new(Loaded::default());
+    pasting(|_| String::new())
+}
+
+/// The cli buffer of [`boot`], told by `line` which line goes in where a paste
+/// is typed: the first of the text that [`Key::Paste`] has the number of.
+///
+/// ```
+/// let booted = reovim_plugin_cli::pasting(|_| "a line".into());
+/// assert_eq!(booted.drivers.len(), 1);
+/// ```
+#[must_use]
+pub fn pasting(line: impl Fn(u32) -> String + 'static) -> Booted {
+    let cli = Loaded { pasted: Some(Box::new(line)), ..Loaded::default() };
+    let cli = Rc::new(cli);
     Booted { module: cli.clone(), drivers: alloc::vec![cli] }
 }
 
@@ -102,6 +116,8 @@ struct Loaded {
     env: Store,
     state: RefCell<Cli>,
     surface: Surface,
+    /// See [`pasting`].
+    pasted: Option<Box<dyn Fn(u32) -> String>>,
     view: OnceCell<Rd>,
     cells: cell::Cells,
     messages: reovim_client_region::messages::Stream,
@@ -266,6 +282,11 @@ impl Loaded {
     fn pressed(&self, ctx: &dyn Calls, key: Key) -> Result<(), Error> {
         if self.state.borrow().leaving {
             return Ok(());
+        }
+        if let Key::Paste(number) = key {
+            let line = self.pasted.as_ref().map(|line| line(number));
+            let mut chars = line.iter().flat_map(|line| line.chars());
+            return chars.try_for_each(|c| self.pressed(ctx, Key::Char(c)));
         }
         let act = self.state.borrow_mut().line.key(key);
         match act {
