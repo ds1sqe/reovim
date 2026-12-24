@@ -39,8 +39,8 @@ mod services;
 use services::Services;
 mod typed;
 use typed::{
-    Ahead, Drawing, Said, command_waits, pending_input, read_before, save_stop,
-    terminal_input,
+    Ahead, Drawing, Said, command_waits, painted, pending_input, read_before,
+    save_stop, terminal_input,
 };
 
 /// Poll input before background work. The bare form also serves peers.
@@ -689,7 +689,7 @@ fn draw(
     });
     observed(host, Stage::Handoff, start, result.is_err());
     result?;
-    editor.frame_painted(!queued.iter().any(typed::typed));
+    painted(queued, editor, &frame);
     crate::startup::finish();
     host.observe_startup(None);
     if let Some(traced) = traced {

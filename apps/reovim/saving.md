@@ -128,8 +128,8 @@ which `cat /self/vim/options/upstream` reads.
   `written over edits elsewhere: u shows them`, unless you have been back to
   that text. `:wq`, `:x`, `ZZ` and `:wqa` save, say it and stay this once, as
   the disk no longer has the other text; the same command again leaves.
-  So does `:q` typed behind the save before that row was shown. `:q!`, `:qa!`
-  and `ZQ` always leave.
+  So does `:q` typed behind the save before that row was shown. `:q!`, `:qa!`,
+  `ZQ` and `:cq` always leave.
 
 These two can meet: you `follow`, and an editor with `keep` still shows older
 text. Its next edit goes over what you typed and saved, and your window shows

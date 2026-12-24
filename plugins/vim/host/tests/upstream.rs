@@ -56,6 +56,12 @@ impl Side {
         }
     }
 
+    /// What the terminal does with a frame.
+    fn paint(&mut self, run: bool) {
+        let last = reovim_rig::status(&mut self.tui);
+        self.editor.frame_painted(&last, run);
+    }
+
     fn shows(&self) -> (String, String) {
         (self.editor.text(), self.editor.message())
     }
@@ -573,20 +579,20 @@ fn a_quit_typed_after_the_row_was_painted_leaves_at_once() {
     assert!(!mine.editor.row_unpainted());
     mine.go("oM<Esc>:w<CR>");
     assert!(mine.editor.row_unpainted());
-    mine.editor.frame_painted(true);
+    mine.paint(true);
     assert!(!mine.editor.row_unpainted());
     assert!(mine.leaves(":q<CR>"));
 
     // Read before the row was painted, and given to the editor after.
     let (_rig, mut mine, _theirs) = saved_there("ahead");
     mine.go("oM<Esc>:w<CR>");
-    mine.editor.frame_painted(false);
+    mine.paint(false);
     assert!(!mine.leaves(":q<CR>"));
 
     // The line of a command hides the row.
     let (_rig, mut mine, _theirs) = saved_there("hidden");
     mine.go("oM<Esc>:w<CR>:");
-    mine.editor.frame_painted(true);
+    mine.paint(true);
     assert!(!mine.leaves("q<CR>"));
 }
 

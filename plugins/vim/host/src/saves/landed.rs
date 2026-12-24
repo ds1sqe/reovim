@@ -111,22 +111,22 @@ impl Editor {
         !over.edits.is_empty() && !over.painted
     }
 
-    /// The terminal has the frame. `run` tells that the editor was given
-    /// each key read before it: a quit typed later leaves at once.
+    /// The terminal has a frame with this `last` row, which can show a
+    /// message longer than the editor has it. `run` tells that the editor
+    /// was given each key read before the frame: a quit typed later
+    /// leaves at once.
     ///
     /// ```
     /// let editor = reovim_plugin_vim_host::Editor::new();
-    /// editor.frame_painted(true);
+    /// editor.frame_painted("written", true);
     /// ```
-    pub fn frame_painted(&self, run: bool) {
+    pub fn frame_painted(&self, last: &str, run: bool) {
         if self.unwritten.borrow().over.edits.is_empty() {
             return;
         }
         let idle = self.queue.borrow().is_empty() && self.nothing_waits();
-        let open = self.vim.borrow().line_open();
-        let said = self.message();
         let over = &mut self.unwritten.borrow_mut().over;
-        over.painted |= !open && said == over.row;
+        over.painted |= last.contains(&*over.row);
         if over.painted && run && idle {
             over.edits.clear();
         }

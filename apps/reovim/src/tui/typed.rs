@@ -9,7 +9,7 @@ use reovim_client::Fault;
 
 use crate::remote::{LONG, SILENT, leave};
 
-use super::{Editor, Fail, Host, Serve, input::stops, term, wake};
+use super::{Editor, Fail, Frame, Host, Serve, input::stops, term, wake};
 
 /// Input read from the terminal that the editor has not taken yet.
 pub type Ahead = VecDeque<term::Event>;
@@ -212,7 +212,15 @@ fn read_typed(ahead: &mut Ahead) -> Result<(), Fail> {
     Ok(())
 }
 
-pub const fn typed(event: &term::Event) -> bool {
+/// Tell the editor what the last row of the painted `frame` says.
+pub fn painted(ahead: &Ahead, editor: &Editor, frame: &Frame) {
+    // A bar of its own is the last line, and no status row stands below.
+    let own = frame.lines.last().filter(|_| frame.status.is_empty());
+    let last = own.unwrap_or(&frame.status);
+    editor.frame_painted(last, !ahead.iter().any(typed));
+}
+
+const fn typed(event: &term::Event) -> bool {
     matches!(event, term::Event::Key(_) | term::Event::Paste(_))
 }
 
