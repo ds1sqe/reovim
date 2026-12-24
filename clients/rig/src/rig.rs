@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reovim_client::{Carrier, Client, Clip, Fault, Host, Rvm, bin};
 use reovim_host::{clock, mem};
@@ -204,7 +205,12 @@ impl Rig {
     /// The three constructors in one; `held` is the limit the text
     /// Module is given, `None` being the Module's own.
     fn built(test: &str, limits: Limits, held: Option<usize>) -> Self {
-        let name = format!("reovim-rig-{}-{test}", std::process::id());
+        // Tests run side by side, and two may give one name: each has its
+        // own files all the same.
+        static BUILT: AtomicUsize = AtomicUsize::new(0);
+        let (id, nth) =
+            (std::process::id(), BUILT.fetch_add(1, Ordering::Relaxed));
+        let name = format!("reovim-rig-{id}-{nth}-{test}");
         let dir = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let kernel = Kernel::new(clock::now, heap, limits);
