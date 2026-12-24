@@ -104,7 +104,12 @@ fn shutdown(reader: Reader) -> Result<(), Error> {
         return Err(Error::Io);
     }
     let joined = reader.thread.join().map_err(|_| Error::Io)?;
-    notified.and(joined)
+    // A reader that saw the flag first has ended as asked, and dropped its
+    // side of the wake-up. One whose terminal went away had ended by itself.
+    if reader.shared.closed.load(Ordering::Acquire) {
+        return notified.and(joined);
+    }
+    joined
 }
 
 fn run(

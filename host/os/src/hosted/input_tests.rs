@@ -162,6 +162,34 @@ fn shutdown_wakes_a_reader_with_no_input_and_releases_its_thread() {
     }
 }
 
+/// Input can wake the reader between the flag and the wake-up, which then
+/// finds nobody.
+#[test]
+fn a_reader_that_ends_before_its_wake_up_shuts_down_cleanly() {
+    for waiting in ["x", "\x1b", "\x1b[1;", &"x".repeat(EVENTS * 2)] {
+        let (reader, mut writer) = pipe();
+        reader.stop.store(true, Ordering::Release);
+        writer.write_all(waiting.as_bytes()).unwrap();
+        ended(&reader);
+        shutdown(reader).unwrap();
+    }
+}
+
+#[test]
+fn shutdown_ends_a_reader_that_holds_half_a_sequence() {
+    for half in [&b"\x1b"[..], b"\x1b[", b"\x1b[1;", b"\x1b[<0;1", b"\xc3"] {
+        // Some kernels count consumed bytes in Unix socket FIONREAD.
+        let (input, mut writer) = std::io::pipe().unwrap();
+        let fd: OwnedFd = input.try_clone().unwrap().into();
+        let reader = spawn(File::from(fd), (80, 24)).unwrap();
+        writer.write_all(half).unwrap();
+        while rustix::io::ioctl_fionread(&input).unwrap() > 0 {
+            std::thread::yield_now();
+        }
+        shutdown(reader).unwrap();
+    }
+}
+
 #[test]
 fn eof_and_read_error_are_distinct_from_a_live_empty_fifo() {
     let (reader, writer) = pipe();
