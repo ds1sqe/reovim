@@ -127,14 +127,13 @@ impl Editor {
 
     fn copy_source(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         name: &str,
         dest: Destination,
         source: Rd,
     ) -> Result<bool, Error> {
         let stay = self.stay()?;
-        let status = draft::Call(&mut ctx, stay.h).status()?;
-        if stay.stale.get() || status.error == "Stale" {
+        if self.refused(ctx)? {
             self.warn_stale(ctx, None)?;
             return Ok(false);
         }

@@ -1,8 +1,8 @@
 //! File commands use the draft's guarded source refresh.
 
 use super::{
-    Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, String, draft_source,
-    ops,
+    Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, STALE, String,
+    draft_source, ops,
 };
 use alloc::{format, string::ToString};
 use core::fmt::Write as _;
@@ -14,12 +14,13 @@ const PENDING: &str = "Cannot discard while a flush or save is pending";
 
 impl Editor {
     /// Whether no edit is open that a flush would cut in two.
-    pub(crate) fn between_edits(&self) -> Result<bool, Error> {
+    pub(crate) fn between_edits(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let warned = self.warned(ctx)?;
         let state = self.vim.borrow().state();
         let insert =
             matches!(Mode::of(state.mode), Mode::Insert | Mode::Replace);
         Ok(!insert
-            && !self.stay()?.stale.get()
+            && !warned
             && state.waiting == 0
             && self.pair_pending.get().is_none()
             && self.history.borrow().is_none())
@@ -250,12 +251,14 @@ impl Editor {
             let result = self.edit_view(ctx, bang, original, &view);
             return self.edit_failed(ctx, Some(view.source), result);
         }
+        let external =
+            ops::info(ctx, stay.draft)?.apis.contains(&outside::hash());
         let source = self.vim.borrow().source();
-        let Some(source) = source.filter(|_| !stay.stale.get()) else {
+        let Some(file) = source.filter(|_| external) else {
             return self.reload(ctx, bang);
         };
-        if !ops::info(ctx, stay.draft)?.apis.contains(&outside::hash()) {
-            return self.reload(ctx, bang);
+        if !bang && self.refused(ctx)? {
+            return self.reload(ctx, false);
         }
         let modified = dirty(ctx, stay.h)?;
         if modified && !bang {
@@ -263,8 +266,49 @@ impl Editor {
             return Ok(());
         }
         let again = || self.refresh_file(ctx, stay.draft, stay.h, modified);
-        let result = self.with_room(ctx, source, again);
-        self.edit_failed(ctx, Some(source), result)
+        let mut result = self.with_room(ctx, file, again);
+        // A file read from the disk in pages has no refresh of its own.
+        let paged = result == Err(Error::Unsupported);
+        if paged || bang && result == Err(Error::Stale) {
+            result = self.load_shared(ctx, stay.draft, file);
+        } else if bang && result.is_ok() && self.refused(ctx)? {
+            // The shared text came back to this one: only the mark is left.
+            result = self.reload(ctx, true);
+        }
+        self.edit_failed(ctx, Some(file), result)
+    }
+
+    /// The file is loaded over the shared text, whatever this window
+    /// shows. Old bytes that are gone leave no text to show before.
+    fn load_shared(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        source: Rd,
+    ) -> Result<(), Error> {
+        let buffer = over(ctx, draft)?;
+        let lost = source_lost(ctx, buffer)?;
+        if !lost {
+            self.reload(ctx, true)?;
+        }
+        let head = (!lost).then_some(self.handle()?);
+        let file = (buffer, source);
+        self.with_room(ctx, source, || load_source(ctx, file, head))?;
+        self.reload(ctx, true)
+    }
+
+    /// Whether the draft refused an edit, or refuses any, as the shared
+    /// text went on without it. A reload or `:w!` ends that.
+    pub(super) fn refused(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
+        let status = draft::Call(&mut ctx, self.handle()?).status()?;
+        Ok(status.error == STALE)
+    }
+
+    /// Whether W12 stands for what the draft refuses now.
+    pub(super) fn warned(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let warned = self.stay()?.warned.get() && self.refused(ctx)?;
+        self.stay()?.warned.set(warned);
+        Ok(warned)
     }
 
     fn edit_failed(
@@ -314,15 +358,17 @@ impl Editor {
         view: &outside::Mount,
     ) -> Result<(), Error> {
         let stay = self.stay()?;
-        let modified = dirty(ctx, stay.h)?;
+        let mut modified = dirty(ctx, stay.h)?;
         // The draft answers here; only then is the Kernel asked.
-        let stale = stay.stale.get();
-        if !stale && self.edit_refused(ctx, stay.draft, modified && !bang)? {
+        let refused = self.refused(ctx)?;
+        if !refused && self.edit_refused(ctx, stay.draft, modified && !bang)? {
             return Ok(());
         }
+        let stale = refused || bang && behind(ctx, view.buffer, stay.h, true)?;
         let lost = source_lost(ctx, view.buffer)?;
         if stale && !lost {
-            return self.reload(ctx, bang);
+            self.reload(ctx, bang)?;
+            modified = dirty(ctx, stay.h)?;
         }
         if stale && self.edit_refused(ctx, stay.draft, modified && !bang)? {
             return Ok(());
@@ -339,7 +385,7 @@ impl Editor {
         if clean && !changed {
             return Ok(());
         }
-        if changed || lost {
+        if changed || lost || stale {
             // Old bytes that cannot be read leave no text to compare, so
             // the file is loaded over whatever head the Buffer has now.
             let head = (!lost).then_some(stay.h);
@@ -358,6 +404,9 @@ impl Editor {
     ) -> Result<(), Error> {
         let line = self.stale_line(ctx, numbered)?;
         self.fails(&line);
+        if numbered.is_none() {
+            self.stay()?.warned.set(true);
+        }
         Ok(())
     }
 
@@ -390,9 +439,12 @@ impl Editor {
         }
         let stay = self.stay()?;
         // A text without a history has no head to be behind.
-        let behind =
-            || behind(ctx, stay.draft, stay.h).is_ok_and(|behind| behind);
-        if !stay.stale.get() && !behind() {
+        let behind = || {
+            over(ctx, stay.draft)
+                .and_then(|buffer| behind(ctx, buffer, stay.h, false))
+                .is_ok_and(|behind| behind)
+        };
+        if !self.refused(ctx)? && !behind() {
             return Ok(());
         }
         self.stale(ctx, None, |_| Err(Error::Stale))
@@ -443,15 +495,26 @@ fn draft_replaced(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     super::draft_source(ctx, draft)?.map_or(Ok(false), |rd| replaced(ctx, rd))
 }
 
-/// Whether the Buffer has gone on from the head this draft holds.
-fn behind(mut ctx: &dyn Calls, draft: Rd, h: Handle) -> Result<bool, Error> {
-    let pointer = ops::lookup(ctx, draft, "over")?;
-    let over = decode(&ops::bytes(ctx, pointer)?)?;
-    let local = history::Call(&mut ctx, h).current()?;
-    let buffer = ctx.open(over, Rights::READ)?;
-    let shared = history::Call(&mut ctx, buffer).current();
-    ops::close(ctx, buffer)?;
-    Ok(shared?.head != local.head)
+/// The Buffer a draft is over.
+fn over(ctx: &dyn Calls, draft: Rd) -> Result<Rd, Error> {
+    decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "over")?)?)
+}
+
+/// Whether the Buffer has gone on from the head a draft holds, or with
+/// `saved` also from the one that is on the disk.
+fn behind(
+    mut ctx: &dyn Calls,
+    buffer: Rd,
+    draft: Handle,
+    saved: bool,
+) -> Result<bool, Error> {
+    let local = history::Call(&mut ctx, draft).current()?;
+    let h = ctx.open(buffer, Rights::READ)?;
+    let shared = history::Call(&mut ctx, h).current();
+    ops::close(ctx, h)?;
+    let shared = shared?;
+    Ok(shared.head != local.head
+        || saved && shared.published != local.published)
 }
 
 fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {

@@ -240,7 +240,7 @@ impl Editor {
         let Some(view) = file.and_then(|file| self.view_of(file)) else {
             return Ok(());
         };
-        if !self.between_edits()? {
+        if !self.between_edits(ctx)? {
             return Ok(());
         }
         let sent = all_sent(ctx, view);

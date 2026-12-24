@@ -157,14 +157,7 @@ impl Editor {
         }
         let message = match outside::Call(&mut ctx, h).overwrite(true) {
             Ok(false) => return Ok(Overwrite::Ordinary),
-            Ok(true) => {
-                self.stays
-                    .borrow()
-                    .values()
-                    .filter(|s| s.draft == rd)
-                    .for_each(|stay| stay.stale.set(false));
-                return Ok(Overwrite::Staged);
-            }
+            Ok(true) => return Ok(Overwrite::Staged),
             Err(Error::Invalid) => "Cannot overwrite: text is not valid UTF-8",
             Err(Error::Busy) => "Cannot overwrite while a change is pending",
             Err(Error::NoSpace) => "Draft too large to overwrite in one change",

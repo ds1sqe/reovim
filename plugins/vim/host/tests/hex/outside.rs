@@ -8,6 +8,8 @@ use reovim_rig::{save_state, typed};
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::Path;
 
+#[path = "behind.rs"]
+mod behind;
 #[path = "kept.rs"]
 mod kept;
 #[path = "syncing.rs"]

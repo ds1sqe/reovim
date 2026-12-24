@@ -278,6 +278,8 @@ const fn refused(error: Error) -> Filled {
 /// What the row calls the operation an edit going down is, which is
 /// what a flush of the draft carries whoever asked for it.
 const EDIT: &str = "edit";
+/// A draft's own word for what it refuses.
+const STALE: &str = "stale";
 
 /// The Buffer operation `effect` is, as the row names it; `None` for
 /// an effect that asks the Buffer nothing, whose every refusal
@@ -535,10 +537,9 @@ struct Stay {
     cells: Rc<Cells>,
     fold_content: Cell<u64>,
     fold_published: Cell<Option<u64>>,
-    /// Set while the draft is stale: `framed` makes no closing `sync`
-    /// then, so W12 is one row until the next key and not every
-    /// frame's. False again at the next `start`.
-    stale: Cell<bool>,
+    /// W12 was said here for what the draft has refused. Whether it is
+    /// behind is the draft's own mark: [`Editor::refused`].
+    warned: Cell<bool>,
     /// The unsaved head of another Client that `:e` spoke of, and the
     /// published one then.
     told: Cell<(u64, u64)>,
@@ -893,7 +894,7 @@ impl Editor {
             cells,
             fold_content: Cell::new(draft::Call(&mut &*ctx, h).generation()?),
             fold_published: Cell::new(None),
-            stale: Cell::new(false),
+            warned: Cell::new(false),
             told: Cell::new((0, 0)),
             leaving: Cell::new(false),
             asked: Cell::new(false),
@@ -1390,15 +1391,13 @@ impl Editor {
         self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;
         // The second of the two flushes: an insert session ends at its
-        // Esc, and every other edit at the frame that made it. A stay
-        // already stale skips it: the row already says W12, and a
-        // flush of a draft already known stale would cost a read of
-        // it back for nothing.
+        // Esc, and every other edit at the frame that made it. A draft
+        // that refuses says W12 once and not at every frame.
         // A run that waits at a search is one revision still: the edit
         // typed just before it goes down at the landing.
         self.refused_behind(ctx)?;
         let state = self.vim.borrow().state();
-        if self.between_edits()? {
+        if self.between_edits(ctx)? {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
         let stay = self.stay()?;
@@ -1839,9 +1838,7 @@ impl Editor {
     ///
     /// `Stale` — another Client's run landing in front of this one —
     /// is the draft read back whole, so an edit it refused is off the
-    /// screen too; W12 said until the next key; the stay marked so
-    /// `framed`'s own closing `sync` says it once and not every
-    /// frame's.
+    /// screen too; W12 said until the next key.
     ///
     /// `asked` names the Buffer operation `done` is, where it is one.
     /// `NoSpace` there is the Buffer with no room for the state that
@@ -1879,7 +1876,6 @@ impl Editor {
         if error == Error::Stale {
             self.reloaded(ctx)?;
             self.warn_stale(ctx, None)?;
-            self.stay()?.stale.set(true);
             self.drop_fed(false);
             return Ok(());
         }

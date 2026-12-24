@@ -2,18 +2,27 @@
 //! `:e!` shows them and says so; the next in a row loads the file over them.
 
 use super::reload::{load_source, source_lost};
-use super::{Calls, Editor, Error, Handle, Rd, Rights, decode, ops};
+use super::{Calls, Editor, Error, Handle, Rd, Rights, STALE, decode, ops};
 use alloc::format;
 use reovim_client_api::{draft, outside};
 use reovim_text_api::history;
 
 const KEPT: &str = "W12: unsaved edits elsewhere: :e! drops them";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Theirs,
+    /// An older text, or an edit that was refused.
+    Older,
+    /// Their text, which is no longer what this window took from the disk:
+    /// they saved or loaded another and went back. Nothing to show first.
+    Past,
+}
+
 struct Theirs {
     buffer: Rd,
     source: Rd,
-    /// This window shows an older text, or an edit that was refused.
-    behind: bool,
+    shown: Shown,
     /// Edits made here that are not saved either.
     own: bool,
     /// `:e` has spoken of their edits and they made none since.
@@ -61,14 +70,16 @@ impl Editor {
         // The old bytes of a large file can be gone: nothing to show then.
         let lost = source_lost(ctx, theirs.buffer)?;
         // Edits made since are dropped first, and theirs are shown again.
-        let next = bang && theirs.told && (lost || !theirs.own);
+        let past = theirs.shown == Shown::Past;
+        let next = bang && (past || theirs.told && (lost || !theirs.own));
         if next && self.drop_theirs(ctx, &theirs, lost)? {
             return Ok(true);
         }
-        if theirs.own && !theirs.behind && !lost {
+        let behind = theirs.shown == Shown::Older;
+        if theirs.own && !behind && !lost {
             self.discard_file(ctx, stay.draft)?;
         }
-        if theirs.behind && !lost {
+        if behind && !lost {
             self.take(ctx, stay.draft)?;
         } else if !lost {
             self.reload(ctx, true)?;
@@ -86,7 +97,6 @@ impl Editor {
         let result = outside::Call(&mut ctx, h).take(draft);
         ops::close(ctx, h)?;
         result?;
-        self.stay()?.stale.set(false);
         self.reloaded(ctx)
     }
 
@@ -102,7 +112,7 @@ impl Editor {
             return Ok(None);
         }
         let status = draft::Call(&mut ctx, stay.h).status()?;
-        let refused = stay.stale.get() || status.error == "Stale";
+        let refused = status.error == STALE;
         // An edit under way has its own words, and asks nobody.
         if self.writing.borrow().is_some()
             || (!refused && (status.pending || status.uncertain))
@@ -132,13 +142,20 @@ impl Editor {
             let text = known(ctx, original, original, seen)?;
             text.head == base && text.base != base
         };
-        if !behind && (base == 0 || below) {
+        let shown = if behind {
+            Shown::Older
+        } else if shared.published != local.published {
+            Shown::Past
+        } else {
+            Shown::Theirs
+        };
+        if shown == Shown::Theirs && (base == 0 || below) {
             return Ok(None);
         }
         Ok(Some(Theirs {
             buffer,
             source,
-            behind,
+            shown,
             own: local.edited
                 || ![base, local.published, shared.published]
                     .contains(&local.head),
@@ -175,8 +192,17 @@ impl Editor {
         theirs: &Theirs,
         lost: bool,
     ) -> Result<bool, Error> {
-        let stay = self.stay()?;
-        let shown = (!lost).then_some(stay.h);
+        let seen = current(ctx, self.handle()?)?.head;
+        if theirs.shown == Shown::Past && !lost {
+            // The load compares the saved state too, which moved on.
+            self.reload(ctx, true)?;
+        }
+        // Edits made since the text shown here are not dropped unseen.
+        // Untested: no test can put an edit between these two reads.
+        if current(ctx, self.handle()?)?.head != seen {
+            return Ok(false);
+        }
+        let shown = (!lost).then_some(self.handle()?);
         let file = (theirs.buffer, theirs.source);
         let loaded =
             self.with_room(ctx, file.1, || load_source(ctx, file, shown));
@@ -206,7 +232,6 @@ impl Editor {
             self.sync(ctx)?;
         }
         draft::Call(&mut ctx, self.handle()?).reload()?;
-        self.stay()?.stale.set(false);
         self.reloaded(ctx)
     }
 }
