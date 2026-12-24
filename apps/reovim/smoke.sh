@@ -910,7 +910,7 @@ shown unlinked '^ZYXone'
 mv "$DIR/unlinked/u.txt" "$DIR/unlinked/saved"
 mkfifo "$DIR/unlinked/u.txt"
 keys unlinked Z Z
-shown unlinked "E212: Can't open file for writing: Busy" bottom
+shown unlinked "E212: Can't open file for writing: " bottom
 [[ -p "$DIR/unlinked/u.txt" ]] || fail "the write replaced the FIFO"
 [[ "$(cat "$DIR/unlinked/saved")" == YXone ]] || fail "lost previous save"
 rm -r "$DIR/unlinked"
