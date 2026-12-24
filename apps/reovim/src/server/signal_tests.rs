@@ -122,3 +122,43 @@ fn client() {
     let reason = result.unwrap_err().to_string();
     std::fs::write(root.join("restored"), reason).unwrap();
 }
+
+#[test]
+fn a_server_with_nothing_to_do_sleeps() {
+    if let Ok(root) = std::env::var(ARTIFACTS) {
+        let served = super::run(&format!("{root}/server"), &root, None, &[]);
+        panic!("the server ended: {:?}", served.err().map(|e| e.to_string()));
+    }
+    let rig = Rig::new("idle-server");
+    let mut server = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "server::signal_tests::a_server_with_nothing_to_do_sleeps",
+        ])
+        .env(ARTIFACTS, rig.dir())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + reovim_rig::DISK_WAIT;
+    // One that spins is ready to run at each look, also on a busy machine.
+    let mut asleep = 0;
+    while asleep < 50 && Instant::now() < end {
+        let up = rig.dir().join("server").exists();
+        asleep = if up && sleeps(server.id()) { asleep + 1 } else { 0 };
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert_eq!(asleep, 50, "the server never rests");
+}
+
+/// Whether no thread of `pid` runs or waits for a processor.
+fn sleeps(pid: u32) -> bool {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    tasks.flatten().all(|task| {
+        let stat = std::fs::read_to_string(task.path().join("stat"));
+        // The state follows the name, which stands in brackets.
+        stat.is_ok_and(|s| s.rsplit(") ").next().unwrap().starts_with('S'))
+    })
+}

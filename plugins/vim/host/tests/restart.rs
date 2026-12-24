@@ -14,8 +14,8 @@ mod common;
 use std::rc::Rc;
 
 use common::{cat, one};
-use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
+use reovim_client::{Host, SELF};
 use reovim_client_region::Region;
 use reovim_client_tui::Step;
 use reovim_kernel_interface::{Calls, Error, Rd};
@@ -151,6 +151,29 @@ fn a_start_that_fails_leaves_the_editor_startable() {
     // What was yanked before the failed start puts here.
     assert_eq!(typed(&mut tui, "p"), Step::Changed);
     assert_eq!(lines(&mut tui)[..2], ["one", "one"]);
+}
+
+#[test]
+fn a_window_does_not_keep_the_kind_of_its_owner_before() {
+    let rig = Rig::new("restart-kind");
+    rig.file("a", b"one\n");
+    let vim = Editor::new();
+    let host = rig.utilities();
+    let seen = Seen::default();
+    let table: Table = Box::new(move |want| match want {
+        Want::Container => {
+            Some((String::from("stub"), Stub::booted(&seen, "no kind")))
+        }
+        _ => Some((String::from("vim"), vim.booted())),
+    });
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("a"), None).unwrap();
+    let kind = || cell::resolve(&host.own(), SELF, "dev/windows/0/kind");
+    status(&mut tui);
+    assert!(kind().is_ok(), "the editor tells the kind of its window");
+    typed(&mut tui, ":explore<CR>");
+    assert_eq!(said(&mut tui), "no kind", "the listing shown");
+    assert_eq!(kind(), Err(Error::Invalid), "it tells none");
 }
 
 #[test]

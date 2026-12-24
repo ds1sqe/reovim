@@ -284,3 +284,25 @@ fn a_directory_that_cannot_be_read_is_neither_missing_nor_empty() {
     let reader = members::Reader { fs: &fs, cookie: 1 };
     assert_eq!(reader.first(&ctx, sub).err(), Some(Error::Closed));
 }
+
+#[test]
+fn a_directory_of_one_name_more_than_a_page_lists_them_all() {
+    use reovim_fs_api::members::Api as _;
+    let dir = scan_dir("members-pages");
+    for n in 0..257_u32 {
+        std::fs::write(dir.path(&alloc::format!("{n}")), b"").unwrap();
+    }
+    let fs = Fs::new(dir.path(""));
+    let ctx = CallsForTest::default();
+    fs.start(&ctx, Rd(0)).unwrap();
+    let root = fs.known(&fs.root).unwrap();
+    let reader = members::Reader { fs: &fs, cookie: 1 };
+    let mut page = reader.first(&ctx, root).unwrap();
+    let mut names = alloc::collections::BTreeSet::new();
+    names.extend(page.items.into_iter().map(|item| item.name));
+    while page.more {
+        page = reader.more(&ctx, root).unwrap();
+        names.extend(page.items.into_iter().map(|item| item.name));
+    }
+    assert_eq!(names.len(), 257);
+}

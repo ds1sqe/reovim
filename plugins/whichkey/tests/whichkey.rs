@@ -452,7 +452,7 @@ fn a_short_mode_drawer_shows_possible_keys_first() {
     typed(&mut s.tui, "<Space>w");
     let frame = s.tui.frame(80, 10).unwrap();
     assert!(frame.lines[0].contains("first"));
-    assert!(frame.lines[7].contains("|  Split side by side"));
+    assert!(frame.lines[7].starts_with("|  Split side by side"));
     assert!(frame.lines[8].contains("… 2 more"), "{:?}", frame.lines);
 }
 

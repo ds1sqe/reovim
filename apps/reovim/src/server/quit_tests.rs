@@ -396,3 +396,27 @@ fn a_quit_leaves_a_server_that_does_not_answer() {
     finished(&host, &Editor::new());
     assert!(begun.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn each_call_that_starts_a_save_is_watched_by_a_forced_quit() {
+    use reovim_kernel_interface::wire::{self, Message};
+    use reovim_kernel_interface::{Handle, Hash};
+    use reovim_sdk::store;
+    use reovim_text_api::{open, publish, write_guard};
+    let call = |api: Hash| {
+        let op = Op::Call { h: Handle(1), api, method: 0, input: Vec::new() };
+        starts_save(&wire::encode(1, &Message::Request(op)))
+    };
+    for api in [
+        publish::hash(),
+        write_guard::hash(),
+        store::hash(),
+        store::staging::hash(),
+        store::guarded::hash(),
+        reovim_fs_api::creation::hash(),
+        reovim_fs_api::copy::hash(),
+    ] {
+        assert!(call(api), "{api:?}");
+    }
+    assert!(!call(open::hash()));
+}

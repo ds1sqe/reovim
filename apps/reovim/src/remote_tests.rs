@@ -1,5 +1,7 @@
 //! Real socket gates cover nonwaiting transport and worker teardown.
 
+use std::io::Write;
+use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -146,6 +148,34 @@ fn reconnect_is_ordered_before_the_next_owned_frame() {
     assert_eq!(link::recv(&peer, MAX_FRAME_BYTES).unwrap(), b"same sequence");
     link::send(&peer, b"reply", MAX_FRAME_BYTES).unwrap();
     assert_eq!(received(&mut remote), Ok(b"reply".to_vec()));
+    drop(remote);
+    finished(worker);
+}
+
+/// A person is told of a wrong reply, not of a Server that went away.
+#[test]
+fn a_send_to_a_closed_socket_is_a_lost_link_and_no_wrong_reply() {
+    let socket = Socket::new();
+    let listener = link::listen(&socket.0).unwrap();
+    let (mut remote, worker) =
+        Remote::open(&socket.0).unwrap_or_else(|e| panic!("{e}"));
+    drop(link::accept(&listener).unwrap());
+    assert_eq!(remote.exchange(b"request"), Err(Fault::Carrier));
+    drop(remote);
+    finished(worker);
+}
+
+#[test]
+fn an_over_long_reply_to_an_owned_frame_is_a_wrong_reply() {
+    let socket = Socket::new();
+    let listener = UnixListener::bind(&socket.0).unwrap();
+    let (mut remote, worker) =
+        Remote::open(&socket.0).unwrap_or_else(|e| panic!("{e}"));
+    let (mut peer, _) = listener.accept().unwrap();
+    remote.send_owned(b"request".to_vec()).unwrap();
+    let long = u32::try_from(MAX_FRAME_BYTES + 1).unwrap();
+    peer.write_all(&long.to_le_bytes()).unwrap();
+    assert_eq!(received(&mut remote), Err(Fault::Wire));
     drop(remote);
     finished(worker);
 }

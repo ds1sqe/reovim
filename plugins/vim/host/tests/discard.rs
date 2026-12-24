@@ -230,6 +230,40 @@ fn a_reload_that_takes_anothers_text_keeps_that_text() {
     assert_eq!((shared(&rig).1, shared(&rig).2.as_str()), ((2, 1), EDITED));
 }
 
+/// What the person opened on before that reload has no holder then.
+#[test]
+fn a_reload_that_takes_anothers_text_releases_the_one_before() {
+    let rig = Rig::holding("discard-retaken", LIMIT);
+    rig.file("f", OPENED.as_bytes());
+    let mut other = Person::attached(&rig);
+    other.keys("x");
+    let mut person = Person::attached(&rig);
+    assert_eq!(person.editor.text(), EDITED);
+    other.keys("x");
+    person.keys("x:e!<CR>");
+    let said = status(&mut person.tui);
+    assert_eq!(person.editor.text(), "23456789\n", "{said}");
+    person.keys("xxxx");
+    let (ids, now, _) = shared(&rig);
+    assert_eq!((&ids[..2], now), ([1, 3].as_slice(), (7, 1)), "{ids:?}");
+}
+
+#[test]
+fn the_state_another_file_was_opened_on_keeps_none_of_this_one() {
+    let rig = Rig::holding("discard-other-file", LIMIT);
+    rig.file("f", OPENED.as_bytes());
+    rig.file("other", b"abc\n");
+    let mut person = Person::attached(&rig);
+    let mut writer = Person::attached(&rig);
+    writer.keys(":e other<CR>x");
+    let mut reader = Person::attached(&rig);
+    reader.keys(":e other<CR>");
+    assert_eq!(reader.editor.text(), "bc\n");
+    person.keys("xxxxx");
+    let (ids, now, _) = shared(&rig);
+    assert_eq!((now, ids.contains(&2)), ((6, 1), false), "{ids:?}");
+}
+
 /// Where only kept states fill the budget an edit is refused, and so is
 /// a write, which would leave that edit out; a forced quit needs no room.
 #[test]
