@@ -2512,8 +2512,7 @@ for ((i = 0; i < 200; i++)); do
     [[ -S "$socket" ]] && break
     sleep 0.01
 done
-# Corrupt a blocking reply after startup. Relay complete frames and
-# close the old upstream on EOF before accepting the reconnect.
+# Corrupt a blocking reply after startup, by smoke-relay.py.
 start_relay() {
     local name="$1" proxy="$DIR/run/$1.sock" i
     python3 -I "$ROOT/apps/reovim/smoke-relay.py" "$proxy" "$socket" \
@@ -2585,6 +2584,7 @@ keys undo i changed- Escape
 shown undo '^changed-unsaved-kept'
 touch "$DIR/garble"
 keys undo u
+shown undo 'Reconnecting to the server. Ctrl-C twice leaves.' bottom
 shown undo '^unsaved-kept'
 shown undo 'Call: invalid server reply, reconnected' bottom
 keys undo ':messages' Enter

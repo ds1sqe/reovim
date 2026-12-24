@@ -8,11 +8,11 @@ use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, finish_write, opened, save_state, typed};
 
-struct Peer {
-    kernel: Rc<Kernel>,
-    links: Rc<RefCell<Links>>,
-    id: u64,
-    turn: Box<dyn FnMut()>,
+pub(super) struct Peer {
+    pub kernel: Rc<Kernel>,
+    pub links: Rc<RefCell<Links>>,
+    pub id: u64,
+    pub turn: Box<dyn FnMut()>,
 }
 
 impl Carrier for Peer {
@@ -106,7 +106,7 @@ fn open(host: &Rc<Host>, rig: &Rig, file: Option<&str>) -> Tui {
     opened_editor(host, rig, file, &Editor::new())
 }
 
-fn opened_editor(
+pub(super) fn opened_editor(
     host: &Rc<Host>,
     rig: &Rig,
     file: Option<&str>,

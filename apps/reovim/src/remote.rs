@@ -23,6 +23,8 @@ const LONG: Duration = Duration::from_secs(1);
 const SILENT: &str = "The server does not answer. Ctrl-C twice leaves.";
 /// The row while the Server waits for the editor that has the answer.
 const PENDING: &str = "Waiting for another editor. Ctrl-C twice leaves.";
+/// The row while the Server has not heard that the last link ended.
+const REJOINING: &str = "Reconnecting to the server. Ctrl-C twice leaves.";
 
 /// Whether Ctrl-C ended a wait for an answer.
 static LEFT: AtomicBool = AtomicBool::new(false);
@@ -75,9 +77,9 @@ pub struct Remote {
     receive: Receiver<Reply>,
     interrupt: Arc<Mutex<Interrupt>>,
     silence: Silence,
-    /// Since when another editor owes the answer to one request.
+    /// Since when one request, or the return to the Server, is put off.
     pending: Option<Instant>,
-    /// Whether the last reply was that the answer is pending.
+    /// Whether the last reply was to ask again.
     paused: bool,
 }
 
@@ -117,6 +119,15 @@ impl Remote {
             paused: false,
         };
         Ok((remote, worker))
+    }
+
+    /// Between two of the same question, for `words` once it is long.
+    fn put_off(&mut self, words: &str, pause: Duration) {
+        self.paused = true;
+        if self.pending.get_or_insert_with(Instant::now).elapsed() >= LONG {
+            long(words);
+        }
+        thread::sleep(pause);
     }
 
     fn command(&self, command: Command) -> Result<(), Fault> {
@@ -187,12 +198,12 @@ impl Carrier for Remote {
         self.blocking_send(Command::Reconnect)
     }
 
+    fn rejoining(&mut self) {
+        self.put_off(REJOINING, TICK);
+    }
+
     fn pause(&mut self) {
-        self.paused = true;
-        if self.pending.get_or_insert_with(Instant::now).elapsed() >= LONG {
-            long(PENDING);
-        }
-        thread::sleep(Duration::from_millis(1));
+        self.put_off(PENDING, Duration::from_millis(1));
     }
 }
 

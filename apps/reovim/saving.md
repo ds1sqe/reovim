@@ -230,6 +230,13 @@ finished change while it lives. Text not ended with Esc and the keys typed
 during the wait are lost. A server that is only slow can show the row too.
 A long command whose replies come at once does not.
 
+If the link itself breaks, the editor comes back to its server and nothing
+is lost. The server can take a moment to hear that the old link ended. Until
+then the editor asks again, for ten seconds at most, and the last row says
+`Reconnecting to the server. Ctrl-C twice leaves.` or, where the keys still
+work, `reconnecting; local edits kept`. If the server does not take it back
+in that time, the editor ends as above.
+
 A command can also ask for the state of another editor on the server, such
 as `:cat /session/2/client/2/self/vim/mode`. If that editor has stopped, the
 row says `Waiting for another editor. Ctrl-C twice leaves.` The keys work as

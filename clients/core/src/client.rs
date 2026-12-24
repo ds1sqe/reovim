@@ -25,6 +25,10 @@ pub use owned::{Completion, Delivery, FrameScope, RequestId};
 pub const ROOT: Rd = Rd(0);
 /// Bytes asked per `Read` in `read_all`.
 const CHUNK: u32 = 64 * 1024;
+/// How long, in nanoseconds, a `Connect` is asked again while the server
+/// counts the link before this one as live. It hears the end of one link
+/// and the start of the next on two threads, in either order.
+const REJOIN: u64 = 10_000_000_000;
 
 /// Moves one message out and brings the next reply in. The app gives a
 /// link; a test or the integrated form an in-process `Connection`.
@@ -68,6 +72,10 @@ pub trait Carrier {
     fn reconnect(&mut self) -> Result<(), Fault> {
         Err(Fault::Carrier)
     }
+
+    /// Between two `Connect` on a fresh link, while the server has not
+    /// yet heard that the one before it ended. As [`Self::pause`].
+    fn rejoining(&mut self) {}
 
     /// Between two `Op::Ask` on one token: the asker gives the machine
     /// back. The default is nothing; a link that shares a thread with
@@ -423,21 +431,37 @@ impl Tree {
 
     /// The link is gone: a fresh one, `Connect` again with the same
     /// credential into the same Session, then everything unanswered
-    /// again in order. A second failure is terminal.
+    /// again in order. A second failure is terminal, but for `Busy`:
+    /// the server is then yet to hear that the old link ended.
     fn recover(&mut self, seq: u64) -> Result<Reply<Out>, Fault> {
         self.carrier.reconnect()?;
-        let connect = Message::Connect {
-            credential: self.credential.clone(),
-            session: Some(self.session),
-        };
-        let (opening, bytes) = self.endpoint.send_bounded(&connect)?;
-        let answer = self.carrier.exchange(&bytes)?;
-        let Some(Reply::Ready(Ok(out))) = self.reply(opening, &answer) else {
-            return Err(Fault::Carrier);
-        };
-        self.connected(&out)?;
+        let since = (self.clock)();
+        while !self.rejoined(since)? {
+            self.carrier.rejoining();
+        }
         let answer = resend(&mut self.endpoint, self.carrier.as_mut(), seq)?;
         self.reply(seq, &answer).ok_or(Fault::Carrier)
+    }
+
+    /// One `Connect` as this caller, on the link opened at `since`;
+    /// false while the old one lives.
+    fn rejoined(&mut self, since: u64) -> Result<bool, Fault> {
+        let (opening, bytes) = self.endpoint.send_bounded(&self.resume())?;
+        let answer = self.carrier.exchange(&bytes)?;
+        let reply = self.reply(opening, &answer);
+        let waits = (self.clock)().saturating_sub(since) < REJOIN;
+        match reply {
+            Some(Reply::Ready(Ok(out))) => self.connected(&out).map(|()| true),
+            Some(Reply::Ready(Err(Error::Busy))) if waits => Ok(false),
+            _ => Err(Fault::Carrier),
+        }
+    }
+
+    fn resume(&self) -> Message {
+        Message::Connect {
+            credential: self.credential.clone(),
+            session: Some(self.session),
+        }
     }
 
     pub(crate) fn request(&mut self, op: Op) -> Result<Out, Fault> {

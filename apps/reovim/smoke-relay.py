@@ -1,8 +1,9 @@
 """The relay of smoke.sh: breaks one reply between an editor and its Server.
 
-Passes whole frames on, and closes the old link before it takes the next.
+Passes whole frames on, and closes the old link before it takes the next,
+but for `undo`: there the Server hears of the end 1.8 seconds late.
 """
-import os, socket, sys
+import os, socket, sys, threading
 
 def frame(sock):
     size = sock.recv(4, socket.MSG_WAITALL)
@@ -28,16 +29,24 @@ with socket.socket(socket.AF_UNIX) as listener:
         client, _ = listener.accept()
         with client, socket.socket(socket.AF_UNIX) as upstream:
             upstream.connect(server)
+            if name == "undo" and attempt == 0:
+                # The Server hears late that this link ended.
+                kept = upstream.dup()
+                late = lambda: kept.shutdown(socket.SHUT_RDWR)
+                late = threading.Timer(1.8, late)
             while request := frame(client):
                 upstream.sendall(request)
                 answer = frame(upstream)
                 if not broken and target(request) and os.path.exists(trigger):
                     broken = True
+                    if name == "undo":
+                        late.start()
                     answer = b'\x01\0\0\0\xff'
                     if name == "oversized":
                         answer = (32 * 1024 * 1024).to_bytes(4, "little")
                 elif broken and attempt == 1 and request[12] == 0:  # Connect
-                    os.unlink(trigger)
+                    if os.path.exists(trigger):
+                        os.unlink(trigger)
                     if name == "twice":
                         answer = b'\x01\0\0\0\xff'
                 client.sendall(answer)

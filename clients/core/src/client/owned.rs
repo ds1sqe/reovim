@@ -7,12 +7,15 @@ use core::cell::Cell;
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_kernel_interface::{Error, Handle, Op, Out, Reply, Token};
 
-use super::{Client, Tree};
+use super::{Client, REJOIN, Tree};
 use crate::Fault;
 
 // Every record retains at most one frame and one terminal reply, each
 // bounded by MAX_FRAME_BYTES. Completed records keep their admission.
 const REQUEST_LIMIT: usize = 16;
+
+/// Nanoseconds between two `Connect` while the old link still lives.
+const REJOIN_PAUSE: u64 = 20_000_000;
 
 /// A Client-owned request identity, valid until its completion is taken.
 ///
@@ -103,6 +106,7 @@ enum Flight {
     Send,
     Receive,
     Reconnect,
+    Rejoin,
     ConnectSend,
     ConnectReceive,
     ReplaySend,
@@ -116,6 +120,8 @@ struct Active {
     at: u64,
     flight: Flight,
     connect: Option<(u64, Vec<u8>)>,
+    /// When the fresh link opened, and when to send `Connect` again.
+    rejoin: (u64, u64),
     cancelling: bool,
     admitted: bool,
     back: usize,
@@ -413,6 +419,7 @@ impl Owned {
                     at: (tree.clock)(),
                     flight: Flight::Send,
                     connect: None,
+                    rejoin: (0, 0),
                     cancelling,
                     admitted: false,
                     back: 0,
@@ -485,6 +492,7 @@ impl Active {
             Flight::Send | Flight::ReplaySend => self.send(tree),
             Flight::ConnectSend => self.send_connect(tree),
             Flight::Reconnect => self.reconnect(tree),
+            Flight::Rejoin => self.rejoin(tree),
             Flight::Receive | Flight::ReplayReceive => self.receive(tree),
             Flight::ConnectReceive => self.receive_connect(tree),
         }
@@ -547,11 +555,23 @@ impl Active {
             Err(Fault::Kernel(Error::Busy)) => return Ok(None),
             other => other?,
         }
-        self.connect = Some(tree.endpoint.send_bounded(&Message::Connect {
-            credential: tree.credential.clone(),
-            session: Some(tree.session),
-        })?);
-        self.flight = Flight::ConnectSend;
+        let now = (tree.clock)();
+        self.rejoin = (now, now);
+        self.rejoin(tree)
+    }
+
+    /// `Connect` on the fresh link, again after a pause for as long as
+    /// the server is yet to hear that the old link ended.
+    fn rejoin(&mut self, tree: &mut Tree) -> Result<Option<Reply<Out>>, Fault> {
+        let (since, again) = self.rejoin;
+        let now = (tree.clock)();
+        if now.saturating_sub(since) >= REJOIN {
+            return Err(Fault::Carrier);
+        }
+        if now >= again {
+            self.connect = Some(tree.endpoint.send_bounded(&tree.resume())?);
+            self.flight = Flight::ConnectSend;
+        }
         Ok(None)
     }
 
@@ -580,14 +600,23 @@ impl Active {
         if wire::sequence(&bytes) != Some((*seq, wire::REPLY)) {
             return Err(Fault::Wire);
         }
-        let Some((_, Message::Reply(Reply::Ready(Ok(out))))) =
+        let Some((_, Message::Reply(Reply::Ready(joined)))) =
             tree.endpoint.receive(&bytes)
         else {
             return Err(Fault::Carrier);
         };
-        tree.connected(&out)?;
         self.connect = None;
-        self.flight = Flight::ReplaySend;
+        self.flight = match joined {
+            Ok(out) => {
+                tree.connected(&out)?;
+                Flight::ReplaySend
+            }
+            Err(Error::Busy) => {
+                self.rejoin.1 = (tree.clock)().saturating_add(REJOIN_PAUSE);
+                Flight::Rejoin
+            }
+            Err(_) => return Err(Fault::Carrier),
+        };
         Ok(None)
     }
 }

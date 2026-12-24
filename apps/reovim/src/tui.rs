@@ -765,7 +765,7 @@ fn drawn(
 
 fn fault_text(fault: &Fault) -> String {
     match fault {
-        Fault::Carrier => String::from("connection lost; local edits kept"),
+        Fault::Carrier => String::from("reconnecting; local edits kept"),
         Fault::Wire => {
             String::from("invalid connection reply; local edits kept")
         }
