@@ -1,34 +1,33 @@
-//! `w`, `b` and `e` as Vim's search.c has them: three classes of
+//! `w`, `b` and `e` as Vim's search.c has them: the classes of
 //! char, a line's end counting as a blank, an empty line as a word.
 
 use crate::{Effect, Mode, Vim, operator::Motion};
 
-/// Blank, keyword or other; a line's end and the text's end are blank.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Class {
-    Blank,
-    Keyword,
-    Other,
-}
+mod classes;
+
+/// A class as Neovim numbers them; a line's end and the text's end are
+/// blank.
+const BLANK: u32 = 0;
+const OTHER: u32 = 1;
+const KEYWORD: u32 = 2;
 
 /// Whether two chars are of one class, for the word objects.
 pub fn same_class(big: bool, a: Option<char>, b: Option<char>) -> bool {
     class(a, big) == class(b, big)
 }
 
-fn class(c: Option<char>, big: bool) -> Class {
-    match c {
-        None | Some(' ' | '\t' | '\n') => Class::Blank,
-        Some(c) if c.is_alphanumeric() || c == '_' || c as u32 > 191 => {
-            Class::Keyword
-        }
-        Some(_) if big => Class::Keyword,
-        Some(_) => Class::Other,
-    }
+fn class(c: Option<char>, big: bool) -> u32 {
+    let class = match c {
+        None | Some(' ' | '\t' | '\n') => BLANK,
+        Some(c) if c.is_ascii_alphanumeric() || c == '_' => KEYWORD,
+        Some(c) if c.is_ascii() => OTHER,
+        Some(c) => classes::of(c),
+    };
+    if big { class.min(OTHER) } else { class }
 }
 
 impl Vim {
-    fn class_at(&self, at: usize, big: bool) -> Class {
+    fn class_at(&self, at: usize, big: bool) -> u32 {
         class(self.char_at(at), big)
     }
 
@@ -40,8 +39,8 @@ impl Vim {
 
     /// Forward over chars of `class` from `at`; blanks stop at an
     /// empty line, since that is a word.
-    fn skip(&self, mut at: usize, class: Class, big: bool) -> usize {
-        let word = |at| class == Class::Blank && self.empty_line(at);
+    fn skip(&self, mut at: usize, class: u32, big: bool) -> usize {
+        let word = |at| class == BLANK && self.empty_line(at);
         let len = self.buffer_state.text.len();
         while at < len && self.class_at(at, big) == class && !word(at) {
             at = self.forward_char(at);
@@ -52,7 +51,7 @@ impl Vim {
     /// Forward over blanks, empty lines included.
     fn skip_blanks(&self, mut at: usize, big: bool) -> usize {
         while at < self.buffer_state.text.len()
-            && self.class_at(at, big) == Class::Blank
+            && self.class_at(at, big) == BLANK
         {
             at = self.forward_char(at);
         }
@@ -60,7 +59,7 @@ impl Vim {
     }
 
     /// Backward over chars of `class` before `at`.
-    fn skip_back(&self, mut at: usize, class: Class, big: bool) -> usize {
+    fn skip_back(&self, mut at: usize, class: u32, big: bool) -> usize {
         while at > 0 && self.class_at(self.prev_char(at), big) == class {
             at = self.prev_char(at);
         }
@@ -70,7 +69,7 @@ impl Vim {
     /// Backward over blanks from `at`, stopping on an empty line or
     /// at the start.
     fn back_over_blanks(&self, mut at: usize, big: bool) -> usize {
-        let blank = |at| self.class_at(at, big) == Class::Blank;
+        let blank = |at| self.class_at(at, big) == BLANK;
         while at > 0 && blank(at) && !self.empty_line(at) {
             at = self.prev_char(at);
         }
@@ -119,13 +118,13 @@ impl Vim {
         match motion {
             Motion::WordForward { big } => {
                 self.empty_line(self.bound())
-                    || self.class_at(end, big) != Class::Blank
+                    || self.class_at(end, big) != BLANK
                         && self.class_changes(self.prev_char(end), end, big)
             }
             Motion::WordBack { .. } => self.empty_line(0),
             Motion::WordEndBack { big } => {
                 self.empty_line(0)
-                    || self.class_at(0, big) != Class::Blank
+                    || self.class_at(0, big) != BLANK
                         && self.class_changes(0, self.forward_char(0), big)
             }
             _ => true,
@@ -140,10 +139,10 @@ impl Vim {
         }
         let start = self.class_at(self.window.cursor, big);
         let mut at = self.forward_char(self.window.cursor);
-        if start != Class::Blank {
+        if start != BLANK {
             at = self.skip(at, start, big);
         }
-        let to = self.skip(at, Class::Blank, big).min(self.bound());
+        let to = self.skip(at, BLANK, big).min(self.bound());
         if !matches!(self.mode, Mode::Visual(_)) {
             return self.go_clamped(to);
         }
@@ -171,10 +170,10 @@ impl Vim {
         if self.empty_line(end) && end < self.bound() {
             return self.go(at);
         }
-        if start != Class::Blank {
+        if start != BLANK {
             at = self.skip(at, start, big);
         }
-        at = self.skip(at, Class::Blank, big);
+        at = self.skip(at, BLANK, big);
         self.go(at.min(end))
     }
 
@@ -191,7 +190,7 @@ impl Vim {
 
     /// The cursor is on a blank.
     pub(crate) fn on_blank(&self) -> bool {
-        self.class_at(self.window.cursor, false) == Class::Blank
+        self.class_at(self.window.cursor, false) == BLANK
     }
 
     /// `e`: the end of the word, or of the next one when on an end.
@@ -202,7 +201,7 @@ impl Vim {
         }
         let start = self.class_at(self.window.cursor, big);
         let mut at = self.forward_char(self.window.cursor);
-        let next = start == Class::Blank || self.class_at(at, big) != start;
+        let next = start == BLANK || self.class_at(at, big) != start;
         if next {
             at = self.skip_blanks(at, big);
         }
@@ -222,11 +221,11 @@ impl Vim {
         }
         let start = self.class_at(self.window.cursor, big);
         let mut at = self.prev_char(self.window.cursor);
-        if start == Class::Blank || self.class_at(at, big) != start {
+        if start == BLANK || self.class_at(at, big) != start {
             at = self.back_over_blanks(at, big);
         }
         let word = self.class_at(at, big);
-        if word == Class::Blank {
+        if word == BLANK {
             return self.go(at);
         }
         self.go(self.skip_back(at, word, big))
@@ -238,7 +237,7 @@ impl Vim {
         }
         let word = self.class_at(self.window.cursor, big);
         let mut at = self.prev_char(self.window.cursor);
-        if word != Class::Blank && self.class_at(at, big) == word {
+        if word != BLANK && self.class_at(at, big) == word {
             at = self.skip_back(at, word, big);
             at = self.prev_char(at);
         }
