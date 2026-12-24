@@ -147,7 +147,7 @@ impl Host {
             return Effect::Nothing;
         };
         match name {
-            "d" => self.vim.ran(|vim| vim.delete(lines, "")),
+            "d" => self.vim.ran(|vim| vim.delete(lines, rest)),
             "s" => {
                 let rest = rest.strip_prefix('/').unwrap_or(rest);
                 self.vim.ran(|vim| vim.substitute(lines, rest))

@@ -1,0 +1,1 @@
+:4s/four/b/<CR>:4s/b/f/<CR>gg:\&d<CR>:wq<CR>

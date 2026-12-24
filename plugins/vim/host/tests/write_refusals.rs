@@ -80,3 +80,28 @@ fn a_line_end_in_a_name_stays_on_the_row() {
     assert!(row.ends_with("not written: \"nl\u{fffd}x\""), "{row:?}");
     assert!(!row.contains('\n'), "{row:?}");
 }
+
+/// Not as Neovim, on purpose: see `plugins/vim/addresses.md`.
+#[test]
+fn nothing_is_written_or_deleted_for_a_part_of_an_address() {
+    let rig = Rig::new("write-refusals-address");
+    rig.file("file", b"one\ntwo\nthree\n");
+    rig.file("out", b"kept\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let table = one(editor.clone());
+    let clip = rig.clipping();
+    let mut tui = opened(&host, table, clip, "", Some("file"), None).unwrap();
+    for (address, part) in
+        [("%5", "5"), ("%+1", "+1"), ("3.", "."), ("1,3$", "$")]
+    {
+        for command in ["w! out", "d", "s/o/X/", "g/o/d"] {
+            let line = format!(":{address}{command}<CR>");
+            completed(&host, &mut tui, &line);
+            let refusal = format!("E488: Trailing characters: {part}");
+            assert_eq!(editor.message(), refusal, "{line}");
+        }
+    }
+    assert_eq!(rig.disk("out"), b"kept\n");
+    assert_eq!(editor.text(), "one\ntwo\nthree\n");
+}

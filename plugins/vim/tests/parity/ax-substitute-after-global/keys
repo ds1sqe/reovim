@@ -1,0 +1,1 @@
+:3s/three/X/<CR>:g/six/<CR>:6s<CR>:wq<CR>

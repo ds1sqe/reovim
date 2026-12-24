@@ -75,7 +75,8 @@ impl Vim {
         } else {
             String::from(pattern)
         };
-        self.search.pattern.clone_from(&source);
+        self.search.look_for(source.clone());
+        self.search.substitution.0.clone_from(&source);
         let options = self.search.options;
         let Some(pattern) =
             Pattern::parse(&source, options.ignorecase, options.smartcase)

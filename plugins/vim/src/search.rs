@@ -43,6 +43,8 @@ pub struct Options {
 #[derive(Clone, Debug)]
 pub struct Search {
     pub pattern: String,
+    /// The last pattern searched for, which a `:s` leaves alone.
+    pub searched: String,
     /// The last `:s`: the pattern it looked for and the replacement
     /// it put, which a bare `:s` — nvim's `:&` — repeats whole. The
     /// two move together and are kept beside [`Self::pattern`], not
@@ -62,11 +64,19 @@ impl Default for Search {
     fn default() -> Self {
         Self {
             pattern: String::new(),
+            searched: String::new(),
             forward: true,
             stale: false,
             options: Options::default(),
             substitution: (String::new(), String::new()),
         }
+    }
+}
+
+impl Search {
+    pub fn look_for(&mut self, pattern: String) {
+        self.searched.clone_from(&pattern);
+        self.pattern = pattern;
     }
 }
 
@@ -301,7 +311,7 @@ impl Vim {
 
     /// A word a search says: through `error`, so it rings, and
     /// nothing moved.
-    fn word(&mut self, message: &str) -> Effect {
+    pub(crate) fn word(&mut self, message: &str) -> Effect {
         self.error(message);
         Effect::Nothing
     }
@@ -828,7 +838,7 @@ impl Vim {
     /// which `star` says.
     fn starred(&mut self, forward: bool) -> Option<usize> {
         let (start, word) = self.keyword_at_cursor()?;
-        self.search.pattern = alloc::format!("\\<{word}\\>");
+        self.search.look_for(alloc::format!("\\<{word}\\>"));
         self.search.forward = forward;
         // Where the search begins: a closed fold is passed whole.
         let from = self.fold_edge(self.window.cursor, forward);

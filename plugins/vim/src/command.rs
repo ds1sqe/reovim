@@ -13,6 +13,11 @@ use crate::{Command, Edit, Effect, Key, Mode, Motion, Vim, edited};
 /// Lines from 0, both ends included.
 type Lines = (usize, usize);
 
+/// As nvim, no offset goes so far.
+const FAR: isize = 0x7fff_ffff;
+const E16: &str = "E16: Invalid range";
+const E35: &str = "E35: No previous regular expression";
+
 impl Vim {
     /// `:`, `/` or `?`: the prompt opens over an empty line of the
     /// two, the mode to return to kept, and the want with it: nvim's
@@ -168,7 +173,7 @@ impl Vim {
     /// the motion, for the cursor or the operator waiting.
     fn searched(&mut self, line: String, forward: bool, n: usize) -> Effect {
         if !line.is_empty() {
-            self.search.pattern = line;
+            self.search.look_for(line);
         }
         self.search.forward = forward;
         self.refusable(|vim| vim.motion(Motion::Search { forward }, n))
@@ -221,14 +226,16 @@ impl Vim {
         if address.is_empty() {
             return Effect::Moved;
         }
-        let range = match self.resolved_lines(address) {
-            Ok(range) => range,
+        let (_, line) = match self.resolved_lines(address) {
+            Ok(lines) => lines,
             Err(effect) => return effect,
         };
+        if line < 0 {
+            return self.word(E16);
+        }
         // nvim's `do_one_cmd` clamps a bare address to the last line
         // where a name past the same address is `E16` instead.
-        let last = self.line_count().saturating_sub(1);
-        let line = range.1.min(last);
+        let line = index(line).min(self.line_count() - 1);
         if let Some(effect) = self.paged_target(line) {
             return effect;
         }
@@ -237,72 +244,255 @@ impl Vim {
     }
 
     /// The one resolver a bin's own `address: utf8` text and the
-    /// engine's own bare address both read through: `%`, `'a,'b`
-    /// (`'<,'>` among them, `<` and `>` being marks like any other),
-    /// `N`, `.`, `$`, `/pat/`, `?pat?`, each item's own `+`/`-`
-    /// offsets, and up to one `,` or `;` joining a second item —
-    /// `;` moving the base the second item and its offsets read from
-    /// to the first item's own line, `,` leaving it the cursor's.
-    /// `E20: Mark not set` for a mark not set, said here and not
-    /// merely answered, since a bin's own call has nowhere else to
-    /// say it; `E486` the same way for a pattern not found.
+    /// engine's own bare address both read through. As nvim, it reads any
+    /// number of items joined by `,` or `;`, of which the last two count:
+    /// `%`, `N`, `.`, `$`, `'x` (`<` and `>` among them), `/pat/`,
+    /// `?pat?`, `\/`, `\?` and `\&`, each with its own offsets. A `;`
+    /// puts the cursor on the line before it, where it stays though the
+    /// rest is refused.
     ///
-    /// A range whose last line stands past the text is
-    /// `E16: Invalid range` and nothing runs, which is nvim's own
-    /// `invalid_range`: `:99d` and `:8,99d` on ten lines say it. A
-    /// bare address with no name past it clamps instead, which is
-    /// where this and the engine's own `:99` part.
+    /// A mark not set and a pattern not found are said here, since a
+    /// bin's own call has nowhere else to say it. So is a range that
+    /// ends above its start (`E493`; nvim asks whether to swap it, a
+    /// question this resolver has no door for), or that leaves the text
+    /// (`E16`). A bare address past the text clamps instead.
     ///
     /// # Errors
     /// The `Effect` the failure already said, `Nothing` in every case
     /// today.
     pub fn lines_of(&mut self, address: &str) -> Result<Lines, Effect> {
-        let lines = self.resolved_lines(address)?;
-        if lines.1 > self.line_count().saturating_sub(1) {
-            self.error("E16: Invalid range");
-            return Err(Effect::Nothing);
-        }
-        Ok(lines)
-    }
-
-    /// The address resolved, its lines as the text names them and not
-    /// yet judged against the text's end.
-    fn resolved_lines(&mut self, address: &str) -> Result<Lines, Effect> {
-        if address == "%" {
-            return Ok((0, self.line_count().saturating_sub(1)));
-        }
-        let here = self.position().0;
-        let last = self.line_count().saturating_sub(1);
-        let split = item_span(address);
-        let (first, rest) = address.split_at(split);
-        let from = self.resolved_item(first, here, last)?;
-        if let Some(rest) = rest.strip_prefix(';') {
-            let to = self.resolved_item(rest, from, last)?;
-            return self.ascending(from, to);
-        }
-        let Some(rest) = rest.strip_prefix(',') else {
-            return Ok((from, from));
-        };
-        let to = self.resolved_item(rest, here, last)?;
-        self.ascending(from, to)
-    }
-
-    /// The two ends of a range as a range, or `E493` where the second
-    /// stands above the first. nvim asks `Backwards range given, OK to
-    /// swap (y/n)?` and, where it cannot ask — `-es`, a `-c` line —
-    /// refuses with E493 and runs nothing; a question is a door this
-    /// resolver has not, so it refuses. nvim names the command text
-    /// after the word, which the one resolver, given the address
-    /// alone, never sees.
-    ///
-    /// # Errors
-    /// `Nothing`, the word already said.
-    fn ascending(&mut self, from: usize, to: usize) -> Result<Lines, Effect> {
+        let (from, to) = self.resolved_lines(address)?;
         if to < from {
-            self.error("E493: Backwards range given");
-            return Err(Effect::Nothing);
+            return Err(self.word("E493: Backwards range given"));
         }
-        Ok((from, to))
+        if from < 0 || to > self.last_line() {
+            return Err(self.word(E16));
+        }
+        Ok((index(from), index(to)))
+    }
+
+    /// The number of the last line, which counts from 1.
+    fn last_line(&self) -> isize {
+        self.line_count().cast_signed()
+    }
+
+    /// The address resolved, its lines numbered from 1 and not yet
+    /// judged against the text: 0 and less stand before it. A part that
+    /// is no address is an error: nvim goes on with what it did read, so
+    /// `:%5d` empties a file there.
+    fn resolved_lines(
+        &mut self,
+        address: &str,
+    ) -> Result<(isize, isize), Effect> {
+        let mut rest = address.trim_start();
+        let mut here = self.position().0.cast_signed() + 1;
+        let mut from = None;
+        loop {
+            let first = rest.starts_with('%').then_some(1).or(from);
+            let (to, past) = self.resolved_item(rest, here)?;
+            match past.chars().next() {
+                Some(';') => here = self.based(to),
+                Some(',') => (),
+                Some(_) => return Err(self.unread(past)),
+                None => return Ok((first.unwrap_or(to), to)),
+            }
+            from = Some(to);
+            rest = past[1..].trim_start();
+        }
+    }
+
+    fn unread(&mut self, part: &str) -> Effect {
+        self.word(&alloc::format!("E488: Trailing characters: {part}"))
+    }
+
+    /// The cursor on `line`, or the nearest one there is, and the line
+    /// that what follows a `;` counts from: also one before the text.
+    fn based(&mut self, line: isize) -> isize {
+        let (_, column) = self.position();
+        self.window.cursor = self.at_position((index(line), column));
+        self.clamp();
+        line.min(self.last_line())
+    }
+
+    /// One address item and what follows it: a base, or the cursor's line
+    /// for none, its offsets, and any patterns searched for from there.
+    fn resolved_item<'a>(
+        &mut self,
+        text: &'a str,
+        here: isize,
+    ) -> Result<(isize, &'a str), Effect> {
+        if let Some(rest) = text.strip_prefix('%') {
+            return Ok((self.last_line(), rest.trim_start()));
+        }
+        let base = self.resolved_base(text, here)?;
+        let (mut line, mut rest) = self.offsets(base)?;
+        while rest.starts_with(['/', '?']) {
+            // As nvim, from the cursor where the line is before the first.
+            let from = Some(line).filter(|&line| line > 0).unwrap_or(here);
+            let found = self.resolved_pattern(rest, from)?;
+            (line, rest) = self.offsets(found)?;
+        }
+        Ok((line, rest))
+    }
+
+    /// `line` moved by every offset that `text` begins with.
+    fn offsets<'a>(
+        &mut self,
+        (mut line, text): (isize, &'a str),
+    ) -> Result<(isize, &'a str), Effect> {
+        let mut rest = text.trim_start();
+        while rest.starts_with(['+', '-']) || digits(rest) > 0 {
+            let (by, past) = offset(rest);
+            let moved = line.checked_add(by).filter(|_| by.abs() < FAR);
+            let far = "E1247: Line number out of range";
+            line = moved.ok_or_else(|| self.word(far))?;
+            rest = past.trim_start();
+        }
+        Ok((line, rest))
+    }
+
+    fn resolved_base<'a>(
+        &mut self,
+        text: &'a str,
+        here: isize,
+    ) -> Result<(isize, &'a str), Effect> {
+        // As nvim: a quote with no name is no address.
+        if text == "'" {
+            return Ok((here, ""));
+        }
+        if let Some(rest) = text.strip_prefix('.') {
+            return Ok((here, rest));
+        }
+        if let Some(rest) = text.strip_prefix('$') {
+            return Ok((self.last_line(), rest));
+        }
+        if let Some(rest) = text.strip_prefix('\'') {
+            return self.resolved_mark(rest);
+        }
+        if let Some(rest) = text.strip_prefix('\\') {
+            return self.resolved_last(rest, here);
+        }
+        if text.starts_with(['/', '?']) {
+            return self.resolved_pattern(text, here);
+        }
+        let (number, rest) = text.split_at(digits(text));
+        if number.is_empty() {
+            return Ok((here, rest));
+        }
+        Ok((number.parse().unwrap_or(isize::MAX), rest))
+    }
+
+    /// `'x`: the mark's own line, `E20` for one not set or one in
+    /// another buffer, which a range cannot cross.
+    fn resolved_mark<'a>(
+        &mut self,
+        rest: &'a str,
+    ) -> Result<(isize, &'a str), Effect> {
+        let name = rest.chars().next().unwrap_or('\'');
+        let found = self
+            .found_mark(name)
+            .filter(|(elsewhere, _)| elsewhere.is_none())
+            .map(|(_, p)| p.line);
+        let Some(line) = found else {
+            return Err(self.word("E20: Mark not set"));
+        };
+        let line = (line.cast_signed() + 1).min(self.last_line());
+        Ok((line, &rest[name.len_utf8()..]))
+    }
+
+    /// `\/` and `\?`, the last pattern searched for, and `\&`, that of
+    /// the last `:s`.
+    fn resolved_last<'a>(
+        &mut self,
+        rest: &'a str,
+        here: isize,
+    ) -> Result<(isize, &'a str), Effect> {
+        let (source, none) = if rest.starts_with('&') {
+            let source = self.search.substitution.0.clone();
+            (source, "E33: No previous substitute regular expression")
+        } else {
+            (self.search.searched.clone(), E35)
+        };
+        if source.is_empty() {
+            return Err(self.word(none));
+        }
+        // As nvim, a `\&` makes it the last pattern searched for too.
+        self.search.look_for(source.clone());
+        let line = self.scanned(&source, here, !rest.starts_with('?'))?;
+        Ok((line, &rest[1..]))
+    }
+
+    /// `/pat/` or `?pat?`: the next (`/`) or previous (`?`) line the
+    /// pattern matches, wrapping all the way round to `here` itself.
+    /// An empty pattern is the last one searched, which this also
+    /// becomes for the next empty one — and the delimiter is the last
+    /// search's direction, as nvim's `v:searchforward` records it, so
+    /// `n` after `:/x/d` goes forward and after `:?x?d` back. One offset
+    /// right behind it is the search's own, which nvim's `do_search`
+    /// clamps to the text.
+    fn resolved_pattern<'a>(
+        &mut self,
+        text: &'a str,
+        here: isize,
+    ) -> Result<(isize, &'a str), Effect> {
+        let forward = text.starts_with('/');
+        let delimiter = if forward { '/' } else { '?' };
+        let (body, rest) = text.split_at(pattern_span(text));
+        let body = &body[1..];
+        let pattern = body.strip_suffix(delimiter).unwrap_or(body);
+        let source = if pattern.is_empty() {
+            self.search.pattern.clone()
+        } else {
+            String::from(pattern)
+        };
+        if source.is_empty() {
+            return Err(self.word(E35));
+        }
+        self.search.look_for(source.clone());
+        self.search.forward = forward;
+        let line = self.scanned(&source, here, forward)?;
+        if !rest.starts_with(['+', '-']) && digits(rest) == 0 {
+            return Ok((line, rest));
+        }
+        let (by, rest) = offset(rest);
+        Ok((line.saturating_add(by).clamp(1, self.last_line()), rest))
+    }
+
+    /// One line the pattern matches, walking from `here` forward or
+    /// back and wrapping at either end; `E486` where none does.
+    fn scanned(
+        &mut self,
+        source: &str,
+        here: isize,
+        forward: bool,
+    ) -> Result<isize, Effect> {
+        let options = self.search.options;
+        let Some(pattern) =
+            Pattern::parse(source, options.ignorecase, options.smartcase)
+        else {
+            return Err(self.missing(source));
+        };
+        // Under `wrapscan` nvim's address search runs from the
+        // cursor's own position all the way round, so `here` is the
+        // last line tried and not one skipped: `:/alpha/d` at line 1
+        // of `alpha` takes line 1 itself. From line 0 it is the first.
+        let count = self.line_count();
+        let here = usize::try_from(here).unwrap_or(0).min(count);
+        let order: Vec<usize> = if forward {
+            (here..count).chain(0..here).collect()
+        } else {
+            let here = here.max(1) - 1;
+            (0..here).rev().chain((here..count).rev()).collect()
+        };
+        let ended = self.ended_text(&pattern);
+        for line in order {
+            match self.begins_on(line, &pattern, ended.as_deref()) {
+                Ok(true) => return Ok(line.cast_signed() + 1),
+                Ok(false) => (),
+                Err(Spent) => return Err(self.too_costly()),
+            }
+        }
+        Err(self.missing(source))
     }
 
     /// The `\n` Vim writes at the end of a last line that has none, as
@@ -348,146 +538,6 @@ impl Vim {
         let mut text = String::from(&self.buffer_state.text[from..to]);
         text.push('\n');
         text.into_bytes()
-    }
-
-    /// One address item: its base, `here` the line relative addresses
-    /// and an empty base read from, then its own `+`/`-` offsets,
-    /// clamped to the text.
-    fn resolved_item(
-        &mut self,
-        text: &str,
-        here: usize,
-        last: usize,
-    ) -> Result<usize, Effect> {
-        let (base, rest) = self.resolved_base(text, here, last)?;
-        let line = base.saturating_add_signed(offset_of(rest));
-        // A `+N` past a pattern is the search's own offset, which
-        // nvim's `do_search` clamps to the text; every other base's
-        // offset stands as written, for `lines_of` to refuse.
-        Ok(if text.starts_with(['/', '?']) { line.min(last) } else { line })
-    }
-
-    /// One address base and what follows it past the base alone: `.`,
-    /// `$`, `'x`, `/pat/`, `?pat?`, digits, or `here` for none of
-    /// them, which is every address item with an empty base — the
-    /// second of `5;+2` among them.
-    fn resolved_base<'a>(
-        &mut self,
-        text: &'a str,
-        here: usize,
-        last: usize,
-    ) -> Result<(usize, &'a str), Effect> {
-        // As nvim: a quote with no name is no address.
-        if text == "'" {
-            return Ok((here, ""));
-        }
-        if let Some(rest) = text.strip_prefix('.') {
-            return Ok((here, rest));
-        }
-        if let Some(rest) = text.strip_prefix('$') {
-            return Ok((last, rest));
-        }
-        if let Some(rest) = text.strip_prefix('\'') {
-            return self.resolved_mark(rest, last);
-        }
-        if text.starts_with(['/', '?']) {
-            return self.resolved_pattern(text, here, last);
-        }
-        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-        let number: usize = text[..digits].parse().unwrap_or(here + 1);
-        Ok((number.saturating_sub(1), &text[digits..]))
-    }
-
-    /// `'x`: the mark's own line, `E20` for one not set or one in
-    /// another buffer, which a range cannot cross.
-    fn resolved_mark<'a>(
-        &mut self,
-        rest: &'a str,
-        last: usize,
-    ) -> Result<(usize, &'a str), Effect> {
-        let name = rest.chars().next().unwrap_or('\'');
-        let found = self
-            .found_mark(name)
-            .filter(|(elsewhere, _)| elsewhere.is_none())
-            .map(|(_, p)| p.line);
-        let Some(line) = found else {
-            self.error("E20: Mark not set");
-            return Err(Effect::Nothing);
-        };
-        Ok((line.min(last), &rest[name.len_utf8()..]))
-    }
-
-    /// `/pat/` or `?pat?`: the next (`/`) or previous (`?`) line the
-    /// pattern matches, wrapping all the way round to `here` itself.
-    /// An empty pattern is the last one searched, which this also
-    /// becomes for the next empty one — and the delimiter is the last
-    /// search's direction, as nvim's `v:searchforward` records it, so
-    /// `n` after `:/x/d` goes forward and after `:?x?d` back.
-    fn resolved_pattern<'a>(
-        &mut self,
-        text: &'a str,
-        here: usize,
-        last: usize,
-    ) -> Result<(usize, &'a str), Effect> {
-        let forward = text.starts_with('/');
-        let delimiter = if forward { '/' } else { '?' };
-        let span = pattern_span(text);
-        let body = &text[1..span];
-        let pattern = body.strip_suffix(delimiter).unwrap_or(body);
-        let source = if pattern.is_empty() {
-            self.search.pattern.clone()
-        } else {
-            String::from(pattern)
-        };
-        self.search.pattern.clone_from(&source);
-        self.search.forward = forward;
-        let options = self.search.options;
-        let Some(compiled) =
-            Pattern::parse(&source, options.ignorecase, options.smartcase)
-        else {
-            return Err(self.not_found());
-        };
-        let line = self.scanned(&compiled, here, last, forward)?;
-        Ok((line, &text[span..]))
-    }
-
-    /// One line the pattern matches, walking from `here` forward or
-    /// back and wrapping at either end; `E486` where none does.
-    fn scanned(
-        &mut self,
-        pattern: &Pattern,
-        here: usize,
-        last: usize,
-        forward: bool,
-    ) -> Result<usize, Effect> {
-        // Under `wrapscan` nvim's address search runs from the
-        // cursor's own position all the way round, so `here` is the
-        // last line tried and not one skipped: `:/alpha/d` at line 1
-        // of `alpha` takes line 1 itself.
-        let order: Vec<usize> = if forward {
-            (here + 1..=last).chain(0..=here).collect()
-        } else {
-            (0..here).rev().chain((here..=last).rev()).collect()
-        };
-        let ended = self.ended_text(pattern);
-        self.first_matching(pattern, &order, ended.as_deref())
-    }
-
-    /// The first of `order` `pattern` matches; `E486` for none of them.
-    fn first_matching(
-        &mut self,
-        pattern: &Pattern,
-        order: &[usize],
-        ended: Option<&str>,
-    ) -> Result<usize, Effect> {
-        let Some((&line, rest)) = order.split_first() else {
-            return Err(self.not_found());
-        };
-        match self.begins_on(line, pattern, ended) {
-            Ok(true) => Ok(line),
-            Ok(false) => self.first_matching(pattern, rest, ended),
-            Err(Spent) => Err(self.too_costly()),
-        }
     }
 
     /// `:nohlsearch`, which `/self/vim/bin/nohlsearch` runs: the marks
@@ -682,21 +732,34 @@ fn split_unescaped(args: &str, sep: char) -> Vec<&str> {
     parts
 }
 
-/// The address text at the front of `line` as Vim's own grammar reads
-/// it — syntax alone, nothing resolved — and what follows it. `%`
-/// stands apart, a whole range and not an item with offsets of its
-/// own; else one item, then up to one `,`- or `;`-joined second one,
-/// each `item_span` on its own.
+/// The address text at the front of `line`, and the command after it: all
+/// that nvim's `skip_range` passes over, read or not. Nothing is
+/// resolved.
 fn address_span(line: &str) -> (&str, &str) {
-    if line.starts_with('%') {
-        return line.split_at(1);
+    let blank = [' ', '\t', ':'];
+    let line = line.trim_start_matches(blank);
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        let past = &line[at + c.len_utf8()..];
+        at += match c {
+            ' '
+            | '\t'
+            | '0'..='9'
+            | '.'
+            | '$'
+            | '%'
+            | '+'
+            | '-'
+            | ','
+            | ';' => 1,
+            '\'' => 1 + past.chars().next().map_or(0, char::len_utf8),
+            '/' | '?' => pattern_span(&line[at..]),
+            '\\' if past.starts_with(['/', '?', '&']) => 2,
+            _ => break,
+        };
     }
-    let mut at = item_span(line);
-    if let Some(rest) = line[at..].strip_prefix([',', ';']) {
-        at += 1;
-        at += item_span(rest);
-    }
-    line.split_at(at)
+    let (address, rest) = line.split_at(at);
+    (address.trim_end(), rest.trim_start_matches(blank))
 }
 
 /// Whether `line` opens with an address of its own, as [`address_span`]
@@ -710,22 +773,9 @@ pub fn addressed_by(line: &str) -> bool {
     !address_span(line).0.is_empty()
 }
 
-/// One address item's own span in bytes: a base — `.`, `$`, `'x`,
-/// `/pat/`, `?pat?`, digits, or nothing, which is every base an
-/// address item may have — then its own run of `+`/`-` offsets.
-/// Nothing of this reads a mark or runs a search: it is syntax, read
-/// once more at [`Vim::lines_of`] to resolve it.
-fn item_span(text: &str) -> usize {
-    let base = if text.starts_with(['.', '$']) {
-        1
-    } else if let Some(rest) = text.strip_prefix('\'') {
-        1 + rest.chars().next().map_or(0, char::len_utf8)
-    } else if text.starts_with(['/', '?']) {
-        pattern_span(text)
-    } else {
-        text.bytes().take_while(u8::is_ascii_digit).count()
-    };
-    base + offset_span(&text[base..])
+/// How many digits `text` begins with.
+fn digits(text: &str) -> usize {
+    text.bytes().take_while(u8::is_ascii_digit).count()
 }
 
 /// `/pat/` or `?pat?`'s own span: the delimiter, the pattern up to
@@ -744,32 +794,21 @@ fn pattern_span(text: &str) -> usize {
     text.len()
 }
 
-/// A run of `+`/`-` offsets' own span in bytes, each an optional
-/// digit run, so `+`, `+2`, `++`, `+2-1` are each one span.
-fn offset_span(text: &str) -> usize {
-    let mut at = 0;
-    while let Some(rest) = text[at..].strip_prefix(['+', '-']) {
-        at += 1;
-        at += rest.bytes().take_while(u8::is_ascii_digit).count();
-    }
-    at
+/// The offset `text` begins with and what follows it: `+N`, `-N`, a sign
+/// alone for 1, or a bare `N`, which goes forward.
+fn offset(text: &str) -> (isize, &str) {
+    let rest = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (number, rest) = rest.split_at(digits(rest));
+    let by = match number {
+        "" => 1,
+        number => number.parse().unwrap_or(isize::MAX),
+    };
+    (if text.starts_with('-') { -by } else { by }, rest)
 }
 
-/// A run of `+`/`-` offsets read as the one number they sum to: no
-/// digits after a sign is `1` for it, as nvim reads `'x++` and `'x+2`
-/// the same.
-fn offset_of(text: &str) -> isize {
-    let mut at = 0;
-    let mut total: isize = 0;
-    while let Some(rest) = text[at..].strip_prefix(['+', '-']) {
-        let sign: isize = if text[at..].starts_with('+') { 1 } else { -1 };
-        at += 1;
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let n: isize = rest[..digits].parse().unwrap_or(1);
-        total += sign * n;
-        at += digits;
-    }
-    total
+/// The line of a number, which 0 has none of: as nvim, the first.
+fn index(line: isize) -> usize {
+    usize::try_from(line).unwrap_or(0).saturating_sub(1)
 }
 
 #[cfg(test)]
@@ -779,7 +818,7 @@ mod tests {
 
     use reovim_pattern::Pattern;
 
-    use super::{address_span, offset_of, split_unescaped};
+    use super::{address_span, offset, split_unescaped};
     use crate::slices::substituted;
 
     fn subst(line: &str, pat: &str, rep: &str, all: bool) -> Option<String> {
@@ -823,14 +862,16 @@ mod tests {
         assert_eq!(address_span("/x/,$d"), ("/x/,$", "d"));
         assert_eq!(address_span("/x\\/y/d"), ("/x\\/y/", "d"), "escaped /");
         assert_eq!(address_span("12"), ("12", ""));
+        assert_eq!(address_span("1,2;$-d"), ("1,2;$-", "d"));
+        assert_eq!(address_span("\\/,\\&d"), ("\\/,\\&", "d"));
+        assert_eq!(address_span(": 1 , 2 :d x"), ("1 , 2", "d x"));
     }
 
     #[test]
-    fn offsets_sum_a_bare_sign_counting_one() {
-        assert_eq!(offset_of(""), 0);
-        assert_eq!(offset_of("+2"), 2);
-        assert_eq!(offset_of("-2"), -2);
-        assert_eq!(offset_of("++"), 2);
-        assert_eq!(offset_of("+2-1"), 1);
+    fn a_sign_alone_counts_one() {
+        assert_eq!(offset("+2-1"), (2, "-1"));
+        assert_eq!(offset("-2"), (-2, ""));
+        assert_eq!(offset("++"), (1, "+"));
+        assert_eq!(offset("3d"), (3, "d"));
     }
 }

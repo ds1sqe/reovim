@@ -118,7 +118,7 @@ impl Vim {
             self.error("E348: No string under cursor");
             return Effect::Nothing;
         }
-        self.search.pattern = literal(&text);
+        self.search.look_for(literal(&text));
         self.search.forward = forward;
         let n = n.saturating_add(own);
         self.motion(Motion::SearchAgain { reversed: false }, n)

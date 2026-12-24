@@ -190,3 +190,62 @@ fn a_change_from_outside_ends_no_engine() {
         assert!(ran.is_ok(), "seed {seed}");
     }
 }
+
+/// Items of an address, and what may join them.
+const ITEMS: &[&str] = &[
+    "",
+    ".",
+    "$",
+    "%",
+    "0",
+    "1",
+    "2",
+    "5",
+    "99",
+    "99999999999999999999",
+    "'a",
+    "'x",
+    "'<lt>",
+    "'",
+    "/a/",
+    "?b?",
+    "/zz/",
+    "/é/",
+    "/\\n/",
+    "//",
+    "\\/",
+    "\\?",
+    "\\&",
+    "+",
+    "-",
+    "--",
+    "+9",
+    "-99",
+    "+99999999999999999999",
+    ",",
+    ",",
+    ";",
+    ";",
+    ";",
+    " ",
+    ":",
+];
+
+#[test]
+fn no_address_ends_the_engine() {
+    let commands = ["", "d", "d 3", "s/a/é/", "g/a/d", "g/b/-,+1d"];
+    for seed in 0..5_000 {
+        let mut random = Random::new(seed);
+        let text = random.text();
+        let mut words = vec!["Vj<Esc>jma/a<CR>"];
+        for _ in 0..4 {
+            words.push(":");
+            let items = 1 + random.under(6);
+            words.extend((0..items).map(|_| random.of(ITEMS)));
+            words.extend([random.of(&commands), "<CR>"]);
+        }
+        let words = words.concat();
+        let ran = std::panic::catch_unwind(|| play(&text, &[&words]));
+        assert!(ran.is_ok(), "seed {seed}: {text:?} {words}");
+    }
+}
