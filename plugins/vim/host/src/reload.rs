@@ -656,12 +656,14 @@ impl Editor {
         self.redrawn(ctx, rd)
     }
 
-    /// The text of a draft loaded again, where it is the one shown.
+    /// The text of a draft loaded again, where it is the one shown. The
+    /// line keeps its number, but the end of a selection stays on its text.
     fn redrawn(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         if self.stay().is_ok_and(|stay| stay.draft == rd) {
+            let normal = self.vim.borrow().mode() == crate::Mode::Normal;
             let line = self.vim.borrow().position().0 + 1;
             self.shown_again(ctx)?;
-            self.restore_line(line);
+            normal.then(|| self.restore_line(line));
         }
         Ok(())
     }

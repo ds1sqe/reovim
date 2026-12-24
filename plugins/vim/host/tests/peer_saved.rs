@@ -378,3 +378,25 @@ fn a_split_from_a_selection_takes_a_shorter_text_of_another_client() {
         assert_eq!(rig.disk("a").len(), 3, "{select}");
     }
 }
+
+#[test]
+fn a_split_from_a_selection_leaves_both_ends_on_their_text() {
+    // The other Client's change, and the lines moved by it.
+    for (n, (keys, by)) in [("ggdd", -1), ("ggOnew<Esc>", 1)].iter().enumerate()
+    {
+        for (m, select) in ["jjlvjjl", "4jllvkkh"].into_iter().enumerate() {
+            let case = format!("{select} {keys}");
+            let rig = Rig::new(&format!("peer-ends-{n}-{m}"));
+            rig.file("a", b"one\ntwo\nthree\nfour\nfive\nsix\n");
+            let (mut vi, mut peer) = (Vi::open(&rig), Vi::open(&rig));
+            vi.go(select);
+            peer.go(keys);
+            vi.go("<C-w>s`<lt>");
+            let first = vi.editor.position();
+            vi.go("`>");
+            let line = |at: usize| at.strict_add_signed(*by);
+            let ends = [(line(2), 1), (line(4), 2)];
+            assert_eq!([first, vi.editor.position()], ends, "{case}");
+        }
+    }
+}
