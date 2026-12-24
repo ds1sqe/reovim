@@ -100,7 +100,12 @@ impl Vim {
 
     /// `run` in the engine, with the number of the state it made.
     pub fn ran(&mut self, run: impl FnOnce(&mut Engine) -> Effect) -> Effect {
-        let effect = self.engine.ran(run);
+        self.told(|vim| vim.ran(run))
+    }
+
+    /// The same for what an answer the engine waited for ends in.
+    pub fn told(&mut self, run: impl FnOnce(&mut Engine) -> Effect) -> Effect {
+        let effect = run(&mut self.engine);
         self.sent(effect)
     }
 

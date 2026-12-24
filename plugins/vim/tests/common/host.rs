@@ -75,15 +75,22 @@ impl Host {
     /// Does what `effect` asks, and what the answer to it asks next.
     fn answer(&mut self, effect: Effect) -> Option<Effect> {
         match effect {
-            Effect::Resolve(input) => Some(self.vim.resolved(resolve(&input))),
-            Effect::Tree(want) => Some(self.vim.tree_found(want.epoch, None)),
+            Effect::Resolve(input) => {
+                Some(self.vim.told(|vim| vim.resolved(resolve(&input))))
+            }
+            Effect::Tree(want) => {
+                Some(self.vim.told(|vim| vim.tree_found(want.epoch, None)))
+            }
             Effect::Search(want) => Some(self.found(&want)),
-            Effect::Clipboard(continuation) => Some(self.vim.reply(&Reply {
-                continuation,
-                kind: reply::PASTED,
-                text: String::from("p\n\nq"),
-                error: 0,
-            })),
+            Effect::Clipboard(continuation) => {
+                let reply = Reply {
+                    continuation,
+                    kind: reply::PASTED,
+                    text: String::from("p\n\nq"),
+                    error: 0,
+                };
+                Some(self.vim.told(|vim| vim.reply(&reply)))
+            }
             Effect::Command(command) => Some(self.ex(&command.line)),
             other => {
                 self.take(other);
@@ -165,7 +172,7 @@ impl Host {
                 len: m.len() as u64,
             })
             .collect();
-        self.vim.matched(want.epoch, &found, Filled::Whole)
+        self.vim.told(|vim| vim.matched(want.epoch, &found, Filled::Whole))
     }
 
     fn walked(&mut self, to: usize) {
