@@ -25,6 +25,9 @@
 ##! Whole-byte writes are sealed from the start.
 ##! A Client waiting for capture or unable to ask the server in
 ##! this frame can return `Busy`, leaving the job unchanged.
+##! `start_save` and `start_save_as` on a Buffer answer `Busy` while
+##! another save or a refresh of it runs, or the store has no writer
+##! free. A Client's draft answers with a job that waits for it.
 ##!
 ##! ```
 ##! use reovim_text_api::publish;
