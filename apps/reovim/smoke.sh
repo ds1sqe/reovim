@@ -2516,45 +2516,8 @@ done
 # close the old upstream on EOF before accepting the reconnect.
 start_relay() {
     local name="$1" proxy="$DIR/run/$1.sock" i
-    python3 -I - "$proxy" "$socket" "$DIR/garble" "$name" <<'PY' &
-import os, socket, sys
-
-def frame(sock):
-    size = sock.recv(4, socket.MSG_WAITALL)
-    if not size:
-        return None
-    count = int.from_bytes(size, 'little')
-    return size + sock.recv(count, socket.MSG_WAITALL)
-
-def target(request):
-    # Skip the size and sequence. An undo is `seen.step`: method 0, 9 bytes.
-    if name in ("undo", "oversized"):
-        return request[12:14] + request[30:36] == b'\x01\x04\0\0\x09\0\0\0'
-    return request[12:14] == b'\x01\x0a'  # Request, Info
-
-path, server, trigger, name = sys.argv[1:]
-broken = False
-with socket.socket(socket.AF_UNIX) as listener:
-    listener.bind(path)
-    listener.listen()
-    for attempt in range(2):
-        client, _ = listener.accept()
-        with client, socket.socket(socket.AF_UNIX) as upstream:
-            upstream.connect(server)
-            while request := frame(client):
-                upstream.sendall(request)
-                answer = frame(upstream)
-                if not broken and target(request) and os.path.exists(trigger):
-                    broken = True
-                    answer = b'\x01\0\0\0\xff'
-                    if name == "oversized":
-                        answer = (32 * 1024 * 1024).to_bytes(4, "little")
-                elif broken and attempt == 1 and request[12] == 0:  # Connect
-                    os.unlink(trigger)
-                    if name == "twice":
-                        answer = b'\x01\0\0\0\xff'
-                client.sendall(answer)
-PY
+    python3 -I "$ROOT/apps/reovim/smoke-relay.py" "$proxy" "$socket" \
+        "$DIR/garble" "$name" &
     PROXY_PID=$!
     for ((i = 0; i < 200; i++)); do
         [[ -S "$proxy" ]] && break
