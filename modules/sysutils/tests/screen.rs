@@ -240,6 +240,28 @@ fn a_following_run_prints_the_whole_screen_again_for_every_frame() {
 }
 
 #[test]
+fn a_frame_among_missed_events_is_printed() {
+    let rig = Rig::new("capture-missed");
+    // A screen on the server, whose ring forgets.
+    rig.file("screen", &encode(&screen(1, &["one"])));
+    let host = editor(&rig);
+    let ctx = host.own();
+    ops::put(&ctx, at(&ctx, "/sys/limit/watch_ring"), b"8".to_vec()).unwrap();
+    let result = line(&ctx, "capture_follow /module/fs/root/screen");
+    assert_eq!(result.tier, 0, "{result:?}");
+    let mut stream = cell::Open::stream(&ctx, result.stream).unwrap();
+    assert_eq!(stream.more(&ctx).unwrap().0, b"one\ncursor 0 0 block\n");
+
+    let two = encode(&screen(1, &["two"]));
+    ops::put(&ctx, at(&ctx, "/module/fs/root/screen"), two).unwrap();
+    for _ in 0..20 {
+        ops::put(&ctx, at(&ctx, "/sys/log"), b"<6>quiet".to_vec()).unwrap();
+    }
+    assert_eq!(stream.more(&ctx).unwrap().0, b"two\ncursor 0 0 block\n");
+    stream.close(&ctx).unwrap();
+}
+
+#[test]
 fn a_run_of_keys_types_a_whole_notation_in_one_write() {
     let rig = Rig::new("keys");
     let host = editor(&rig);

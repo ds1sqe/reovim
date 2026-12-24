@@ -1,6 +1,7 @@
 //! Watch streams preserve event identity and release ownership on close.
 mod common;
 use common::{at, line, set};
+use reovim_kernel_interface::Calls;
 use reovim_rig::Rig;
 use reovim_sdk::{cell::Open, encode, ops};
 
@@ -46,4 +47,56 @@ fn events_color_refusals_and_cancellation() {
             assert_eq!(line(ctx, &format!("watch {path}")).tier, 2);
         }
     }
+}
+
+/// More events on the log than the ring holds.
+fn many(ctx: &dyn Calls) {
+    for _ in 0..20 {
+        ops::put(ctx, at(ctx, "/sys/log"), b"<6>quiet".to_vec()).unwrap();
+    }
+}
+
+#[test]
+fn a_reader_that_missed_events_is_told_once_and_goes_on() {
+    let rig = Rig::new("watch-missed");
+    rig.file("note", b"one\n");
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    ops::put(ctx, at(ctx, "/sys/limit/watch_ring"), b"8".to_vec()).unwrap();
+    let note = at(ctx, "/module/fs/root/note");
+    let write = |text: &[u8]| ops::put(ctx, note, text.to_vec()).unwrap();
+    many(ctx);
+    let open = |name| {
+        let result = line(ctx, &format!("{name} /module/fs/root/note"));
+        assert_eq!(result.tier, 0, "{result:?}");
+        Open::stream(ctx, result.stream).unwrap()
+    };
+    let (mut watch, mut follow) = (open("watch"), open("follow"));
+    let more = |stream: &mut Open| {
+        String::from_utf8(stream.more(ctx).unwrap().0).unwrap()
+    };
+    // The server had more events before than it keeps: none was missed.
+    assert_eq!(
+        (more(&mut watch).as_str(), more(&mut follow).as_str()),
+        ("", "one\n")
+    );
+
+    write(b"one\ntwo\n");
+    many(ctx);
+    let said = more(&mut watch);
+    assert!(said.ends_with(" Overflow note: events were missed\n"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert_eq!(more(&mut follow), "two\n");
+    assert_eq!(
+        (more(&mut watch).as_str(), more(&mut follow).as_str()),
+        ("", "")
+    );
+
+    write(b"one\ntwo\nthree\n");
+    let said = more(&mut watch);
+    assert!(said.ends_with(" Modify note\n"), "{said}");
+    assert!(!said.contains("Overflow"), "{said}");
+    assert_eq!(more(&mut follow), "three\n");
+    watch.close(ctx).unwrap();
+    follow.close(ctx).unwrap();
 }

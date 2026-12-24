@@ -67,7 +67,12 @@ impl Follow for Happening {
         let (events, cursor) = ops::since(ctx, self.cursor)?;
         self.cursor = cursor;
         let mut text = String::new();
-        for event in events.iter().filter(|event| event.rd == self.target) {
+        // The Kernel says of no resource what it no longer holds: an
+        // Overflow names the root, whatever is watched.
+        let told = |event: &&Event| {
+            event.rd == self.target || event.kind == Kind::Overflow
+        };
+        for event in events.iter().filter(told) {
             text.push_str(&self.line(ctx, *event));
         }
         Ok(Some(text.into_bytes()))
@@ -80,8 +85,9 @@ impl Follow for Happening {
 
 impl Happening {
     /// One event: `seq kind name`, the name of the child where the
-    /// event names one, else of the target itself. In color the lines are
-    /// for a screen, which must get no control character of a name.
+    /// event names one, else of the target itself; an Overflow says what
+    /// it means. In color the lines are for a screen, which must get no
+    /// control character of a name.
     fn line(&self, ctx: &dyn Calls, event: Event) -> String {
         let named = |child: Rd| {
             let name = ops::info(ctx, child).ok().and_then(|info| info.name);
@@ -89,7 +95,9 @@ impl Happening {
         };
         let name = event.child.map_or_else(|| self.name.clone(), named);
         let name = if self.color { one_line(&name) } else { name.into() };
-        format!("{} {} {name}\n", event.seq, self.kind(event.kind))
+        let missed = event.kind == Kind::Overflow;
+        let more = if missed { ": events were missed" } else { "" };
+        format!("{} {} {name}{more}\n", event.seq, self.kind(event.kind))
     }
 
     /// The kind of an event, colored as what it did: a Create green, a

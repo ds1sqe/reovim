@@ -63,9 +63,11 @@ impl Follow for Appended {
         }
         let (events, cursor) = ops::since(ctx, self.cursor)?;
         self.cursor = cursor;
-        let changed = events
-            .iter()
-            .any(|event| event.kind == Kind::Modify && event.rd == self.target);
+        // The change may be among events that were missed.
+        let changed = events.iter().any(|event| {
+            event.kind == Kind::Overflow
+                || event.kind == Kind::Modify && event.rd == self.target
+        });
         if !changed {
             return Ok(Some(Vec::new()));
         }

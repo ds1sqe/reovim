@@ -118,7 +118,8 @@ impl Follow for Again {
         let (events, cursor) = ops::since(ctx, self.cursor)?;
         self.cursor = cursor;
         let redrawn = |event: &Event| {
-            event.kind == Kind::Modify && event.rd == self.target
+            event.kind == Kind::Overflow
+                || event.kind == Kind::Modify && event.rd == self.target
         };
         if !events.iter().any(redrawn) {
             return Ok(Some(Vec::new()));
