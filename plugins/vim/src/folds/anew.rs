@@ -29,6 +29,19 @@ impl Unseen {
         Self(whole)
     }
 
+    /// The lines that are in `other` too.
+    fn both(&self, other: &Self) -> Self {
+        let (mut one, mut two) = (0, 0);
+        let mut lines = Vec::new();
+        while let (Some(a), Some(b)) = (self.0.get(one), other.0.get(two)) {
+            lines.push((a.0.max(b.0), a.1.min(b.1)));
+            let first = a.1 < b.1;
+            one += usize::from(first);
+            two += usize::from(!first);
+        }
+        Self::of(lines)
+    }
+
     fn holds(&self, fold: &Candidate) -> bool {
         let (from, to) = lines_of(fold);
         let past = self.0.partition_point(|lines| lines.0 <= from);
@@ -43,7 +56,7 @@ impl Unseen {
 /// edit asked for the scan.
 pub(super) fn closed(
     candidates: &[Candidate],
-    (level, unseen): (u64, Option<Unseen>),
+    (level, unseen): (u64, Option<&Unseen>),
     closed: impl Fn(&Candidate) -> bool,
     known: impl Fn(&Candidate) -> bool,
 ) -> Vec<Candidate> {
@@ -55,7 +68,7 @@ pub(super) fn closed(
             around.pop();
         }
         let shut = closed(new);
-        let seen = || unseen.as_ref().is_some_and(|lines| !lines.holds(new));
+        let seen = || unseen.is_some_and(|lines| !lines.holds(new));
         let stays = !shut
             && (seen()
                 || around.last().is_some_and(|(_, open)| *open)
@@ -71,16 +84,20 @@ pub(super) fn closed(
 impl State {
     /// Keep which lines were out of sight before `edits`, for the scan
     /// after them. Folds that were never made hid nothing on purpose.
+    ///
+    /// Within one undo step a line that was once in sight stays so: while
+    /// `cc` has a line empty, a closed fold above can grow over the open
+    /// one below, and what is typed next parts them again.
     pub(super) fn look_away(&mut self, edits: &Carried<'_>) {
-        let lines = match self.unseen.take() {
-            Some(Unseen(lines)) => lines,
-            None if self.pending()
-                || !self.prepared
-                || self.fault.is_some() =>
-            {
-                return;
-            }
-            None => self.closed.iter().map(lines_of).collect(),
+        let pending = self.pending();
+        let before = self.unseen.take();
+        let before = before.filter(|_| pending || edits.go_on());
+        let now = || Unseen::of(self.closed.iter().map(lines_of).collect());
+        let Unseen(lines) = match before {
+            Some(before) if pending => before,
+            _ if pending || !self.prepared || self.fault.is_some() => return,
+            Some(before) => before.both(&now()),
+            None => now(),
         };
         let carried = lines.into_iter().filter_map(|run| edits.run(run));
         let lines = carried.chain(edits.new_lines()).collect();
@@ -88,11 +105,10 @@ impl State {
     }
 
     pub(super) fn retained(
-        &mut self,
+        &self,
         candidates: &[Candidate],
         level: u64,
     ) -> Vec<Candidate> {
-        let unseen = self.unseen.take();
         let sorted = |old: &[Candidate]| {
             let mut old = old.to_vec();
             old.sort_by_key(|v| v.range.from);
@@ -107,7 +123,7 @@ impl State {
         let (shut, known) = (sorted(&self.closed), sorted(&self.candidates));
         closed(
             candidates,
-            (level, unseen),
+            (level, self.unseen.as_ref()),
             |new| one(&shut, new),
             |new| one(&known, new),
         )

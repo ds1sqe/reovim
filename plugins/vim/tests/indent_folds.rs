@@ -501,6 +501,27 @@ fn an_edit_takes_no_line_out_of_sight() {
     }
 }
 
+/// While the line between them is empty the closed fold above and the open
+/// one below are one, as closed as the upper. The next letter parts them.
+#[test]
+fn a_line_written_anew_leaves_the_open_fold_below_it_open() {
+    let text = "a\n\tone\n\ttwo\nb\n\tsix\n\tten\nend\n";
+    for key in ["cc", "S", "C"] {
+        let mut vim = scene(text, 8, 8);
+        settle(&mut vim);
+        typed(&mut vim, "zMjjjzok");
+        assert_eq!(visible(&vim), [(2, 3)], "{key}");
+        for keys in [key, "n", "o", "<Esc>"] {
+            typed(&mut vim, keys);
+            settle(&mut vim);
+        }
+        assert_eq!(visible(&vim), [], "{key}");
+        typed(&mut vim, "jdd");
+        let left = "a\n\tone\n\ttwo\nno\n\tten\nend\n";
+        assert_eq!(vim.text(), left, "{key}");
+    }
+}
+
 /// The folds an edit puts are new, and follow the level.
 #[test]
 fn lines_put_beside_an_open_fold_are_folded_by_the_level() {

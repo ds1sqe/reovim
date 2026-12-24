@@ -305,6 +305,16 @@ fn some_opened(random: &mut Random, state: &mut State) -> Vec<Line> {
     (0..9).map(line).collect()
 }
 
+/// The scan after an edit; a syntax tree answers at once.
+fn rescanned(state: &mut State, text: &str, method: &str, by: &Values) {
+    if method != "syntax" {
+        return finished(state, text, by);
+    }
+    let fresh = scanned(text, method).candidates;
+    state.closed = state.retained(&fresh, by.foldlevel);
+    state.candidates = fresh;
+}
+
 /// A fold that is closed over a line in sight was closed before: it grew.
 #[test]
 fn no_edit_closes_a_fold_over_a_line_in_sight() {
@@ -323,17 +333,22 @@ fn no_edit_closes_a_fold_over_a_line_in_sight() {
             now.replace_range(at..at + crate::counted(edit.len), &edit.text);
             edits.push(edit);
         }
-        changed(&mut state, &mut text, &edits, &by);
-        if method == "syntax" {
-            let fresh = scanned(&text, method).candidates;
-            state.closed = state.retained(&fresh, level);
-        } else {
-            finished(&mut state, &text, &by);
+        // One undo step at once, or with a scan after each edit.
+        let at_once = random.under(2) == 0;
+        for edit in edits.iter_mut().skip(1) {
+            edit.join = true;
+        }
+        for edits in edits.chunks(if at_once { edits.len() } else { 1 }) {
+            changed(&mut state, &mut text, edits, &by);
+            rescanned(&mut state, &text, method, &by);
         }
         for fold in &state.closed {
             let lines = &was[lines_of(fold)];
+            // The scan before can have closed what this step put.
+            let shut =
+                lines[0] == Line::Hidden || !at_once && lines[0] == Line::Put;
             assert!(
-                lines[0] == Line::Hidden || !lines.contains(&Line::Seen),
+                shut || !lines.contains(&Line::Seen),
                 "{method} {seed}: {before:?} {edits:?} {was:?} {fold:?}"
             );
             looked += 1;

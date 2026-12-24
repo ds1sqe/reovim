@@ -183,6 +183,11 @@ impl<'a> Carried<'a> {
         Self { edits, totals }
     }
 
+    /// Whether they belong to the undo step of the change before them.
+    pub(super) fn go_on(&self) -> bool {
+        self.edits.first().is_some_and(|edit| edit.edit.join)
+    }
+
     /// The edit, if there is only one.
     pub(super) const fn only(&self) -> Option<&'a Edit> {
         let [only] = self.edits.as_slice() else { return None };

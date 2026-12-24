@@ -42,7 +42,8 @@ pub struct State {
     resume: progress::Resume,
     reported: bool,
     syntax: Option<syntax::Source>,
-    /// The lines nobody saw when an edit asked for the next scan.
+    /// The lines nobody saw when an edit asked for a scan, kept for the
+    /// next edit of its undo step. A fold command begins anew.
     unseen: Option<anew::Unseen>,
     /// A move that opens folds ended before this work did.
     reveal: bool,
@@ -174,10 +175,9 @@ impl State {
             let marker = Some(new.marker);
             old.range((marker, 0)..=(marker, MAX_FOLDS)).next().is_some()
         };
-        let unseen = self.unseen.take();
         self.closed = anew::closed(
             &candidates,
-            (options.foldlevel, unseen),
+            (options.foldlevel, self.unseen.as_ref()),
             |new| {
                 closed.contains(&place(new))
                     || one(&closed, new) && !known.contains(&place(new))
@@ -207,6 +207,7 @@ impl State {
         if let Some(error) = self.fault {
             return Err(error);
         }
+        self.unseen = None;
         let candidates = self.candidates.clone();
         let before = self.closed.clone();
         if count.is_none() {
