@@ -11,7 +11,7 @@ use reovim_client_tui::Tui;
 use reovim_kernel_interface::Kind;
 use reovim_plugin_vim::CHANGE;
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, finish_write, opened, said, typed};
+use reovim_rig::{Rig, finish_write, opened, said, save_state, typed};
 use reovim_sdk::ops;
 
 fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
@@ -24,6 +24,25 @@ fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
         opened(&host, plugins, Clip::none(), "", Some("note"), None).unwrap();
     tui.frame(80, 24).unwrap();
     (rig, host, editor, tui)
+}
+
+/// Once the save ends, the file holds `new`. If not, say what the save
+/// did: one refused leaves the file as it was, and is no wrong write.
+fn saved(rig: &Rig, host: &Host, tui: &mut Tui, new: &str, name: &str) {
+    finish_write(host, tui);
+    let disk = rig.disk("note");
+    if disk == new.as_bytes() {
+        return;
+    }
+    let same = disk.iter().zip(new.as_bytes()).take_while(|(a, b)| a == b);
+    panic!(
+        "{name}: the file has {} bytes for {}, the first {} right; {:?}; {:?}",
+        disk.len(),
+        new.len(),
+        same.count(),
+        save_state(host),
+        said(tui),
+    );
 }
 
 /// How many edits the draft took while `keys` ran.
@@ -104,8 +123,7 @@ fn a_change_wider_than_one_edit_carries_lands_whole() {
     let new = old.replace('o', "0");
     assert!(editor.text() == new, "the screen's text");
     typed(&mut tui, ":w<CR>");
-    finish_write(&host, &mut tui);
-    assert!(rig.disk("note") == new.as_bytes(), "the file");
+    saved(&rig, &host, &mut tui, &new, "the edit");
 }
 
 /// The text between two lines far apart is more than one state holds,
@@ -119,8 +137,7 @@ fn two_lines_at_both_ends_of_a_large_file_change_and_write() {
     let new = format!("three\n{middle}three\n");
     assert!(editor.text() == new, "the screen's text");
     typed(&mut tui, ":w<CR>");
-    finish_write(&host, &mut tui);
-    assert!(rig.disk("note") == new.as_bytes(), "the file");
+    saved(&rig, &host, &mut tui, &new, "the edit");
 }
 
 /// A file past what a draft keeps pending with 500 lines changed, too
@@ -164,8 +181,7 @@ fn lands(name: &str, old: &str, keys: &str, new: &str) {
     typed(&mut tui, "<C-r>");
     assert!(editor.text() == new, "{name}: and redone");
     typed(&mut tui, ":w<CR>");
-    finish_write(&host, &mut tui);
-    assert!(rig.disk("note") == new.as_bytes(), "{name}: the file");
+    saved(&rig, &host, &mut tui, new, name);
 }
 
 /// `keys` over `old` change nothing at all and say why; the file takes a
@@ -180,8 +196,7 @@ fn refuses(name: &str, old: &str, keys: &str) {
     typed(&mut tui, "ggx");
     assert!(editor.text() == old[1..], "{name}");
     typed(&mut tui, ":w<CR>");
-    finish_write(&host, &mut tui);
-    assert!(rig.disk("note") == old.as_bytes()[1..], "{name}: the file");
+    saved(&rig, &host, &mut tui, &old[1..], name);
 }
 
 /// A line of the most bytes one change puts in, without its break.
@@ -242,9 +257,7 @@ fn a_macro_past_the_limit_in_all_never_stops_inside_a_change() {
         text = less;
     }
     typed(&mut tui, "ix<Esc>:w<CR>");
-    finish_write(&host, &mut tui);
-    let disk = rig.disk("note");
-    assert!(disk == format!("x{row}").as_bytes(), "the file");
+    saved(&rig, &host, &mut tui, &format!("x{row}"), "after the macro");
 }
 
 /// Rows too wide for a letter put on each to go down as one change. A
