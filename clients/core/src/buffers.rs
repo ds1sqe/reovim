@@ -54,6 +54,7 @@ mod pending;
 mod predicted;
 mod refreshes;
 mod saves;
+mod seen;
 mod syntax;
 mod utf8;
 
@@ -133,6 +134,8 @@ struct Draft {
     automatic_eol: Option<u64>,
     readback: bool,
     raw: bool,
+    /// Edits go by [`seen`], or by [`text`] at an older Server.
+    edits: Hash,
     corrections: Option<(u64, readback::Changed)>,
     syntax: Option<Box<Syntax>>,
     flush: Option<Box<Flush>>,
@@ -422,6 +425,7 @@ impl Buffers {
         let versioned = info.apis.contains(&history::hash());
         let readback = info.apis.contains(&readback::hash());
         let raw = info.apis.contains(&reovim_text_api::bytes::hash());
+        let edits = seen::api(&info.apis);
         if readback {
             core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
         }
@@ -460,6 +464,7 @@ impl Buffers {
             automatic_eol: None,
             readback,
             raw,
+            edits,
             corrections: None,
             syntax,
             flush: None,
@@ -678,12 +683,12 @@ impl Buffers {
         }
         // Nothing of the borrow outlives the call: it goes down the
         // wire, and what it answers is put back in a borrow of its own.
-        let Some((h, expected, edits)) = self.pending(rd)? else {
+        let Some((api, h, many)) = self.pending(rd)? else {
             return Ok(());
         };
-        match sent(ctx, h, expected, &edits) {
-            Ok(()) => {
-                self.landed(ctx, rd)?;
+        match seen::sent(ctx, h, api, many) {
+            Ok(made) => {
+                self.landed(ctx, rd, made)?;
                 self.refresh(ctx, rd)
             }
             // Retain the accepted image until explicit recovery.
@@ -697,29 +702,36 @@ impl Buffers {
         }
     }
 
-    /// What a flush sends, and nothing where nothing is pending: the
-    /// handle, the revision the edits are taken against, and the edits.
+    /// What a flush sends, and how; nothing where nothing is pending.
     fn pending(
         &self,
         rd: Rd,
-    ) -> Result<Option<(Handle, u64, Vec<text::Edit>)>, Error> {
+    ) -> Result<Option<(Hash, Handle, text::Many)>, Error> {
         self.on(rd, |draft| {
             draft
                 .tree
                 .as_ref()
                 .filter(|_| !draft.pending.is_empty())
-                .map(|tree| (draft.h, tree.head, draft.pending.clone()))
+                .map(|tree| text::Many {
+                    expected: tree.head,
+                    edits: draft.pending.clone(),
+                })
+                .map(|many| (draft.edits, draft.h, many))
         })
     }
 
-    /// The revision the server just made, which is the one the draft
-    /// has been reporting: the prediction, kept.
-    fn landed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+    /// The prediction, kept, under the revision `made` by the server.
+    fn landed(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        made: Option<u64>,
+    ) -> Result<(), Error> {
         if self.on(rd, |draft| draft.readback)? {
             return self.canonical(ctx, rd);
         }
         self.on(rd, |draft| {
-            draft.tree = Some(draft.tree()?);
+            draft.tree = Some(predicted::landed(draft.tree()?, made)?);
             draft.pending.clear();
             draft.working = None;
             Ok(())
@@ -1315,16 +1327,4 @@ fn buffer(mut ctx: &dyn Calls, source: Option<Rd>) -> Result<Rd, Error> {
     };
     ops::close(ctx, h)?;
     buffer
-}
-
-/// `edits` as one state on the server, taken against `expected`: one
-/// wire message, whatever a session typed.
-fn sent(
-    mut ctx: &dyn Calls,
-    h: Handle,
-    expected: u64,
-    edits: &[text::Edit],
-) -> Result<(), Error> {
-    let many = text::Many { expected, edits: edits.to_vec() };
-    text::Call(&mut ctx, h).replace_many(many)
 }

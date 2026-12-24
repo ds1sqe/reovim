@@ -13,7 +13,7 @@ use reovim_host::term;
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_rig::{DISK_WAIT, Rig, opened, typed};
 use reovim_sdk::{decode, ops};
-use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, text};
+use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, seen};
 
 const TEST: &str = concat!(
     "server::frame_tests::",
@@ -115,7 +115,7 @@ fn committed(
         if let Some(Inbound::Request { bytes, .. }) = &links.queued
             && matches!(wire::decode(bytes), Some((_, Message::Request(
                 Op::Call { api, method: 1, .. }
-            ))) if api == text::hash())
+            ))) if api == seen::hash())
         {
             return commit_queued(links, kernel);
         }

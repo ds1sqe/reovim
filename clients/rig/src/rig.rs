@@ -97,7 +97,8 @@ fn flush_request(bytes: &[u8]) -> bool {
     use reovim_kernel_interface::wire::{self, Message};
     matches!(wire::decode(bytes), Some((_, Message::Request(
         Op::Call { api, method: 1, .. }
-    ))) if api == reovim_module_text::text::hash())
+    ))) if [reovim_text_api::text::hash(), reovim_text_api::seen::hash()]
+        .contains(&api))
 }
 
 fn path_request(bytes: &[u8]) -> bool {
@@ -113,8 +114,8 @@ fn history_request(bytes: &[u8]) -> bool {
     use reovim_kernel_interface::Op;
     use reovim_kernel_interface::wire::{self, Message};
     matches!(wire::decode(bytes), Some((_, Message::Request(
-        Op::Call { api, method: 2 | 3, .. }
-    ))) if api == reovim_text_api::history::hash())
+        Op::Call { api, method: 0, .. }
+    ))) if api == reovim_text_api::seen::hash())
 }
 
 impl Local {

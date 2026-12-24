@@ -341,10 +341,10 @@ declare! {
     ///
     /// A `replace` on a draft joins the pending revision and `sync` is
     /// what makes it a state on the server. A caller that wants a
-    /// revision boundary asks for one. Once a flush finds another
-    /// Client's run landed first, the draft is stale: `sync`, Undo,
-    /// Redo, save and further edits return `Stale` without a wire call,
-    /// keeping accepted text until `reload` takes the server's head.
+    /// revision boundary asks for one. Once a flush, Undo or Redo finds
+    /// that another Client's run landed first, the draft is stale: these,
+    /// save and further edits return `Stale` without a wire call and
+    /// keep the accepted text until `reload` takes the server's head.
     ///
     /// Capacity flushes are undo boundaries today. `reserve` validates
     /// 1..=256 edits, returning `Invalid` outside that bound and `Stale`

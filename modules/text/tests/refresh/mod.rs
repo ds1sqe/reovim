@@ -393,3 +393,52 @@ fn a_large_source_read_again_gives_all_its_edits_back() {
     };
     assert_eq!(left(3), left(0));
 }
+
+#[test]
+fn a_step_from_another_head_moves_nothing() {
+    use super::{DONE, Kind};
+    use reovim_text_api::seen::Step;
+    let rig = Rig::new("guarded-step");
+    let buffer = rig.buffer(rig.file("f", b"abc"));
+    let (h, cursor) = rig.watch(buffer);
+    assert_eq!(rig.replace(h, 0, 1, "X"), DONE);
+    let step = |expected, back| {
+        rig.call(h, "seen", 0, encode(&Step { expected, back }))
+    };
+    for expected in [1, 3] {
+        for back in [true, false] {
+            let stale = Reply::err(Error::Stale);
+            assert_eq!(step(expected, back), stale, "{expected} {back}");
+        }
+    }
+    let (events, cursor) = rig.since(cursor);
+    assert_eq!((rig.tree(h).1, events.len()), (2, 1));
+    assert_eq!(step(2, true), DONE);
+    assert_eq!(rig.read(buffer), b"abc");
+    assert_eq!(step(1, true), Reply::err(Error::Invalid));
+    assert_eq!(step(1, false), DONE);
+    assert_eq!(rig.read(buffer), b"Xbc");
+    // No head named is any head, as an edit has it.
+    assert_eq!(step(0, true), DONE);
+    assert_eq!(rig.since(cursor).0, [(buffer, Kind::Modify); 3]);
+}
+
+#[test]
+fn guarded_edits_answer_the_revision_they_made() {
+    use super::{DONE, text};
+    let rig = Rig::new("guarded-edits");
+    let buffer = rig.buffer(rig.file("f", b"abc"));
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    let edits = |expected| {
+        let edit = text::Edit { at: 0, len: 1, text: "X".into() };
+        let many = text::Many { expected, edits: vec![edit] };
+        rig.call(h, "seen", 1, encode(&many))
+    };
+    let made = |revision: u64| Reply::ok(Out::Bytes(encode(&revision)));
+    assert_eq!(edits(1), made(2));
+    assert_eq!(edits(1), Reply::err(Error::Stale));
+    assert_eq!(rig.history(h, 2, Vec::new()), DONE);
+    assert_eq!(edits(1), made(3), "not one past the head");
+    assert_eq!(edits(0), made(4), "0 is any");
+    assert_eq!(rig.read(buffer), b"Xbc");
+}

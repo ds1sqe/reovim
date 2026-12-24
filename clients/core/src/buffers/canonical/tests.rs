@@ -43,6 +43,7 @@ fn draft() -> Draft {
         automatic_eol: None,
         readback: true,
         raw: false,
+        edits: reovim_text_api::seen::hash(),
         corrections: None,
         syntax: None,
     }

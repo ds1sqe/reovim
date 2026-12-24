@@ -186,6 +186,31 @@ declare! {
 }
 
 declare! {
+    use crate::text::Many;
+    #[allow(unused_imports)]
+    /// Edits and steps from the head that the caller saw, 0 for any; from
+    /// another one they are `Stale` and nothing moves. A Buffer has it
+    /// beside [`text`](crate::text) and [`history`](crate::history); one
+    /// of an older Server has those two alone.
+    ///
+    /// `step` is `undo` when `back` is set and `redo` otherwise.
+    /// `replace_many` is the one of `text` and answers the revision it
+    /// made, which is not one past the head after another Client's undo.
+    ///
+    /// ```
+    /// use reovim_sdk::Typed;
+    /// let decl = reovim_text_api::seen::decl();
+    /// assert_eq!(decl.method(0).unwrap().name, "step");
+    /// assert_eq!(decl.method(1).unwrap().output, u64::ty());
+    /// ```
+    api seen ver 1 {
+        0 step(step: Step) -> (): WRITE;
+        1 replace_many(many: Many) -> u64: WRITE;
+    }
+    record Step { expected: u64, back: bool }
+}
+
+declare! {
     use reovim_sdk::store::ERROR_BYTES;
     /// Every Buffer: the head written back to the source. `save_as`
     /// writes it to another rd instead; a Buffer over nothing takes

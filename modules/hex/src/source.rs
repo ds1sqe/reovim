@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use reovim_hex_api::hex;
 use reovim_kernel_interface::{Calls, Error, Handle, Hash, Kind, Rd, Rights};
 use reovim_sdk::ops;
-use reovim_text_api::{bytes, history, publish, text, write_guard};
+use reovim_text_api::{bytes, history, publish, seen, text, write_guard};
 
 use crate::{Hex, projection};
 
@@ -199,7 +199,7 @@ impl Hex {
         ctx: &dyn Calls,
         rd: Rd,
         many: &text::Many,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let state = self.snapshot(ctx, rd)?;
         if many.expected != 0 {
             expected(&state, many.expected)?;
@@ -219,7 +219,8 @@ impl Hex {
         let _ = ops::close(ctx, h);
         let revision = result?;
         self.committed(rd, &state, revision, &edits);
-        ctx.changed(rd, Kind::Modify)
+        ctx.changed(rd, Kind::Modify)?;
+        Ok(revision)
     }
 
     pub(super) fn forward(
@@ -234,6 +235,8 @@ impl Hex {
             history::decl()
         } else if api == publish::hash() {
             publish::decl()
+        } else if api == seen::hash() {
+            seen::decl()
         } else if api == write_guard::hash() && number == 0 {
             // Rows of the view are no part of the file, so only a whole
             // save is passed on and never a partial write.

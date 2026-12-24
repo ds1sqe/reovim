@@ -1037,7 +1037,7 @@ fn outside_force_restores_the_inherited_head() {
     typed(&host, &mut tui, "iA<Esc>:e!<CR>");
     assert_eq!(frame(&mut tui).lines[0], "Bkeep");
     assert!(status(&mut tui).contains("[+]"));
-    assert!(reovim_rig::said(&mut tui).contains("not loaded: unsaved"));
+    assert!(reovim_rig::said(&mut tui).contains("unsaved edits elsewhere"));
     typed(&peer, &mut other, ":w<CR>");
     assert_eq!(rig.disk("a"), b"Bkeep\n");
 }

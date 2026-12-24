@@ -14,6 +14,8 @@ mod kept;
 mod syncing;
 #[path = "theirs.rs"]
 mod theirs;
+#[path = "undone.rs"]
+mod undone;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {
@@ -35,8 +37,7 @@ const CHANGES: [Change; 4] =
 const REFUSED: &str = "\"f\" WARNING: The file has been changed since \
                        reading it!!! (add ! to override)";
 const LOST: &str = "W12: changed by another program. :e! takes theirs";
-const KEPT: &str =
-    "W12: not loaded: unsaved edits in another Client. :e! drops them";
+const KEPT: &str = "W12: unsaved edits elsewhere: :e! drops them";
 
 impl View {
     fn open(self) -> Scene {

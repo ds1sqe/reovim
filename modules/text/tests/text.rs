@@ -11,6 +11,7 @@ use reovim_kernel_interface::{
 use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
 use reovim_module_text::{Text, bytes, history, open, publish, text};
 use reovim_sdk::{decode, encode};
+use reovim_text_api::seen;
 
 mod bound;
 mod common;
@@ -181,6 +182,7 @@ impl Rig {
             "leaving" => reovim_text_api::leaving::hash(),
             "text" => text::hash(),
             "history" => history::hash(),
+            "seen" => seen::hash(),
             "bytes" => bytes::hash(),
             "refresh" => reovim_module_text::refresh::hash(),
             _ => publish::hash(),

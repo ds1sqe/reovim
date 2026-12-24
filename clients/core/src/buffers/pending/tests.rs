@@ -39,6 +39,7 @@ fn projected() -> Draft {
         flush_notice: None,
         command: None,
         raw: false,
+        edits: reovim_text_api::seen::hash(),
         stale: None,
         automatic_eol: None,
         readback: true,

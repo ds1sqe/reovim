@@ -2,11 +2,12 @@
 //! the Client installs when it collects the reply.
 
 use super::{
-    Box, Buffers, Calls, Draft, Error, Node, Rd, String, Vec, drafted, history,
+    Box, Buffers, Calls, Draft, Error, Hash, Node, Rd, String, Vec, drafted,
+    history, seen,
 };
 use crate::{Completion, Delivery, Fault, Host, RequestId};
 use reovim_kernel_interface::{Kind, Op, Out, Reply, Token};
-use reovim_sdk::{decode, encode};
+use reovim_sdk::{decode, encode, ops};
 use reovim_text_api::SEVERAL;
 
 const COMMANDS: usize = 16;
@@ -76,6 +77,9 @@ pub(super) struct Command {
     request: Option<RequestId>,
     bytes: Vec<u8>,
     projection: Projection,
+    edits: Hash,
+    /// The head the draft shows, from which the Buffer may move.
+    shown: u64,
     tree: Option<history::Tree>,
     cursor: u64,
     uncertain: bool,
@@ -86,12 +90,10 @@ impl Command {
     fn operation(&self, h: super::Handle) -> Result<Op, Error> {
         match self.stage {
             Stage::Watch => Ok(Op::Watch { h, on: true }),
-            Stage::Move => Ok(Op::Call {
-                h,
-                api: history::hash(),
-                method: self.method,
-                input: Vec::new(),
-            }),
+            Stage::Move => {
+                let back = self.method == 2;
+                Ok(seen::step(h, self.edits, self.shown, back))
+            }
             Stage::Baseline | Stage::Events => {
                 Ok(Op::Since { cursor: self.cursor })
             }
@@ -147,14 +149,7 @@ impl Command {
         source: Rd,
     ) -> Result<(), Error> {
         if matches!(self.stage, Stage::Move) {
-            self.uncertain |= receipt.delivery == Delivery::Uncertain;
-            self.error = receipt
-                .result
-                .map_err(|fault| refused(&fault))
-                .and_then(|out| decode::<()>(value(&out)?))
-                .err();
-            self.stage = Stage::Baseline;
-            return Ok(());
+            return self.moved(receipt);
         }
         if !matches!(self.stage, Stage::Move)
             && matches!(receipt.result, Err(Fault::Kernel(Error::Busy)))
@@ -179,6 +174,21 @@ impl Command {
             Stage::Events => self.events(out, source)?,
             _ => return Err(Error::Invalid),
         }
+        Ok(())
+    }
+
+    fn moved(&mut self, receipt: Completion) -> Result<(), Error> {
+        self.uncertain |= receipt.delivery == Delivery::Uncertain;
+        self.error = receipt
+            .result
+            .map_err(|fault| refused(&fault))
+            .and_then(|out| decode::<()>(value(&out)?))
+            .err();
+        // The view is behind: it keeps its text and nothing moved.
+        if self.error == Some(Error::Stale) {
+            return Err(Error::Stale);
+        }
+        self.stage = Stage::Baseline;
         Ok(())
     }
 
@@ -336,6 +346,7 @@ impl Buffers {
         }
         let generation = draft.generation;
         let projection = Projection::new(draft);
+        let edits = draft.edits;
         let next = state.next_command.checked_add(1).ok_or(Error::NoSpace)?;
         state.next_command = next;
         let token = Token(next);
@@ -347,6 +358,8 @@ impl Buffers {
             request: None,
             bytes: Vec::new(),
             projection,
+            edits,
+            shown: 0,
             tree: None,
             cursor: 0,
             uncertain: false,
@@ -359,24 +372,23 @@ impl Buffers {
     }
 
     /// Head one revision back or on: what is pending goes down first,
-    /// the move is the server's, and the draft takes the head it left.
-    /// The end of the history is the server's `Invalid`, as a caller
-    /// of a Buffer already reads it.
-    fn walked(
-        &self,
-        mut ctx: &dyn Calls,
-        rd: Rd,
-        back: bool,
-    ) -> Result<(), Error> {
+    /// the move is the server's, from the head this draft shows and no
+    /// other, and the draft takes the head it left. The end of the
+    /// history is the server's `Invalid`, as a caller of a Buffer
+    /// already reads it.
+    fn walked(&self, ctx: &dyn Calls, rd: Rd, back: bool) -> Result<(), Error> {
         if self.on(rd, |draft| draft.command.is_some())? {
             return Err(Error::Busy);
         }
         self.writable(rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
+        let shown = self.on(rd, |d| d.revision().map(|at| (d.edits, at)))??;
         let before = self.on(rd, |draft| draft.base().map(|t| t.head))??;
-        let mut call = history::Call(&mut ctx, h);
-        if back { call.undo() } else { call.redo() }?;
+        let step = seen::step(h, shown.0, shown.1, back);
+        let moved = ops::ready(ctx.submit(step));
+        self.on(rd, |d| d.mark_conflict(moved == Err(Error::Stale)))?;
+        moved?;
         self.reread(ctx, rd, h)?;
         self.on(rd, |draft| draft.stepped(before))
     }
@@ -470,6 +482,7 @@ impl Buffers {
         if !self.history_acknowledged(ctx, rd, command.generation)? {
             return Ok(false);
         }
+        command.shown = self.on(rd, |draft| draft.revision())??;
         command.stage = Stage::Watch;
         Ok(true)
     }

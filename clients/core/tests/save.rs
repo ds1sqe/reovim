@@ -47,6 +47,35 @@ fn edit(host: &Host, h: Handle, value: &str) {
         .unwrap();
 }
 
+/// The save names the state that its pending edit made, also where the
+/// server numbered on from what another Client typed and undid.
+#[test]
+fn a_save_of_a_pending_edit_names_the_state_it_made() {
+    let (rig, source, host, h) = fixture("save-number", b"before\n");
+    let ctx = host.own();
+    let mut caller = &ctx as &dyn reovim_kernel_interface::Calls;
+    let over = cell::resolve(&ctx, ROOT, "/self/dev/buffers/0/over").unwrap();
+    let over = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
+    let mut other = rig.client();
+    let theirs = other.open(over, Rights::READ.union(Rights::WRITE)).unwrap();
+    for _ in 0..2 {
+        let edit = text::Edit { at: 0, len: 0, text: "theirs ".into() };
+        text::Call(other.tree(), theirs).replace(edit).unwrap();
+        history::Call(other.tree(), theirs).undo().unwrap();
+    }
+    edit(&host, h, "saved ");
+    let job = publish::Call(&mut caller, h).start_save(0).unwrap();
+    source.complete(Ok(()));
+    let status: publish::Status =
+        decode(&ops::bytes(&ctx, job).unwrap()).unwrap();
+    assert!(status.done && status.error.is_empty(), "{status:?}");
+    let shared = history::Call(other.tree(), theirs).current().unwrap();
+    assert_eq!((shared.head, shared.published), (4, 4));
+    let shown = history::Call(&mut caller, h).current().unwrap();
+    assert_eq!((status.revision, shown), (4, shared));
+    assert_eq!(source.bytes(), b"saved before\n");
+}
+
 #[test]
 fn completion_publishes_the_snapshot_while_a_later_edit_stays_modified() {
     let (_rig, source, host, h) = fixture("save-revision", b"before\n");

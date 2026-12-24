@@ -13,7 +13,7 @@ use reovim_kernel_interface::{Calls, Op, Rd, Rights};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, Stub, buffer_over, frame, typed};
 use reovim_sdk::{cell, ops};
-use reovim_text_api::{history, text};
+use reovim_text_api::{history, seen, text};
 
 fn long_history(host: &Host) -> Rd {
     let own = host.own();
@@ -58,7 +58,7 @@ fn scene(rig: &Rig, table: Table) -> (Rc<Host>, Tui, Rd, Rc<Requests>) {
         if *api == history::hash() && *method == 0 {
             seen.trees.set(seen.trees.get() + 1);
         }
-        if *api == text::hash() && *method == 1 {
+        if *api == seen::hash() && *method == 1 {
             seen.writes.set(seen.writes.get() + 1);
         }
     });

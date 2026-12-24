@@ -2,7 +2,9 @@
 
 use super::queued_quit::Scene;
 use super::{lines, said};
-use reovim_kernel_interface::Error;
+use reovim_kernel_interface::{Calls, Error, Rights};
+use reovim_sdk::{decode, ops};
+use reovim_text_api::{history, text};
 
 /// `other` changed, as text or in Hex, with a save that Ctrl-C let go.
 fn let_go(hex: bool) -> Scene {
@@ -267,4 +269,35 @@ fn a_quit_beside_the_text_of_the_save_waits_for_it() {
             assert_eq!(scene.left, left, "{keys} {result:?}");
         }
     }
+}
+
+/// Another Client typed and undid something, so the server numbers the
+/// next edit higher than this Client could know when the save began.
+#[test]
+fn a_quit_knows_the_saved_text_by_the_number_that_the_server_gave_it() {
+    let mut scene = Scene::new("");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let over = ops::lookup(&ctx, scene.tui.over().unwrap(), "over").unwrap();
+    let buffer = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
+    let h = ctx.open(buffer, Rights::READ | Rights::WRITE).unwrap();
+    let theirs = text::Edit { at: 0, len: 0, text: "their".into() };
+    let mut calls: &dyn Calls = &ctx;
+    text::Call(&mut calls, h).replace(theirs).unwrap();
+    history::Call(&mut calls, h).undo().unwrap();
+    ops::close(&ctx, h).unwrap();
+    let frame = host.wire().frame_scope();
+    scene.keys("iz<Esc>:w<CR>");
+    for _ in 0..256 {
+        host.poll_owned();
+        host.serve();
+    }
+    assert!(scene.disk[1].started(), "{}", said(&mut scene.tui));
+    scene.keys("<C-c>:q<CR>");
+    drop(frame);
+    let line = said(&mut scene.tui);
+    assert!(!line.starts_with("E37:"), "{line}");
+    scene.settle();
+    assert_eq!(scene.left, Some(0));
+    assert_eq!(scene.disk[1].bytes(), b"zysecond\n");
 }

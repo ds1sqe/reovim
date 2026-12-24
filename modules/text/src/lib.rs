@@ -29,6 +29,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
+use reovim_text_api::seen;
 pub use reovim_text_api::{
     bytes, history, leaving, open, publish, refresh, text, unsaved,
 };
@@ -128,8 +129,8 @@ impl State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 10],
-    hashes: [Hash; 10],
+    decls: [Decl; 11],
+    hashes: [Hash; 11],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -193,6 +194,14 @@ fn many(history: &History, many: &text::Many) -> Result<Vec<u8>, Error> {
     Ok(next)
 }
 
+/// Head one state back or on, unless it is not the one expected.
+fn stepped(history: &mut History, step: &seen::Step) -> Result<bool, Error> {
+    if step.expected != 0 && history.head() != step.expected {
+        return Err(Error::Stale);
+    }
+    if step.back { history.undo() } else { history.redo() }
+}
+
 /// The text Module, ready for `load`; `root` is unused.
 #[must_use]
 pub fn boot(_root: &str) -> Booted {
@@ -229,6 +238,7 @@ impl Text {
             reovim_text_api::write_guard::decl(),
             reovim_text_api::file::decl(),
             reovim_text_api::recovery::decl(),
+            seen::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -533,8 +543,10 @@ impl Text {
             guard,
             file,
             recovery,
+            seen,
         ] = self.hashes;
         match api {
+            a if a == seen => seen::dispatch(self, ctx, rd, number, input),
             a if a == recovery => reovim_text_api::recovery::dispatch(
                 self, ctx, rd, number, input,
             ),
@@ -644,6 +656,26 @@ impl history::Api for Text {
 
     fn redo(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.moved(ctx, rd, History::redo)
+    }
+}
+
+impl seen::Api for Text {
+    fn step(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        step: seen::Step,
+    ) -> Result<(), Error> {
+        self.moved(ctx, rd, |history| stepped(history, &step))
+    }
+
+    fn replace_many(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        edits: text::Many,
+    ) -> Result<u64, Error> {
+        self.edited(ctx, rd, "replace", |history| many(history, &edits))
     }
 }
 

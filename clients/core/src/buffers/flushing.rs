@@ -8,7 +8,8 @@ use reovim_sdk::{decode, encode};
 use reovim_text_api::{bytes, history, pages, readback, text};
 
 use super::{
-    Box, Buffers, Calls, Draft, Node, Rc, Rd, State, String, Vec, canonical,
+    Box, Buffers, Calls, Draft, Hash, Node, Rc, Rd, State, String, Vec,
+    canonical, predicted, seen,
 };
 use crate::{Completion, Delivery, Host, RequestId};
 
@@ -59,6 +60,7 @@ enum Stage {
 }
 
 pub(super) struct Flush {
+    api: Hash,
     edits: Vec<text::Edit>,
     raw: Option<bytes::Edit>,
     composer: Option<Composer>,
@@ -116,6 +118,7 @@ impl Flush {
         let composing = composer.is_some();
         let image = composer.as_ref().map(Composer::image);
         Ok(Self {
+            api: draft.edits,
             edits: core::mem::take(&mut draft.pending),
             raw: None,
             composer,
@@ -182,15 +185,14 @@ impl Flush {
                 }),
             };
         }
+        if self.part == Part::Send {
+            let many = text::Many {
+                expected: self.expected,
+                edits: self.global_edits(),
+            };
+            return seen::many(h, self.api, &many);
+        }
         let (api, method, input) = match self.part {
-            Part::Send => (
-                text::hash(),
-                1,
-                encode(&text::Many {
-                    expected: self.expected,
-                    edits: self.global_edits(),
-                }),
-            ),
             Part::Corrections | Part::ReconcileCorrections => {
                 (readback::hash(), 0, encode(&self.expected))
             }
@@ -199,7 +201,7 @@ impl Flush {
             | Part::ReconcileFence
             | Part::PageFence => (history::hash(), 0, Vec::new()),
             Part::PageShape => (pages::hash(), 0, Vec::new()),
-            Part::ReconcileRead => unreachable!(),
+            Part::Send | Part::ReconcileRead => unreachable!(),
         };
         Op::Call { h, api, method, input }
     }
@@ -264,8 +266,13 @@ impl Flush {
             receipt.delivery = Delivery::Uncertain;
         }
         let uncertain = receipt.delivery == Delivery::Uncertain;
-        let outcome =
-            result(&receipt).and_then(|bytes| self.write_result(bytes));
+        let outcome = result(&receipt)
+            // An older Server answers nothing to edits of a text.
+            .and_then(|made| match made {
+                [] => Ok(self.step_head()),
+                _ => decode(made),
+            })
+            .and_then(|made| self.numbered(made));
         self.receipt = Some(receipt);
         if uncertain && outcome.is_err() {
             self.stage = Stage::Uncertain;
@@ -343,15 +350,18 @@ impl Flush {
         Ok(())
     }
 
-    fn write_result(&self, bytes: &[u8]) -> Result<(), Error> {
-        if self.raw.is_none() {
-            return decode(bytes);
-        }
-        let revision: u64 = decode(bytes)?;
-        if revision != self.step_head() {
-            return Err(Error::Stale);
-        }
+    /// The write now loaded made the revision `made`.
+    fn numbered(&mut self, made: u64) -> Result<(), Error> {
+        let guess = self.step_head();
+        self.first += predicted::number(&mut self.predicted, guess, made)?;
         Ok(())
+    }
+
+    /// As much later as the flush before this one was numbered.
+    fn renumbered(&mut self, from: u64, by: u64) {
+        predicted::renumber(&mut self.predicted, from, by);
+        self.expected += by;
+        self.first += by;
     }
 
     fn install(&self, draft: &mut Draft) -> Result<(), Error> {
@@ -680,8 +690,15 @@ impl Buffers {
         let Some(receipt) = host.draft_completion(id) else {
             return Ok(changed);
         };
-        flush.received(receipt, self.on(rd, |draft| draft.readback)?)?;
-        Ok(true)
+        let (guess, first) = (flush.step_head(), flush.first);
+        let outcome =
+            flush.received(receipt, self.on(rd, |draft| draft.readback)?);
+        let by = flush.first - first;
+        self.on(rd, |draft| {
+            let later = draft.queued.iter_mut();
+            later.for_each(|next| next.renumbered(guess, by));
+        })?;
+        outcome.map(|()| true)
     }
 
     pub(super) fn cancel_flush(

@@ -5,6 +5,7 @@ use super::{
     typed,
 };
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 fn chmod(file: &Path, mode: u32) {
     let mode = std::fs::Permissions::from_mode(mode);
@@ -22,6 +23,16 @@ fn names(scene: &Scene) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// Wait until the refused copy is gone: the row speaks before that.
+fn alone(scene: &mut Scene, case: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while names(scene) != ["f"] {
+        assert!(Instant::now() < deadline, "{case}: {:?}", names(scene));
+        scene.tui.tick().unwrap();
+        std::thread::yield_now();
+    }
 }
 
 /// A large file with an edit of its first byte, and that file's path.
@@ -108,7 +119,7 @@ fn a_write_in_place_during_a_large_save_is_told_as_one_before_it() {
         assert_eq!(scene.editor.message(), LOST, "{write}");
         assert_eq!(first(&scene), b'N', "{write}");
         assert!(View::Paged.shows(&scene, 0xa0), "{write}");
-        assert_eq!(names(&scene), ["f"], "{write}");
+        alone(&mut scene, write);
         scene.go(":w<CR>");
         assert_eq!(scene.editor.message(), LOST, "{write}");
         scene.go(":e!<CR>");

@@ -4,12 +4,13 @@ use super::{Error, Flush, Part, Stage, canonical, decode, history, readback};
 use crate::buffers::predicted;
 
 impl Flush {
-    /// Whether the newest state of `tree` is the one this write makes.
-    /// The older ones say nothing: the Server may have dropped some
-    /// for bytes that the draft still lists.
-    fn made(&self, tree: &history::Tree) -> bool {
-        let newest = tree.nodes.last().map(|node| (node.id, node.parent));
-        newest == Some((self.step_head(), self.expected))
+    /// The number of the state this write made, if it is the head and
+    /// the newest of `tree`. The older ones say nothing: the Server may
+    /// have dropped some for bytes that the draft still lists.
+    fn made(&self, tree: &history::Tree) -> Option<u64> {
+        let newest = tree.nodes.last()?;
+        let ours = (newest.id, newest.parent) == (tree.head, self.expected);
+        ours.then_some(newest.id)
     }
 
     pub(super) fn reconcile_head(
@@ -25,9 +26,7 @@ impl Flush {
             self.part = Part::Send;
             return Err(Error::Cancelled);
         }
-        if tree.head != self.step_head() || !self.made(&tree) {
-            return Err(Error::Stale);
-        }
+        self.numbered(self.made(&tree).ok_or(Error::Stale)?)?;
         self.tree = Some(tree);
         self.server = 0;
         self.part = if readback {

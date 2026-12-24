@@ -7,7 +7,7 @@
 //! that are gone. Their ids and head are right either way, and only
 //! the Server picks a state by id.
 
-use super::{String, history};
+use super::{Error, String, history};
 
 use reovim_text_api::SEVERAL;
 
@@ -32,6 +32,36 @@ pub(super) fn grow(tree: &mut history::Tree) {
     let label = String::from("replace");
     tree.nodes.push(history::Node { id, parent: tree.head, label });
     tree.head = id;
+}
+
+/// The state predicted as `guess` is `made`, which is higher where
+/// another Client typed something and undid it. How much higher.
+pub(super) fn number(
+    tree: &mut history::Tree,
+    guess: u64,
+    made: u64,
+) -> Result<u64, Error> {
+    let by = made.checked_sub(guess).ok_or(Error::Stale)?;
+    renumber(tree, guess, by);
+    Ok(by)
+}
+
+/// `tree` with its head, which was predicted, as the state `made`.
+pub(super) fn landed(
+    mut tree: history::Tree,
+    made: Option<u64>,
+) -> Result<history::Tree, Error> {
+    let guess = tree.head;
+    number(&mut tree, guess, made.unwrap_or(guess))?;
+    Ok(tree)
+}
+
+/// The states predicted as `from` and after are `by` higher.
+pub(super) fn renumber(tree: &mut history::Tree, from: u64, by: u64) {
+    let ids = tree.nodes.iter_mut().flat_map(|n| [&mut n.id, &mut n.parent]);
+    for id in ids.chain([&mut tree.head]).filter(|id| **id >= from) {
+        *id += by;
+    }
 }
 
 fn drop_oldest(tree: &mut history::Tree) {

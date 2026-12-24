@@ -699,7 +699,7 @@ impl Driver for Oldest {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        if api == reovim_text_api::history::hash() && method == 2 {
+        if api == reovim_text_api::seen::hash() && method == 0 {
             self.undo_calls.set(self.undo_calls.get() + 1);
             return Reply::err(Error::Invalid);
         }

@@ -21,7 +21,7 @@ use reovim_kernel_interface::{Calls, Hash, Op, Out, Reply, Token};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader};
 use reovim_rig::Rig;
 use reovim_sdk::{cell, decode, encode, ops};
-use reovim_text_api::{SAVE_STATUS_BYTES, bytes, history, publish, text};
+use reovim_text_api::{SAVE_STATUS_BYTES, bytes, history, publish, seen, text};
 
 mod cancel;
 mod current;
@@ -171,7 +171,7 @@ impl Link {
         if self.entry.get() == Entry::Normal
             || !matches!(op,
             Op::Call { api, method, .. }
-                if (api == text::hash() && method == 1)
+                if (api == seen::hash() && method == 1)
                     || (api == bytes::hash() && method == 2))
         {
             return Ok(None);
@@ -1013,7 +1013,7 @@ fn a_refused_owned_flush_keeps_accepted_bytes_and_retries_only_the_refusal() {
     let over = it.points(draft, "over");
     let mut other = server.client();
     let _frame = it.host.wire().frame_scope();
-    server.refuses(Some((text::hash(), 1)));
+    server.refuses(Some((seen::hash(), 1)));
     it.edit(draft, 0, 0, "A").unwrap();
     it.sync(draft).unwrap();
     for _ in 0..8 {
@@ -1413,7 +1413,7 @@ fn a_close_sends_what_is_pending_and_frees_the_draft_either_way() {
     let next = it.scratch();
     let over = it.points(next, "over");
     it.edit(next, 0, 0, "lost\n").unwrap();
-    server.refuses(Some((text::hash(), 1)));
+    server.refuses(Some((seen::hash(), 1)));
     assert_eq!(it.close(next), Err(Error::Denied));
     server.refuses(None);
     assert_eq!(it.names(it.list), [] as [String; 0], "out of the tree");
@@ -1434,7 +1434,7 @@ fn a_sync_the_server_refuses_keeps_the_draft_and_the_edits_pending() {
     // flush will make.
     it.edit(draft, 0, 0, "one\n").unwrap();
     let pending = it.tree(draft);
-    server.refuses(Some((text::hash(), 1)));
+    server.refuses(Some((seen::hash(), 1)));
     assert_eq!(it.synced(draft), Err(Error::Denied));
     assert_eq!(it.bytes(draft.rd), b"one\n", "as the person typed it");
     assert_eq!(it.tree(draft), pending, "and still unpublished");
@@ -1515,7 +1515,7 @@ fn refused_capacity_checkpoints_preserve_accepted_text() {
     for at in 0..255 {
         it.edit(draft, at, 0, "x").unwrap();
     }
-    server.refuses(Some((text::hash(), 1)));
+    server.refuses(Some((seen::hash(), 1)));
     assert_eq!(it.reserve(draft, 2), Err(Error::Denied));
     assert_eq!(it.bytes(draft.rd), "x".repeat(255).as_bytes());
     server.refuses(None);

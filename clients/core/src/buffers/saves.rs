@@ -99,6 +99,8 @@ impl Buffers {
             return self.start_owned_save(ctx, rd, target, checked);
         }
         self.flushed(ctx, rd)?;
+        // The number the Server gave, where an edit was pending.
+        let revision = self.on(rd, |draft| draft.revision())??;
         let job = self.save_job(ctx)?;
         let started = self.begin_save(ctx, job, rd, revision, target, checked);
         let held = match started {

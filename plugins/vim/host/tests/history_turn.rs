@@ -613,7 +613,7 @@ fn a_put_anchor_waits_for_redo_to_cross_an_older_clients_edits() {
 }
 
 #[test]
-fn undoing_a_later_clients_edit_keeps_the_visual_anchor_for_its_put() {
+fn undo_behind_a_later_clients_edit_waits_for_its_reload() {
     let rig = Rig::new("vim-later-history");
     let original = "abc\nA\nnew\nup\nB\nold";
     let pasted = "abc\nA\nnew\nup\nA\nnew";
@@ -625,15 +625,19 @@ fn undoing_a_later_clients_edit_keeps_the_visual_anchor_for_its_put() {
     typed(&mut peer, "rX");
     assert_eq!(other.text(), changed);
     assert_eq!(editor.text(), pasted);
+    typed(&mut tui, "u");
+    assert_eq!((editor.text().as_str(), editor.position()), (pasted, (4, 0)));
+    assert!(editor.message().starts_with("W12: changed in another Client"));
+    typed(&mut tui, ":e!<CR>");
     for (keys, text, row) in [
-        ("u", pasted, 4),
+        ("u", pasted, 0),
         ("<C-r>", changed, 0),
         ("u", pasted, 0),
-        ("u", original, 5),
-        ("<C-r>", pasted, 5),
+        ("u", original, 4),
+        ("<C-r>", pasted, 4),
         ("<C-r>", changed, 0),
         ("u", pasted, 0),
-        ("u", original, 5),
+        ("u", original, 4),
     ] {
         typed(&mut tui, keys);
         assert_eq!(editor.text(), text, "{keys}");
@@ -642,7 +646,7 @@ fn undoing_a_later_clients_edit_keeps_the_visual_anchor_for_its_put() {
 }
 
 #[test]
-fn a_block_put_that_changed_one_row_waits_for_a_later_clients_undo() {
+fn undo_of_a_block_put_behind_a_later_edit_waits_for_its_reload() {
     let rig = Rig::new("vim-later-block-history");
     let original = "xa\nyb\nrest\nlast";
     let pasted = "xa\nxb\nrest\nlast";
@@ -653,11 +657,15 @@ fn a_block_put_that_changed_one_row_waits_for_a_later_clients_undo() {
     let (_, mut peer) = opened_client(&rig);
     typed(&mut peer, "Grz");
     assert_eq!(editor.text(), pasted);
+    typed(&mut tui, "u");
+    assert_eq!((editor.text().as_str(), editor.position()), (pasted, (0, 0)));
+    assert!(editor.message().starts_with("W12: changed in another Client"));
+    typed(&mut tui, ":e!<CR>");
     for (keys, text, row) in [
-        ("u", pasted, 0),
+        ("u", pasted, 3),
         ("<C-r>", changed, 3),
         ("u", pasted, 3),
-        ("u", original, 0),
+        ("u", original, 1),
     ] {
         typed(&mut tui, keys);
         assert_eq!(editor.text(), text, "{keys}");

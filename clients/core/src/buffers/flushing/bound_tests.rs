@@ -170,14 +170,44 @@ fn a_draft_at_the_bound_moves_every_child_of_the_dropped_state() {
     assert_eq!(tree.nodes[1..5], moved);
 }
 
-/// A raw write answers the revision it made; any other than the one
-/// predicted is not this flush's.
+/// Each step answers the revision it made; the steps after it and the
+/// flushes behind it number on from there. None is lower.
 #[test]
-fn a_raw_write_that_made_another_revision_is_stale() {
-    let flush = composed(full(1));
-    let made = |revision: u64| flush.write_result(&encode(&revision));
-    assert_eq!(made(STATES + 1), Ok(()));
-    assert_eq!(made(STATES + 2), Err(Error::Stale));
+fn every_step_takes_the_revision_it_made() {
+    let mut flush = composed(full(1));
+    assert_eq!(flush.numbered(STATES), Err(Error::Stale));
+    assert_eq!(flush.numbered(STATES + 1), Ok(()));
+    assert_eq!(flush.predicted, composed(full(1)).predicted);
+    assert_eq!(flush.numbered(STATES + 3), Ok(()));
+    assert!(flush.next_step());
+    assert_eq!((flush.expected, flush.step_head()), (STATES + 3, STATES + 4));
+    assert_eq!(flush.numbered(STATES + 7), Ok(()));
+    assert_eq!(flush.predicted.head, STATES + 8);
+    let last = flush.predicted.nodes.iter().rev().take(4);
+    let last: Vec<_> = last.map(|node| (node.id, node.parent)).collect();
+    let steps = [
+        (STATES + 8, STATES + 7),
+        (STATES + 7, STATES + 3),
+        (STATES + 3, STATES),
+        (STATES, STATES - 1),
+    ];
+    assert_eq!(last, steps);
+}
+
+/// A lost reply does not say the number; the Server's tree does, also
+/// where another Client typed something and undid it in between.
+#[test]
+fn a_lost_reply_is_told_with_the_revision_the_write_made() {
+    let base = full(1);
+    let mut landed = edited(&base);
+    landed.nodes.last_mut().unwrap().id += 2;
+    landed.head += 2;
+    let mut flush = Flush::new(&mut typing(base)).unwrap();
+    assert_eq!(flush.reconcile_head(&encode(&landed), false), Ok(()));
+    assert_eq!(
+        (flush.step_head(), flush.predicted.head),
+        (STATES + 3, STATES + 3)
+    );
 }
 
 #[test]

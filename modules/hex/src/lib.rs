@@ -25,9 +25,9 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Module,
     Rd, Reply, Rights,
 };
-use reovim_sdk::ops;
+use reovim_sdk::{encode, ops};
 use reovim_text_api::{
-    bytes, history, pages as paged, publish, readback, text, write_guard,
+    bytes, history, pages as paged, publish, readback, seen, text, write_guard,
 };
 
 const OPEN: Flags = Flags::READ.union(Flags::WRITE);
@@ -65,7 +65,7 @@ fn released(state: &mut State, cookie: u64) -> Option<Rd> {
 }
 
 struct Hex {
-    decls: [Decl; 8],
+    decls: [Decl; 9],
     state: RefCell<State>,
 }
 
@@ -87,6 +87,7 @@ pub fn boot(_: &str) -> Booted {
             readback::decl(),
             paged::decl(),
             write_guard::decl(),
+            seen::decl(),
         ],
         state: RefCell::default(),
     });
@@ -208,6 +209,9 @@ impl Hex {
         if api == text::hash() {
             return text::dispatch(self, ctx, rd, number, input);
         }
+        if api == seen::hash() {
+            return seen::dispatch(self, ctx, rd, number, input);
+        }
         if api == paged::hash() {
             return paged::dispatch(self, ctx, rd, number, input);
         }
@@ -252,6 +256,7 @@ impl text::Api for Hex {
             rd,
             &text::Many { expected: 0, edits: alloc::vec![edit] },
         )
+        .map(|_| ())
     }
 
     fn replace_many(
@@ -260,6 +265,26 @@ impl text::Api for Hex {
         rd: Rd,
         many: text::Many,
     ) -> Result<(), Error> {
+        self.replace(ctx, rd, &many).map(|_| ())
+    }
+}
+
+impl seen::Api for Hex {
+    fn step(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        step: seen::Step,
+    ) -> Result<(), Error> {
+        self.forward(ctx, rd, seen::hash(), 0, &encode(&step)).map(|_| ())
+    }
+
+    fn replace_many(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        many: text::Many,
+    ) -> Result<u64, Error> {
         self.replace(ctx, rd, &many)
     }
 }

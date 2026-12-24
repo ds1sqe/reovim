@@ -122,6 +122,51 @@ fn opened_with_theirs(view: View, keys: &str) {
     assert!(frame.lines[0].starts_with(before), "{case}: {frame:?}");
 }
 
+fn taken_back(view: View, reload: &str, changed: bool) {
+    let case = format!("{view:?} {reload} {changed}");
+    let (theirs, before) = rows(view);
+    let mut scene = view.open();
+    let (host, mut tui) = editing(&scene, view);
+    step(&mut scene, ":e<CR>", theirs, KEPT, &case);
+    completed(&host, &mut tui, "u");
+    if changed {
+        Change::Renamed.make(&scene);
+    }
+    let disk = match (changed, view) {
+        (false, _) => before,
+        (true, View::Text) => "Nou",
+        (true, _) => "00000000: 4e",
+    };
+    step(&mut scene, reload, disk, "", &case);
+    assert_eq!(told(&scene), 0, "{case}");
+}
+
+#[test]
+fn edits_that_another_client_took_back_need_no_second_reload() {
+    for view in VIEWS {
+        for reload in [":e<CR>", ":e!<CR>"] {
+            taken_back(view, reload, false);
+            taken_back(view, reload, true);
+        }
+    }
+}
+
+#[test]
+fn edits_made_after_the_words_are_shown_before_a_large_file_that_is_gone() {
+    let mut scene = View::Paged.open();
+    let (host, mut tui) = editing(&scene, View::Paged);
+    scene.go(":e<CR>");
+    assert_eq!(scene.editor.message(), KEPT);
+    completed(&host, &mut tui, "hrC");
+    let theirs = Change::InPlace.make(&scene);
+    scene.go(":e!<CR>");
+    assert_eq!(scene.editor.message(), KEPT);
+    assert_eq!(told(&scene), 0);
+    scene.go(":e!<CR>");
+    assert_eq!((scene.editor.message().as_str(), told(&scene)), ("", 1));
+    assert!(View::Paged.shows(&scene, theirs));
+}
+
 #[test]
 fn edits_made_after_the_warning_go_before_theirs() {
     for view in VIEWS {
@@ -267,5 +312,48 @@ fn own_edits_of_a_large_file_that_is_gone_do_not_hold_up_the_reload() {
     assert_eq!(scene.editor.message(), LOST);
     scene.go(":e!<CR>");
     assert_eq!(scene.editor.message(), "");
+    assert!(View::Paged.shows(&scene, disk));
+}
+
+/// `:e` still drops no edit made on top of what went.
+fn kept_on_top(view: View, refused: bool) {
+    let case = format!("{view:?} {refused}");
+    let mut scene = view.open();
+    let (host, mut tui) = editing(&scene, view);
+    step(&mut scene, ":e<CR>", rows(view).0, KEPT, &case);
+    let words = if refused {
+        completed(&host, &mut tui, "u");
+        scene.go(view.edit().0);
+        "W12: changed in another"
+    } else {
+        scene.go(view.edit().0);
+        completed(&host, &mut tui, ":e!<CR>uu");
+        "E37"
+    };
+    let mine = scene.editor.text();
+    scene.go(":e<CR>");
+    let said = scene.editor.message();
+    assert!(said.starts_with(words), "{case}: {said}");
+    assert_eq!(scene.editor.text(), mine, "{case}");
+}
+
+#[test]
+fn own_edits_stay_when_another_client_took_its_own_back() {
+    for view in VIEWS {
+        kept_on_top(view, true);
+        kept_on_top(view, false);
+    }
+}
+
+#[test]
+fn a_large_file_that_is_gone_is_loaded_once_theirs_are_taken_back() {
+    let mut scene = View::Paged.open();
+    let (host, mut tui) = editing(&scene, View::Paged);
+    scene.go(":e<CR>");
+    assert_eq!(scene.editor.message(), KEPT);
+    completed(&host, &mut tui, "u");
+    let disk = Change::InPlace.make(&scene);
+    scene.go(":e!<CR>");
+    assert_eq!((scene.editor.message().as_str(), told(&scene)), ("", 0));
     assert!(View::Paged.shows(&scene, disk));
 }

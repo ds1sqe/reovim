@@ -7,8 +7,7 @@ use alloc::format;
 use reovim_client_api::{draft, outside};
 use reovim_text_api::history;
 
-const KEPT: &str =
-    "W12: not loaded: unsaved edits in another Client. :e! drops them";
+const KEPT: &str = "W12: unsaved edits elsewhere: :e! drops them";
 
 struct Theirs {
     buffer: Rd,
@@ -91,6 +90,7 @@ impl Editor {
         self.reloaded(ctx)
     }
 
+    /// The unsaved edits of another Client that `:e` would drop.
     fn theirs(&self, mut ctx: &dyn Calls) -> Result<Option<Theirs>, Error> {
         let stay = self.stay()?;
         let mounted = self.mounted_file(stay.draft);
@@ -117,6 +117,7 @@ impl Editor {
         };
         let shared = opened(ctx, buffer, |h| current(ctx, h))?;
         if shared.head == shared.published {
+            self.taken_back(ctx, original, buffer, shared.head)?;
             return Ok(None);
         }
         let (seen, published) = stay.told.get();
@@ -143,6 +144,27 @@ impl Editor {
                     .contains(&local.head),
             told,
         }))
+    }
+
+    /// Show the shared text again where this window shows edits that the
+    /// other Client took back since, and none of its own on top.
+    fn taken_back(
+        &self,
+        ctx: &dyn Calls,
+        original: Rd,
+        buffer: Rd,
+        head: u64,
+    ) -> Result<(), Error> {
+        let stay = self.stay()?;
+        let seen = stay.told.get().0;
+        if [0, head].contains(&seen) {
+            return Ok(());
+        }
+        let local = known(ctx, original, stay.draft, seen)?;
+        if seen != local.head || local.edited || source_lost(ctx, buffer)? {
+            return Ok(());
+        }
+        self.reload(ctx, true)
     }
 
     /// Load the file over their edits and tell every Client, or answer

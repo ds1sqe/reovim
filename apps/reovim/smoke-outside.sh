@@ -150,17 +150,23 @@ for view in text hex; do
     printf 'Fours\n' > "$DIR/peers/new"
     mv "$DIR/peers/new" "$DIR/peers/$view"
     keys "mine$view" : 'e!' Enter
-    shown "mine$view" 'not loaded: unsaved edits in another Client' bottom
+    shown "mine$view" 'unsaved edits elsewhere: :e! drops them' bottom
     shown "mine$view" "$edited"
     keys "mine$view" : 'e!' Enter
     shown "mine$view" "$loaded"
     shown "theirs$view" 'loaded again: unsaved edits dropped' bottom
-    [[ $(cat "$DIR/peers/$view") == Fours ]] || fail 'a reload wrote the file'
+    # That window still shows its edits, so nothing it does goes further.
+    keys "theirs$view" u
+    shown "theirs$view" 'W12: changed in another Client' bottom
+    shown "theirs$view" '^yPurs'
+    keys "theirs$view" : w Enter
+    shown "theirs$view" 'W12: changed in another Client' bottom
     for name in mine theirs; do
         keys "$name$view" : 'q!' Enter
         ended "$name$view"
         [[ "$ENDED" == 0 ]] || fail "$name$view exited $ENDED"
     done
+    [[ $(cat "$DIR/peers/$view") == Fours ]] || fail 'the file was written'
 done
 kill -KILL "$SERVER_PID"
 wait "$SERVER_PID" 2>/dev/null || true

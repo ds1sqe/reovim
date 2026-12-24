@@ -89,6 +89,24 @@ fn a_file_removed_while_the_copy_syncs_is_written_again() {
     }
 }
 
+fn made_again(view: View, write: &str, expected: (&str, u8)) {
+    let mut scene = view.open();
+    scene.go(view.edit().0);
+    std::fs::remove_file(scene.rig.dir().join("f")).unwrap();
+    let told = during(&mut scene, (write, "f"), |scene| {
+        scene.rig.file("f", b"Now\n");
+    });
+    assert_eq!((told.as_str(), first(&scene)), expected, "{view:?} {write}");
+}
+
+#[test]
+fn a_removed_file_made_again_while_the_copy_syncs_is_kept() {
+    for view in [View::Text, View::Hex] {
+        made_again(view, ":w<CR>", (REFUSED, b'N'));
+        made_again(view, ":w!<CR>", ("written", view.edit().1));
+    }
+}
+
 /// A text without a file, `mine` typed into it.
 fn new_text(name: Option<&str>) -> Scene {
     let mut scene = View::Text.open();

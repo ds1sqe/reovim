@@ -39,12 +39,16 @@ its undo history.
 
 Another Client may have edits of the same file that nobody has saved.
 Then `:e` and the first `:e!` show those edits and leave the file alone:
-`W12: not loaded: unsaved edits in another Client. :e! drops them`. The
-next `:e!` loads the file and drops them. If you made edits in between, it
-drops yours and shows theirs again, and the one after it loads the file. If
-the other Client has typed more by then, you see that first. Its row says
-that the file was loaded again. `:e` never drops an edit. A text and
-a view that `:mount hex` shows do the same.
+`W12: unsaved edits elsewhere: :e! drops them`. The next `:e!` loads the
+file and drops them, and the row of the other Client says so. If you made
+edits in between, it drops yours and shows theirs again, and the one after
+it loads the file. If the other Client has typed more by then, you see that
+first; if it has undone its edits, `:e` loads the file. `:e` never drops an
+edit. A text and a view that `:mount hex` shows do the same.
+
+A window that still shows older text changes nothing: an edit, `u`,
+`Ctrl-R` and `:w` say `W12`, until `:e!` loads the text or, in a text
+window, `:w!` writes the one it shows.
 
 A new mode, owner, name or attribute leaves the bytes alone, so the file
 is read and saved as before. New times, as `touch` sets them, look like a

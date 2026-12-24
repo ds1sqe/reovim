@@ -242,10 +242,7 @@ fn e_takes_what_another_client_did() {
 
     assert_eq!(typed(&mut tui, ":e<CR>"), Step::Changed);
     assert_eq!(lines(&mut tui)[..2], ["one", "two"], "{}", status(&mut tui));
-    assert_eq!(
-        said(&mut tui),
-        "W12: not loaded: unsaved edits in another Client. :e! drops them"
-    );
+    assert_eq!(said(&mut tui), "W12: unsaved edits elsewhere: :e! drops them");
 }
 
 /// Every op a search makes is under `/self` — the draft, the Module
