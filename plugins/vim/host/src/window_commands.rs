@@ -490,6 +490,7 @@ impl Editor {
             self.draft_names.borrow_mut().remove(&draft);
             self.file_names.borrow_mut().remove(&draft);
             self.seen(draft);
+            self.not_left(draft);
         }
         result
     }

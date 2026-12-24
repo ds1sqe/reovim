@@ -650,6 +650,7 @@ impl Editor {
         }
         self.view_landed(write.draft());
         let viewed = self.view_saved(ctx);
+        self.written_after_all(ctx, &write);
         let discarded = self.discard_settled(ctx, &write);
         self.continue_save(ctx, write).and(discarded).and(viewed).and(reported)
     }
@@ -707,9 +708,9 @@ impl Editor {
         let name = self.write_name(ctx, &write);
         self.failed(ctx, &write, error.clone());
         if write.let_go {
-            self.left_unwritten([name]);
+            self.left_unwritten([(name, None)]);
         } else {
-            self.not_written(ctx, name)?;
+            self.not_written(ctx, name, None)?;
         }
         self.fails(&error);
         if let Some(batch) = write.batch.as_mut() {

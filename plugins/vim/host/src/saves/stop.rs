@@ -18,10 +18,14 @@ const DROPPED: &str = "Refused, keys are dropped until Esc";
 /// The longest file name the row shows whole, with its quotes.
 const NAME: usize = 26;
 
+/// A draft and its newest change.
+pub(super) type Whole = (Rd, u64);
+
 #[derive(Default)]
 pub struct Unwritten {
-    /// The files on the row, until the next key.
-    pub names: Vec<String>,
+    /// The files on the row, until the next key. With each the text that
+    /// was refused, if it was to go whole into its own file.
+    names: Vec<(String, Option<Whole>)>,
     /// Keys behind a refusal were dropped, so no key runs until Esc.
     waits: bool,
     /// Typed keys have run since the server took the last edit.
@@ -44,7 +48,8 @@ impl Editor {
     /// then which files the save left unwritten.
     pub(crate) fn save_word(&self) -> Option<Vec<u8>> {
         let left = self.unwritten.borrow();
-        let names: Vec<_> = left.names.iter().map(|name| cut(name)).collect();
+        let names: Vec<_> =
+            left.names.iter().map(|(name, _)| cut(name)).collect();
         let word = format!("not written: {}", names.join(", "));
         let word = (!names.is_empty()).then_some(word);
         if left.waits {
@@ -132,7 +137,7 @@ impl Editor {
             let line = format!("Not written: {}", left.join(", "));
             self.messages.borrow().push(ctx, 3, &line)?;
         }
-        self.left_unwritten(left);
+        self.left_unwritten(left.into_iter().map(|name| (name, None)));
         if cancelled {
             self.fails("Save stopped");
         } else {
@@ -152,14 +157,15 @@ impl Editor {
         if started == Ok(true) {
             return started;
         }
-        let name = match path {
-            "" => self.file_name(ctx, self.stay()?.draft),
-            path => quoted(Some(path)),
+        let draft = self.stay()?.draft;
+        let (name, text) = match path {
+            "" => (self.file_name(ctx, draft), text_now(ctx, draft)),
+            path => (quoted(Some(path)), None),
         };
         if started == Err(Error::Gone) {
             self.unsure(ctx, &name);
         }
-        self.not_written(ctx, name)?;
+        self.not_written(ctx, name, text)?;
         started
     }
 
@@ -169,12 +175,13 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         name: String,
+        text: Option<Whole>,
     ) -> Result<(), Error> {
         // Any other reason is an answer, so the link is there.
         if self.message().starts_with(E212) {
             self.unsure(ctx, &name);
         }
-        self.left_unwritten([name]);
+        self.left_unwritten([(name, text)]);
         self.drop_typed(ctx)
     }
 
@@ -304,12 +311,14 @@ impl Editor {
     /// later write does not replace them.
     pub(super) fn left_unwritten(
         &self,
-        names: impl IntoIterator<Item = String>,
+        names: impl IntoIterator<Item = (String, Option<Whole>)>,
     ) {
         let left = &mut self.unwritten.borrow_mut().names;
-        for name in names {
-            left.retain(|other| *other != name);
-            left.push(name);
+        for (name, text) in names {
+            // Two texts for one name: no save has both.
+            let one = left.iter().all(|had| had.0 != name || had.1 == text);
+            left.retain(|(other, _)| *other != name);
+            left.push((name, text.filter(|_| one)));
         }
     }
 
@@ -348,6 +357,34 @@ impl Editor {
         let file = self.write_file(ctx, write);
         let failed = &mut self.unwritten.borrow_mut().failed;
         failed.retain(|(other, ..)| *other != file);
+    }
+
+    /// A save landed after another one of its file was refused. The row
+    /// names the file no longer when that text is on disk now.
+    pub(super) fn written_after_all(&self, ctx: &dyn Calls, write: &Writing) {
+        let Some(landed) = write.draft() else { return };
+        let mut names = core::mem::take(&mut self.unwritten.borrow_mut().names);
+        names.retain(|(_, text)| !self.on_disk(ctx, landed, *text));
+        self.unwritten.borrow_mut().names = names;
+    }
+
+    /// Whether the save of `landed` has left `text` in its own file.
+    fn on_disk(
+        &self,
+        ctx: &dyn Calls,
+        landed: Rd,
+        text: Option<Whole>,
+    ) -> bool {
+        let Some((draft, _)) = text else { return false };
+        let file = |rd| self.mounted_file(rd).map_or(rd, |(file, _)| file);
+        file(draft) == file(landed)
+            && text_now(ctx, draft) == text
+            && self.unsaved_draft(ctx, draft) == Ok(false)
+    }
+
+    /// A `:wa` came to this draft, or the draft was closed.
+    pub(crate) fn not_left(&self, draft: Rd) {
+        self.unwritten.borrow_mut().asked.retain(|(at, _)| *at != draft);
     }
 
     /// What to say after the editor has left: the failed saves, those
@@ -486,6 +523,13 @@ impl Editor {
         }
         running
     }
+}
+
+/// The text that a save of the whole `draft` would write.
+pub(super) fn text_now(ctx: &dyn Calls, draft: Rd) -> Option<Whole> {
+    let head = crate::changes(ctx, draft).ok()?.head;
+    // One without a history always says 0.
+    (head != 0).then_some((draft, head))
 }
 
 /// Whether the server is gone.

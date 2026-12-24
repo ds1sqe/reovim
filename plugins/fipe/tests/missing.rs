@@ -120,6 +120,29 @@ fn what_is_there_or_cannot_be_known_is_not_called_missing() {
     }
 }
 
+#[test]
+fn cat_says_that_a_name_is_no_file() {
+    use std::os::unix;
+    let rig = Rig::new("fipe-special");
+    rig.file("file", b"x\n");
+    let at = |name: &str| rig.dir().join(name);
+    let pipe = std::process::Command::new("mkfifo").arg(at("pipe")).status();
+    assert!(pipe.unwrap().success());
+    let _socket = unix::net::UnixListener::bind(at("socket")).unwrap();
+    unix::fs::symlink("/dev/full", at("device")).unwrap();
+    unix::fs::symlink("loop", at("loop")).unwrap();
+    let host = rig.utilities();
+    let ctx = host.own();
+    let root = "/module/fs/root";
+    for name in ["pipe", "socket", "device", "loop"] {
+        let line = format!("cat [\"{root}/file\", \"{root}/{name}\"]");
+        let fault = said(&ctx, &line);
+        let words = "a pipe, a socket, a device or a link to itself";
+        let ends = format!(": {root}/{name} is not a file, but {words}");
+        assert!(fault.ends_with(&ends), "{fault}");
+    }
+}
+
 /// A name that is a file and a directory by turns, each made by another
 /// program: a failed command must not decide what it is from then on.
 #[test]

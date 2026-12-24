@@ -4,6 +4,7 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 
+use super::stop::text_now;
 use super::{Calls, Editor, Error, Rd};
 use crate::{draft_source, named};
 
@@ -42,7 +43,7 @@ impl Batch {
     ) -> Result<(), Error> {
         if draft != current || !editor.unnamed()? {
             self.lost = true;
-            editor.not_written(ctx, editor.file_name(ctx, draft))?;
+            editor.not_written(ctx, editor.file_name(ctx, draft), None)?;
         }
         let error = String::from(editor.vim.borrow().notice().2);
         self.refused(editor, ctx, error)
@@ -66,9 +67,10 @@ impl Editor {
             .filter(|draft| !self.owns_directory_draft(*draft))
             .collect();
         let asked = self.changed_names(ctx, &remaining);
+        let refused = |(draft, name)| (name, text_now(ctx, draft));
         if self.save_unfinished() {
             self.drop_typed(ctx)?;
-            self.left_unwritten(asked.into_iter().map(|(_, name)| name));
+            self.left_unwritten(asked.into_iter().map(refused));
             return Ok(false);
         }
         {
@@ -148,7 +150,7 @@ pub(super) fn advance(
             Ok(success) => success,
             Err(error) => editor.write_failed(ctx, draft, current, error)?,
         };
-        editor.unwritten.borrow_mut().asked.retain(|(at, _)| *at != draft);
+        editor.not_left(draft);
         if !success {
             batch.not_started(editor, ctx, draft, current)?;
             continue;

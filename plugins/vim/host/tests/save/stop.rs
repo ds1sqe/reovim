@@ -2,8 +2,9 @@
 
 use super::queued_quit::Scene;
 use super::{Host, Step, lines, saving, typed};
-use reovim_kernel_interface::Error;
+use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_sdk::{cell, ops, walk::ROOT};
+use reovim_text_api::history;
 
 /// What the row says while keys wait, with or without passive bars.
 pub fn word(host: &Host) -> String {
@@ -120,6 +121,78 @@ fn another_save_is_refused_until_a_let_go_write_has_ended() {
         scene.settle();
         assert_eq!(scene.saved(), [true, true], "{again}");
     }
+}
+
+const OVER: &str = ":b0<CR>:w! module/second/file<CR>";
+
+/// The refused `:w` asked for no more than the save that then landed.
+#[test]
+fn a_save_that_lands_takes_its_name_off_the_row() {
+    let [first, second] =
+        ["\"module/controlled/file\"", "\"module/second/file\""];
+    for (keys, refused, landed) in [
+        (":w<CR>", second.into(), String::new()),
+        (":wa<CR>", format!("{first}, {second}"), first.into()),
+        // This text is on no disk.
+        ("ix<Esc>:w<CR>", second.into(), second.into()),
+        (":w copy<CR>", "\"copy\"".into(), "\"copy\"".into()),
+        // The text of another file under this name.
+        (OVER, second.into(), second.into()),
+        // The save of a file with no change, which did not run.
+        (":b0<CR>u:w<CR>", first.into(), first.into()),
+    ] {
+        let mut scene = Scene::new("ix<Esc>");
+        scene.keys(":w<CR><C-c>");
+        scene.keys(keys);
+        let left = |names: String| match names.as_str() {
+            "" => names,
+            _ => format!("not written: {names}"),
+        };
+        assert_eq!(word(&scene.host), left(refused), "{keys}");
+        scene.disk[1].complete(Ok(()));
+        while saving(&scene.host).phase == "running" {
+            scene.turn();
+        }
+        assert_eq!(message(&mut scene), "written", "{keys}");
+        assert_eq!(word(&scene.host), left(landed), "{keys}");
+    }
+}
+
+/// An undo that nobody typed leaves the name there: the text that was
+/// refused is on no disk.
+#[test]
+fn a_save_that_lands_leaves_the_name_of_a_refused_text_undone_since() {
+    let mut scene = Scene::new("");
+    scene.keys(":w<CR><C-c>ix<Esc>:w<CR>");
+    let left = word(&scene.host);
+    let ctx = scene.host.own();
+    let draft = cell::resolve(&ctx, ROOT, "/self/dev/buffers/1").unwrap();
+    let h = ctx.open(draft, Rights::READ | Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    history::Call(&mut caller, h).undo().unwrap();
+    ops::close(&ctx, h).unwrap();
+    scene.turn();
+    assert_eq!(lines(&mut scene.tui)[0], "ysecond");
+    scene.settle();
+    assert_eq!(message(&mut scene), "written");
+    assert_eq!(word(&scene.host), left);
+    assert_eq!(left, "not written: \"module/second/file\"");
+}
+
+/// A script types no key, so the first name still stands at the second.
+#[test]
+fn a_save_that_lands_leaves_a_name_that_two_texts_were_refused_for() {
+    let mut scene = Scene::new("ix<Esc>");
+    scene.keys(":w<CR><C-c>");
+    scene.keys(OVER);
+    super::common::call(&scene.host, "wall");
+    scene.turn();
+    let left =
+        "not written: \"module/controlled/file\", \"module/second/file\"";
+    assert_eq!(word(&scene.host), left);
+    scene.settle();
+    assert_eq!(message(&mut scene), "written");
+    assert_eq!(word(&scene.host), left);
 }
 
 #[test]

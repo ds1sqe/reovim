@@ -207,6 +207,7 @@ impl<'a> Call<'a> {
         let mut paths = self.paths().into_iter();
         match error {
             Error::Unsupported => paths.find_map(|path| self.service(path)),
+            Error::Closed => paths.find_map(|path| self.special(path)),
             Error::NoSpace => paths
                 .find_map(|path| self.large(path))
                 .or_else(|| Some(format!("more than {MOST} for one read"))),
@@ -239,6 +240,16 @@ impl<'a> Call<'a> {
             "{path} is a service ({}), called and not read: stat {path:?}",
             decl.api
         ))
+    }
+
+    fn special(&self, path: &str) -> Option<String> {
+        let rd = self.target(path)?;
+        reovim_text_api::special(self.ctx, rd).then(|| {
+            format!(
+                "{path} is not a file, but a pipe, a socket, a device or a \
+                 link to itself"
+            )
+        })
     }
 
     fn large(&self, path: &str) -> Option<String> {

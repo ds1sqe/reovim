@@ -518,6 +518,25 @@ fn lost_after_stop(landed: usize) -> Result<u8, Fail> {
     scene.finish(None)
 }
 
+/// A file thrown away since then has nothing left to write.
+#[test]
+fn a_stopped_write_all_does_not_name_a_file_that_was_closed() {
+    let [slow, two, last] = ALL;
+    for keys in [":b2<CR>:bd!<CR>", ":bd! module/two/file<CR>"] {
+        let (mut scene, _disks) = three(":wa");
+        typed(&mut scene.tui, "<CR><C-c>");
+        typed(&mut scene.tui, keys);
+        scene.each(|| false);
+        let _ = scene.tui.tick();
+        let Err(Fail::Typed(1, line)) = scene.finish(None) else {
+            panic!("{keys}: left without a word");
+        };
+        assert!(line.contains(&format!("whether {slow} was")), "{line}");
+        assert!(line.contains(&format!("not written: {last}\n")), "{line}");
+        assert!(!line.contains(two), "{keys}: {line}");
+    }
+}
+
 /// The link ends at each message until the first file is on its way.
 #[test]
 fn a_write_all_leaves_no_file_out_wherever_the_link_ends() {

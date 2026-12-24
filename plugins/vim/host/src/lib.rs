@@ -1926,7 +1926,7 @@ impl Editor {
         self.act(ctx, effect)?;
         self.dropped_behind();
         let name = self.file_name(ctx, self.stay()?.draft);
-        self.not_written(ctx, name)
+        self.not_written(ctx, name, None)
     }
 
     /// The draft read whole into the engine: what a flush that moved
