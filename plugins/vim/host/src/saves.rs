@@ -332,8 +332,13 @@ impl Editor {
         match overwrite {
             Overwrite::Refused => return Ok(false),
             Overwrite::Ordinary => self.fixing(ctx)?,
-            // The Client already included this edit in the replacement.
-            Overwrite::Staged => drop(self.vim.borrow_mut().fixed_eol()),
+            Overwrite::Staged => {
+                let mut vim = self.vim.borrow_mut();
+                // The Client already included this edit in the replacement.
+                drop(vim.fixed_eol());
+                // One state holds what was refused, edit by edit.
+                vim.dropped();
+            }
         }
         let started =
             match target {

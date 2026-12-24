@@ -196,8 +196,8 @@ impl Vim {
     }
 
     fn page_change(&self) -> Option<&crate::Change> {
-        let redo = self.buffer_state.undone.walking?;
-        self.buffer_state.undone.next_change(redo)
+        self.buffer_state.undone.walking?;
+        self.buffer_state.undone.crossed()
     }
 
     /// Install a validated window without treating recentering as an edit.
@@ -223,7 +223,7 @@ impl Vim {
         want: &PageWant,
     ) -> Result<(), Error> {
         let prepared = page.prepare(bytes, want.clone())?;
-        self.finish_page_walk();
+        self.buffer_state.undone.walking = None;
         self.install_page(prepared);
         Ok(())
     }
@@ -287,13 +287,6 @@ impl Vim {
         self.select_window(window);
         self.install_page(prepared);
         Ok(())
-    }
-
-    fn finish_page_walk(&mut self) {
-        let Some(redo) = self.buffer_state.undone.walking.take() else {
-            return;
-        };
-        self.buffer_state.undone.step(redo);
     }
 
     pub(crate) fn absolute_effect(&self, mut effect: Effect) -> Effect {

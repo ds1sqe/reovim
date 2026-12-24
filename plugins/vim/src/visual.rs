@@ -597,23 +597,12 @@ impl Vim {
     /// Undo returns to the start of this Visual command. A redo does
     /// too from beside the lines put, `first` to `last`, but a shorter
     /// put or a distant `gv` can leave that farther away.
-    const fn remember_put(
-        &mut self,
-        first: usize,
-        last: usize,
-        unchanged: bool,
-    ) {
+    const fn remember_put(&mut self, first: usize, last: usize) {
         let origin = self.window.visual_origin;
         let lines = (first, last);
         let ends = (origin, origin);
-        self.buffer_state.undone.put = Some(VisualPut {
-            origin,
-            lines,
-            back: None,
-            unchanged,
-            goes_on: false,
-            ends,
-        });
+        self.buffer_state.undone.put =
+            Some(VisualPut { origin, lines, back: None, goes_on: false, ends });
     }
 
     /// `put` is what the selection gave way to.
@@ -663,7 +652,7 @@ impl Vim {
         let Register { text, kind } = register;
         if let (false, Kind::Block(width)) = (lines, kind) {
             let line = self.pos_at(at).line;
-            self.remember_put(line, line, false);
+            self.remember_put(line, line);
             let removed = self.replace(at, end - at, String::new());
             self.window.cursor = at;
             return self.block_in_place(removed, &text, width, n);
@@ -680,8 +669,7 @@ impl Vim {
         // one of them.
         let left = usize::from(!lines && kind == Kind::Line);
         let last = first + put.matches('\n').count() - left;
-        let unchanged = !blank && self.buffer_state.text[at..end] == put;
-        self.remember_put(first, last, unchanged);
+        self.remember_put(first, last);
         let below = put.starts_with('\n');
         let inline = kind == Kind::Char && first == last && !put.is_empty();
         let after = at + put.len();

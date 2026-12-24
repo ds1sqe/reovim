@@ -169,6 +169,9 @@ impl Host {
     }
 
     fn walked(&mut self, to: usize) {
+        if to == self.at {
+            self.vim.history_refused();
+        }
         self.at = to;
         self.text.clone_from(&self.steps[self.at]);
         self.vim.loaded(self.text.as_bytes());

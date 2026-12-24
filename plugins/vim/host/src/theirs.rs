@@ -97,7 +97,7 @@ impl Editor {
         let result = outside::Call(&mut ctx, h).take(draft);
         ops::close(ctx, h)?;
         result?;
-        self.reloaded(ctx)
+        self.shown_again(ctx)
     }
 
     /// The unsaved edits of another Client that `:e` would drop.
@@ -232,6 +232,12 @@ impl Editor {
             self.sync(ctx)?;
         }
         draft::Call(&mut ctx, self.handle()?).reload()?;
+        self.shown_again(ctx)
+    }
+
+    /// The shared text, without what this window had not sent.
+    fn shown_again(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.vim.borrow_mut().dropped();
         self.reloaded(ctx)
     }
 }

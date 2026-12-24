@@ -38,7 +38,7 @@ pub use paging::{PageWant, Paging, PreparedPage};
 mod raw;
 pub use raw::NOT_UTF8;
 mod readback;
-use readback::{Change, VisualPut};
+use readback::{Change, Made, Undone, VisualPut};
 mod references;
 mod replace;
 mod rows;
@@ -558,33 +558,6 @@ impl Prompt {
     }
 }
 
-/// Where the cursor and the marks were before each change, for undo
-/// to put them back as nvim does, and how many of those changes stand
-/// undone.
-#[derive(Debug, Default)]
-struct Undone {
-    before: Vec<Change>,
-    /// Only steps with a local snapshot count against `before`.
-    count: usize,
-    /// Steps beyond either end of this Vim's own snapshots, such
-    /// as undoing edits made before the file opened here.
-    older: usize,
-    newer: usize,
-    /// An undo (`false`) or redo (`true`) is waiting for its reload.
-    /// Never outlives one key, so the Buffer state carries it.
-    walking: Option<bool>,
-    /// A command such as `:d` or `:g` may move before the snapshot.
-    /// Keep the original wanted column until then.
-    want: usize,
-    /// A `:` line records where it was typed, and an operator on a
-    /// selection where that began.
-    saved: Option<(usize, usize)>,
-    /// A Visual put can start far from the cursor at the last key.
-    put: Option<VisualPut>,
-    /// Where a change that found nothing to change was made.
-    idle: Option<(usize, usize)>,
-}
-
 /// One window's remembered view of a Buffer.
 #[derive(Clone, Debug, Default)]
 struct Place {
@@ -952,16 +925,14 @@ impl Vim {
         before: (usize, usize),
         put: Option<VisualPut>,
     ) {
-        let made = self.buffer_state.undone.before.len()
-            - self.buffer_state.undone.count;
-        self.buffer_state.undone.before.truncate(made);
         let marks = self
             .buffer_state
             .marks
             .local
             .range('a'..='z')
             .map(|(&c, &p)| (c, p));
-        self.buffer_state.undone.before.push(Change {
+        self.buffer_state.undone.keep(Change {
+            made: Made::Here,
             cursor: saved.unwrap_or(before),
             put,
             want: self.buffer_state.undone.want,
@@ -972,11 +943,6 @@ impl Vim {
             lines: (usize::MAX, 0),
             idle: None,
         });
-        // The new edit starts a branch here. A later redo cannot
-        // cross steps beyond the end of the old branch.
-        self.buffer_state.undone.count = 0;
-        self.buffer_state.undone.older = 0;
-        self.buffer_state.undone.newer = 0;
     }
 
     /// The one door every edit reaches positions through: marks, jumps
@@ -1775,17 +1741,17 @@ impl Vim {
         let bottom = text[..at + put.len()].matches('\n').count();
         let lines = self.line_count();
         self.buffer_state.marks.in_place = walking
-            .and_then(|redo| self.buffer_state.undone.next_change(redo))
+            .and_then(|_| self.buffer_state.undone.crossed())
             .is_some_and(|change| change.in_place);
         self.buffer_state.text = text.into_owned();
         self.replacing.changed(at);
         self.marked(core::slice::from_ref(&synthetic));
-        match walking {
-            Some(redo) => {
-                let end = bottom + usize::from(!whole);
-                self.undone_cursor((top, bottom, end), redo, lines);
-            }
-            None => self.reloaded_cursor(),
+        if let Some(redo) = walking {
+            let end = bottom + usize::from(!whole);
+            self.undone_cursor((top, bottom, end), redo, lines);
+        } else {
+            self.buffer_state.undone.at = None;
+            self.window.cursor = self.window.cursor.min(self.bound());
         }
         self.resettled();
         Some(synthetic)

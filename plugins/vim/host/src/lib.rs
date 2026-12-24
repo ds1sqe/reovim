@@ -1812,13 +1812,14 @@ impl Editor {
             return Ok(());
         }
         sent?;
-        self.edits_taken(call.status()?.pending);
-        self.flush_message(h, &call.status()?);
+        let status = call.status()?;
+        self.edits_taken(status.pending);
+        self.flush_message(h, &status);
         let after = call.generation()?;
         if after != before {
             self.canonical(ctx, h, before, after)?;
         }
-        Ok(())
+        self.count_state(ctx, &status)
     }
 
     fn flush_message(&self, h: Handle, status: &draft::Status) {
@@ -2018,8 +2019,8 @@ impl Editor {
                 Ok(())
             }
             Effect::Edits(edits) => self.send_each(ctx, &edits),
-            Effect::Undo => self.walk(ctx, true),
-            Effect::Redo => self.walk(ctx, false),
+            Effect::Undo => self.start_history(ctx, true),
+            Effect::Redo => self.start_history(ctx, false),
             Effect::Save(bang) => self.save(ctx, "", bang).map(drop),
             Effect::SaveAs(name, bang) => self.save(ctx, &name, bang).map(drop),
             Effect::Clipboard(continuation) => self.pasting(ctx, continuation),
@@ -2293,12 +2294,6 @@ impl Editor {
             return Ok(None);
         }
         Ok(Some(canonical(token)))
-    }
-
-    /// Head one revision back or on, the text read again after it; the
-    /// end of the history is a message.
-    fn walk(&self, ctx: &dyn Calls, back: bool) -> Result<(), Error> {
-        self.start_history(ctx, back)
     }
 
     /// A Buffer over nothing that was opened for a file says so on

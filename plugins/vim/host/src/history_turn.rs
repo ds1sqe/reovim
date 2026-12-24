@@ -14,6 +14,8 @@ enum Stage {
 pub struct History {
     h: Handle,
     back: bool,
+    /// The state the draft shows, which an undo takes back.
+    from: u64,
     stage: Stage,
     deferred: bool,
     /// What the row says of the undo a refused block insert asks for;
@@ -91,6 +93,7 @@ impl Editor {
         self.history.replace(Some(History {
             h: self.handle()?,
             back,
+            from: self.head(ctx)?,
             stage: Stage::Submit,
             deferred: false,
             said: self.message(),
@@ -113,6 +116,15 @@ impl Editor {
         Ok(false)
     }
 
+    /// Tell the engine which state the step went over, and where it is.
+    fn crossed(&self, ctx: &dyn Calls, history: &History) -> Result<(), Error> {
+        let to = self.head(ctx)?;
+        let mut vim = self.vim.borrow_mut();
+        vim.numbered(history.from);
+        vim.crossed(if history.back { history.from } else { to }, to);
+        Ok(())
+    }
+
     fn finish_history(
         &self,
         ctx: &dyn Calls,
@@ -121,6 +133,8 @@ impl Editor {
     ) -> Result<(), Error> {
         if result.is_err() {
             self.vim.borrow_mut().history_refused();
+        } else {
+            self.crossed(ctx, history)?;
         }
         self.reloaded(ctx)?;
         let end = if history.back { OLDEST } else { NEWEST };

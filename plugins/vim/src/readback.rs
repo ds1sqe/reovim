@@ -4,9 +4,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_kernel_interface::Error;
 
-use crate::{
-    Edit, Effect, Mode, Pos, Undone, Vim, counted, edited, minimal_edit,
-};
+use crate::{Edit, Effect, Mode, Pos, Vim, counted, edited, minimal_edit};
+
+/// As many records as a Buffer keeps states.
+const RECORDS: usize = 4096;
 
 /// Where a Visual put began, kept to place the cursor on undo and redo.
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +17,6 @@ pub struct VisualPut {
     pub lines: (usize, usize),
     /// The last line an undo of a put over a block gives back.
     pub back: Option<usize>,
-    pub unchanged: bool,
     /// An undo of it goes on with the change before, both being of a
     /// block insert that was refused.
     pub goes_on: bool,
@@ -30,11 +30,27 @@ pub struct VisualPut {
 pub struct Idle {
     /// Changes stood undone, which no redo reaches any more.
     cut: bool,
+    /// It stands undone itself.
+    undone: bool,
+}
+
+/// What became of a change on its way to the Buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Made {
+    /// Shown here, and not yet taken by the draft.
+    Here,
+    /// In the draft, which has not heard the number of its state.
+    Sent,
+    /// The state of this number, or for an idle one the state it is on.
+    State(u64),
+    /// No state of its own: it was refused.
+    Nothing,
 }
 
 /// The cursor and named marks before one change.
 #[derive(Debug)]
 pub struct Change {
+    pub made: Made,
     pub cursor: (usize, usize),
     pub put: Option<VisualPut>,
     pub want: usize,
@@ -52,10 +68,10 @@ pub struct Change {
 }
 
 impl Change {
-    /// Whether a step from line `top` on is this change. The records
-    /// do not count what another Client changed.
-    const fn made(&self, top: usize) -> bool {
-        self.lines.0 <= top + 1 && top <= self.lines.1 + 1
+    /// Whether it asks for the number of its state.
+    fn waits(&self) -> bool {
+        self.made == Made::Sent
+            || self.made == Made::Here && self.idle.is_some()
     }
 
     /// The lines an operator was on when a step from `top` to `bottom`
@@ -66,37 +82,75 @@ impl Change {
     }
 }
 
+/// Where the cursor and the marks were before each change, for undo
+/// to put them back as nvim does. A step finds its record by the number
+/// of the state it crosses, as the history is shared: the steps of
+/// other Clients, and those from before the file was opened here, are
+/// in it too and have none.
+#[derive(Debug, Default)]
+pub struct Undone {
+    pub before: Vec<Change>,
+    /// An undo (`false`) or redo (`true`) is waiting for its reload.
+    /// Never outlives one key, so the Buffer state carries it.
+    pub walking: Option<bool>,
+    /// The state that undo takes back, or that redo makes again.
+    crossing: u64,
+    /// The state shown, once the host has told it.
+    pub at: Option<u64>,
+    /// How many states a redo can make again.
+    ahead: usize,
+    /// A command such as `:d` or `:g` may move before the snapshot.
+    /// Keep the original wanted column until then.
+    pub want: usize,
+    /// A `:` line records where it was typed, and an operator on a
+    /// selection where that began.
+    pub saved: Option<(usize, usize)>,
+    /// A Visual put can start far from the cursor at the last key.
+    pub put: Option<VisualPut>,
+    /// Where a change that found nothing to change was made.
+    pub idle: Option<(usize, usize)>,
+}
+
 impl Undone {
-    fn index(&self, redo: bool) -> Option<usize> {
-        if self.older != 0 || self.newer != 0 {
-            return None;
+    /// A new change: no redo reaches what stood undone any more.
+    pub(super) fn keep(&mut self, change: Change) {
+        self.ahead = 0;
+        self.before.retain(|c| !c.idle.is_some_and(|idle| idle.undone));
+        if self.before.len() == RECORDS {
+            self.before.remove(0);
         }
-        let made = self.before.len() - self.count;
-        if redo {
-            (self.count != 0).then_some(made)
-        } else {
-            made.checked_sub(1)
-        }
+        self.before.push(change);
     }
 
-    /// A page may need its target window before the step completes.
-    pub(super) fn next_change(&self, redo: bool) -> Option<&Change> {
-        self.before.get(self.index(redo)?)
+    /// The newest records, as far as the last one with a number.
+    fn unnumbered(&mut self) -> impl Iterator<Item = &mut Change> {
+        let newest = self.before.iter_mut().rev();
+        newest.take_while(|change| !matches!(change.made, Made::State(_)))
     }
 
-    /// A step beyond the local records has no saved cursor. Cross
-    /// those revisions again before using a local snapshot.
-    pub(super) fn step(&mut self, redo: bool) -> Option<usize> {
-        let index = self.index(redo);
-        match (redo, index) {
-            (true, Some(_)) => self.count -= 1,
-            (false, Some(_)) => self.count += 1,
-            (true, None) if self.older > 0 => self.older -= 1,
-            (false, None) if self.newer > 0 => self.newer -= 1,
-            (true, None) => self.newer += 1,
-            (false, None) => self.older += 1,
-        }
-        index
+    /// The record of the step under way, if the change was made here.
+    pub(super) fn crossed(&self) -> Option<&Change> {
+        let state = Made::State(self.crossing);
+        let mut own = self.before.iter().rev().filter(|c| c.idle.is_none());
+        own.find(|change| change.made == state)
+    }
+
+    /// The idle step that an undo or a redo takes before any state, and
+    /// where its cursor was.
+    fn next_idle(
+        &mut self,
+        redo: bool,
+    ) -> Option<(&(usize, usize), &mut Idle)> {
+        let at = self.at.map(Made::State);
+        let here = |c: &&mut Change| {
+            matches!(c.made, Made::Here | Made::Sent) || Some(c.made) == at
+        };
+        // A redo passes over what is not undone, but an undo stops there.
+        let step =
+            |c: &&mut Change| c.idle.map_or(!redo, |idle| idle.undone == redo);
+        let mut changes = self.before.iter_mut().filter(here);
+        let next = if redo { changes.find(step) } else { changes.rfind(step) }?;
+        next.idle.as_mut().map(|idle| (&next.cursor, idle))
     }
 }
 
@@ -178,7 +232,7 @@ impl Vim {
             return;
         }
         let undone = &mut self.buffer_state.undone;
-        let cut = undone.count + undone.older > 0;
+        let ahead = undone.ahead;
         let Some(cursor) = undone.idle.take() else { return };
         // The first change of a `.`, which is no part of a macro.
         let alone = self.repeat.first && !self.macros.joined;
@@ -193,28 +247,152 @@ impl Vim {
         self.repeat.first = false;
         self.snapshot(None, cursor, None);
         if let Some(change) = self.buffer_state.undone.before.last_mut() {
-            change.idle = Some(Idle { cut });
+            change.idle = Some(Idle { cut: ahead > 0, undone: false });
         }
+        self.buffer_state.undone.ahead = ahead;
     }
 
     /// `u`, and Ctrl-r to `redo`: a revision of the Buffer, or a step
     /// that changed no text, which is over at once.
     pub(crate) fn history(&mut self, redo: bool) -> Effect {
         let undone = &mut self.buffer_state.undone;
-        let idle = |change: &Change| change.idle;
-        let next = undone.next_change(redo);
-        if let Some(change) = next.filter(|change| change.idle.is_some()) {
-            let cursor = change.cursor;
-            undone.step(redo);
+        if let Some((&cursor, idle)) = undone.next_idle(redo) {
+            idle.undone = !redo;
             self.window.cursor = self.at_position(cursor);
             self.clamp();
             return Effect::Moved;
         }
-        let last = undone.before.last().and_then(idle);
-        if redo && next.is_none() && last.is_some_and(|idle| idle.cut) {
+        let top = undone.next_idle(false);
+        if redo && top.is_some_and(|(_, idle)| idle.cut) {
             return self.error("Already at newest change");
         }
         if redo { Effect::Redo } else { Effect::Undo }
+    }
+
+    /// The draft took the edits of the last change, which makes a state
+    /// that has no number yet.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let typed = |c| keyed(Key::Char(c), origin::TYPED, &press);
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// vim.numbered(1);
+    /// vim.key(typed('x'));
+    /// assert!(!vim.waits_number());
+    /// vim.sent();
+    /// assert!(vim.waits_number());
+    /// ```
+    pub fn sent(&mut self) {
+        let changes = self.buffer_state.undone.before.iter_mut().rev();
+        let changes = changes.filter(|change| change.idle.is_none());
+        let mut made = Made::Sent;
+        for change in changes.take_while(|change| change.made == Made::Here) {
+            change.made = core::mem::replace(&mut made, Made::Nothing);
+        }
+    }
+
+    /// Whether the engine asks for the number of the state shown: a
+    /// change or a reload has made it another.
+    ///
+    /// ```
+    /// assert!(!reovim_plugin_vim::Vim::default().waits_number());
+    /// ```
+    #[must_use]
+    pub fn waits_number(&self) -> bool {
+        let undone = &self.buffer_state.undone;
+        let newest = undone.before.iter().rev();
+        undone.at.is_none() && !undone.before.is_empty()
+            || newest
+                .take_while(|change| !matches!(change.made, Made::State(_)))
+                .any(Change::waits)
+    }
+
+    /// The Buffer is at state `head`, which the last change the draft
+    /// took made. Each one before it that waits made the state before.
+    /// An undo of that state finds the place of its change by it.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let typed = |c| keyed(Key::Char(c), origin::TYPED, &press);
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abcd\n");
+    /// vim.key(typed('$'));
+    /// vim.key(typed('x'));
+    /// vim.sent();
+    /// vim.numbered(7);
+    /// vim.key(typed('0'));
+    /// vim.key(typed('u'));
+    /// vim.crossed(7, 6);
+    /// vim.loaded(b"abcd\n");
+    /// assert_eq!(vim.position(), (0, 3));
+    /// ```
+    pub fn numbered(&mut self, head: u64) {
+        let undone = &mut self.buffer_state.undone;
+        undone.at = Some(head);
+        let mut state = head;
+        for change in undone.unnumbered().filter(|change| change.waits()) {
+            let own = change.made == Made::Sent;
+            change.made = Made::State(state);
+            state = state.saturating_sub(u64::from(own));
+        }
+    }
+
+    /// The draft gave up every edit whose state has no number yet.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let typed = |c| keyed(Key::Char(c), origin::TYPED, &press);
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// vim.key(typed('$'));
+    /// vim.key(typed('x'));
+    /// vim.sent();
+    /// vim.dropped();
+    /// vim.loaded(b"abc\n");
+    /// // State 7 is of another Client, and so is its undo.
+    /// vim.numbered(7);
+    /// vim.key(typed('0'));
+    /// vim.key(typed('u'));
+    /// vim.crossed(7, 6);
+    /// vim.loaded(b"abd\n");
+    /// assert_eq!(vim.position(), (0, 0));
+    /// ```
+    pub fn dropped(&mut self) {
+        self.buffer_state.undone.at = None;
+        for change in self.buffer_state.undone.unnumbered() {
+            change.made = Made::Nothing;
+        }
+    }
+
+    /// The undo or redo under way crossed the state numbered `state`
+    /// and the Buffer is at `head` now, for the reload after it to place
+    /// the cursor. A change that was not made here has no place kept:
+    /// its first line is shown.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Effect, Vim};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\nXef\n");
+    /// vim.ran(|_| Effect::Undo);
+    /// vim.crossed(3, 2);
+    /// vim.loaded(b"abc\ndef\n");
+    /// assert_eq!(vim.position(), (1, 0));
+    /// ```
+    pub const fn crossed(&mut self, state: u64, head: u64) {
+        let undone = &mut self.buffer_state.undone;
+        undone.crossing = state;
+        undone.at = Some(head);
+        undone.ahead = match undone.walking {
+            Some(false) => undone.ahead + 1,
+            _ => undone.ahead.saturating_sub(1),
+        };
     }
 
     /// Cancel the pending undo or redo cursor before reloading after
@@ -248,23 +426,13 @@ impl Vim {
     /// assert!(!vim.undoes_on(), "one step, and it is over");
     /// ```
     pub fn undoes_on(&mut self) -> bool {
-        let undone = self.buffer_state.undone.next_change(true);
+        let undone = self.buffer_state.undone.crossed();
         let on =
             undone.and_then(|change| change.put).is_some_and(|put| put.goes_on);
         if on {
             self.buffer_state.undone.walking = Some(false);
         }
         on
-    }
-
-    /// A changed reload outside a history step can bring in another
-    /// Client's edits. A saved Visual anchor might now name a different
-    /// revision, so leave subsequent steps to the ordinary cursor rules.
-    pub(super) fn reloaded_cursor(&mut self) {
-        for change in &mut self.buffer_state.undone.before {
-            change.put = None;
-        }
-        self.window.cursor = self.window.cursor.min(self.bound());
     }
 
     /// Undo and redo keep the original byte column. A different
@@ -308,8 +476,7 @@ impl Vim {
         redo: bool,
         lines: usize,
     ) {
-        let index = self.buffer_state.undone.step(redo);
-        let before = index.map(|i| &self.buffer_state.undone.before[i]);
+        let before = self.buffer_state.undone.crossed();
         let stands = before.and_then(|change| change.stands(top, bottom));
         let whole =
             stands.is_some() && before.is_some_and(|change| change.whole);
@@ -369,8 +536,7 @@ impl Vim {
         redo: Option<bool>,
     ) -> Edit {
         let undone = &self.buffer_state.undone;
-        let Some(change) = redo.and_then(|redo| undone.next_change(redo))
-        else {
+        let Some(change) = redo.and_then(|_| undone.crossed()) else {
             return edit;
         };
         let (at, len) = (counted(edit.at), counted(edit.len));
@@ -426,7 +592,7 @@ impl Vim {
         let back = |change: &&Change| {
             (top..=end + 1).contains(&(change.cursor.0 + 1))
                 || self.ends_above(change.cursor.0, top)
-                || !redo && change.selected && change.made(top)
+                || !redo && change.selected
         };
         let line = before.filter(back).map_or(top, |change| change.cursor.0);
         let line = line.min(now - 1);
@@ -446,22 +612,15 @@ impl Vim {
     /// bytes. It still crosses one snapshot, without moving any marks.
     pub(super) fn unchanged_history(&mut self, walking: Option<bool>) {
         let Some(redo) = walking else { return };
-        let undone = &mut self.buffer_state.undone;
-        let put = undone.next_change(redo).and_then(|change| change.put);
-        // Undoing a later Client's edit can return the bytes this
-        // window already shows. A put that changed them still waits.
-        if put.is_some_and(|put| !put.unchanged) {
+        let Some(change) = self.buffer_state.undone.crossed() else {
             return;
-        }
-        let index = undone.step(redo);
-        let cursor = index.map(|i| undone.before[i].cursor);
-        match (put, cursor) {
+        };
+        match (change.put, change.cursor) {
             (Some(put), _) => self.restore_put(put, redo),
-            (None, Some(cursor)) => {
+            (None, cursor) => {
                 self.window.cursor = self.at_position(cursor);
                 self.clamp();
             }
-            _ => return,
         }
         self.window.want = self.wanted();
     }

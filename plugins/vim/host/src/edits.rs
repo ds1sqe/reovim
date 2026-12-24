@@ -50,16 +50,31 @@ impl Editor {
         Ok(())
     }
 
-    /// `edits` in one call: they land together or not at all.
+    /// `edits` in one call: they land together or not at all. Every edit
+    /// goes this way, so each change is told that the draft has it.
     fn replace(
+        &self,
+        ctx: &dyn Calls,
+        join: bool,
+        edits: Vec<text::Edit>,
+    ) -> Result<(), Error> {
+        if !join {
+            self.sync(ctx)?;
+        }
+        self.put(ctx, join, edits)?;
+        if !join {
+            self.vim.borrow_mut().sent();
+        }
+        Ok(())
+    }
+
+    /// Only for [`Self::replace`]: the way each kind of edit goes.
+    fn put(
         &self,
         mut ctx: &dyn Calls,
         join: bool,
         mut edits: Vec<text::Edit>,
     ) -> Result<(), Error> {
-        if !join {
-            self.sync(ctx)?;
-        }
         if let Some(write) = self.pair_edit.get() {
             let mut edits = edits.into_iter();
             return edits.try_for_each(|e| self.pair_send(ctx, e, write));

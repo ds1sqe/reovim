@@ -633,7 +633,7 @@ impl Vim {
         }
         // It ends the number, and is typed after it.
         let mut edits = Vec::new();
-        let effect = self.numbered(number);
+        let effect = self.by_number(number);
         collect(&mut edits, effect);
         self.record_key(key);
         let effect = self.typed_key(key, None);
@@ -643,14 +643,14 @@ impl Vim {
 
     fn literal_goes_on(&mut self, number: Number) -> Effect {
         if number.left == 0 {
-            return self.numbered(number);
+            return self.by_number(number);
         }
         self.typing.number = number;
         self.pending.key = Some(LITERAL);
         Effect::Nothing
     }
 
-    fn numbered(&mut self, number: Number) -> Effect {
+    fn by_number(&mut self, number: Number) -> Effect {
         self.unprefixed();
         // As nvim, a NUL is kept as the end of a line.
         let most = if number.wide { u32::MAX } else { 255 };

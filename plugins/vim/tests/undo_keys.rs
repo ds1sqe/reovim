@@ -316,6 +316,7 @@ fn an_undo_of_a_change_below_does_not_go_to_the_selection() {
     common::typed(&mut vim, "jVU");
     let mine = vim.text().to_string();
     vim.loaded(mine.replace('e', "E").as_bytes());
+    vim.changed_elsewhere();
     common::typed(&mut vim, "u");
     vim.loaded(mine.as_bytes());
     assert_eq!(vim.position(), (4, 0));

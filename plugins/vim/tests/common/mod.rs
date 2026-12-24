@@ -9,7 +9,7 @@ use reovim_client_api::{NONE, origin, resolver::Input};
 use reovim_client_sh::{Act, Line};
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{
-    Edit, Effect, Fed, Key, Mode, Vim as Engine, edited, keyed,
+    Edit, Effect, Fed, Key, Mode, PageWant, Vim as Engine, edited, keyed,
 };
 
 /// A test host for the engine's external line and macro handovers.
@@ -19,6 +19,57 @@ pub struct Vim {
     ex: Line,
     search: Line,
     recorded: Vec<u64>,
+    states: States,
+    /// The undo or redo under way.
+    step: Option<bool>,
+}
+
+/// The states a Buffer would have made of the changes, by number, and
+/// how many of them stand on the oldest.
+#[derive(Default)]
+struct States {
+    made: Vec<u64>,
+    at: usize,
+    oldest: u64,
+    last: u64,
+}
+
+impl States {
+    const fn next(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    fn head(&self) -> u64 {
+        self.at.checked_sub(1).map_or(self.oldest, |last| self.made[last])
+    }
+
+    fn make(&mut self) {
+        let state = self.next();
+        self.made.truncate(self.at);
+        self.made.push(state);
+        self.at += 1;
+    }
+
+    /// The state a step crosses. One past either end is of a change that
+    /// was not made here.
+    fn crossed(&mut self, back: bool) -> u64 {
+        if back && self.at == 0 {
+            self.made.insert(0, self.oldest);
+            self.oldest = self.next();
+            return self.made[0];
+        }
+        if back {
+            self.at -= 1;
+            return self.made[self.at];
+        }
+        if self.at == self.made.len() {
+            self.make();
+        } else {
+            self.at += 1;
+        }
+        self.head()
+    }
 }
 
 impl core::ops::Deref for Vim {
@@ -43,6 +94,71 @@ impl Vim {
             (origin::TYPED, false, None) => self.recorded.clear(),
             _ => (),
         }
+        let effect = self.keyed(input);
+        self.sent(effect)
+    }
+
+    /// `run` in the engine, with the number of the state it made.
+    pub fn ran(&mut self, run: impl FnOnce(&mut Engine) -> Effect) -> Effect {
+        let effect = self.engine.ran(run);
+        self.sent(effect)
+    }
+
+    /// Another Client changed the text, which this one has loaded.
+    pub fn changed_elsewhere(&mut self) {
+        self.states.make();
+        self.engine.numbered(self.states.head());
+    }
+
+    /// What the host does with `effect`: a change makes a state, and a
+    /// step crosses one.
+    fn sent(&mut self, effect: Effect) -> Effect {
+        if let Effect::Edits(edits) = &effect
+            && edits.first().is_some_and(|edit| !edit.join)
+        {
+            self.engine.sent();
+            self.states.make();
+        }
+        if matches!(effect, Effect::Undo | Effect::Redo) {
+            self.step = Some(effect == Effect::Undo);
+        } else {
+            self.engine.numbered(self.states.head());
+        }
+        effect
+    }
+
+    /// The step under way is made, as the text or page after it is read.
+    fn cross(&mut self) {
+        if let Some(back) = self.step.take() {
+            let state = self.states.crossed(back);
+            self.engine.crossed(state, self.states.head());
+        }
+    }
+
+    pub fn loaded(&mut self, bytes: &[u8]) -> bool {
+        self.cross();
+        self.engine.loaded(bytes)
+    }
+
+    pub fn page_wanted(&mut self) -> PageWant {
+        self.cross();
+        self.engine.page_wanted()
+    }
+
+    /// The host makes the undo that is to follow at once.
+    pub fn undoes_on(&mut self) -> bool {
+        let on = self.engine.undoes_on();
+        self.step = on.then_some(true);
+        on
+    }
+
+    /// There is no state to go to.
+    pub const fn history_refused(&mut self) {
+        self.step = None;
+        self.engine.history_refused();
+    }
+
+    fn keyed(&mut self, input: Input) -> Effect {
         let opened = self.engine.mode() == Mode::Command;
         let effect =
             if opened { self.line_key(input) } else { self.engine.key(input) };

@@ -559,8 +559,12 @@ fn edits_undo_and_a_write_go_on_past_the_history_bound() {
     assert_eq!(head.map(|now| (now.head, now.published)), Ok((4099, 4099)));
 }
 
+/// As the app opens one: letters typed go through the pairs plugin.
 fn opened_client(rig: &Rig) -> (std::rc::Rc<Editor>, reovim_client_tui::Tui) {
-    opened_client_of(&rig.utilities(), rig)
+    let host = rig.utilities();
+    let pairs = reovim_plugin_pairs::boot();
+    host.load("pairs", pairs.module, pairs.drivers).unwrap();
+    opened_client_of(&host, rig)
 }
 
 fn opened_client_of(
@@ -633,11 +637,11 @@ fn undo_behind_a_later_clients_edit_waits_for_its_reload() {
         ("u", pasted, 0),
         ("<C-r>", changed, 0),
         ("u", pasted, 0),
-        ("u", original, 4),
-        ("<C-r>", pasted, 4),
+        ("u", original, 5),
+        ("<C-r>", pasted, 5),
         ("<C-r>", changed, 0),
         ("u", pasted, 0),
-        ("u", original, 4),
+        ("u", original, 5),
     ] {
         typed(&mut tui, keys);
         assert_eq!(editor.text(), text, "{keys}");
@@ -665,7 +669,7 @@ fn undo_of_a_block_put_behind_a_later_edit_waits_for_its_reload() {
         ("u", pasted, 3),
         ("<C-r>", changed, 3),
         ("u", pasted, 3),
-        ("u", original, 1),
+        ("u", original, 0),
     ] {
         typed(&mut tui, keys);
         assert_eq!(editor.text(), text, "{keys}");
@@ -688,8 +692,8 @@ fn a_reloaded_peer_edit_does_not_take_the_visual_anchor() {
     assert_eq!(editor.text(), changed);
     for (keys, text, row) in [
         ("u", pasted, 0),
-        ("u", original, 4),
-        ("<C-r>", pasted, 4),
+        ("u", original, 5),
+        ("<C-r>", pasted, 5),
         ("<C-r>", changed, 0),
         ("gg2yyGVkP", "Xbc\nA\nnew\nup\nXbc\nA\n", 4),
         ("u", changed, 5),
@@ -699,6 +703,107 @@ fn a_reloaded_peer_edit_does_not_take_the_visual_anchor() {
         assert_eq!(editor.text(), text);
         assert_eq!(editor.position(), (row, 0));
     }
+}
+
+/// Both type, this one loads the shared text and takes the steps back:
+/// each `u` lands where its own step was, whoever made it.
+#[test]
+fn undo_of_another_clients_step_uses_no_place_of_ones_own() {
+    let rows = "abc\nA\nnew\nup\nB\nold\n";
+    for (name, own, peer, places) in [
+        ("a put on lines", "2GyyjVp", "OQ<Esc>", [(0, 0), (2, 0)]),
+        ("beside it", "yyjVp", "OQ<Esc>", [(0, 0), (1, 0)]),
+        ("a letter", "3Glx", "OQ<Esc>", [(0, 1), (2, 1)]),
+        ("letters typed", "3GlaX<Esc>", "OQ<Esc>", [(0, 2), (2, 1)]),
+        ("the last row", "2GyyjVp", "Grz", [(5, 0), (2, 0)]),
+        ("two steps", "2GyyjVp", "OQ<Esc>Grz", [(6, 0), (0, 0)]),
+        ("the same letter", "3GlrX", "3GllrX", [(2, 1), (2, 1)]),
+    ] {
+        let rig = Rig::new("undo-anothers-step");
+        rig.file("file", rows.as_bytes());
+        let (editor, mut tui) = opened_client(&rig);
+        typed(&mut tui, own);
+        tui.frame(80, 24).unwrap();
+        let (_, mut other) = opened_client(&rig);
+        typed(&mut other, peer);
+        other.frame(80, 24).unwrap();
+        typed(&mut tui, ":e!<CR>");
+        for (step, place) in places.into_iter().enumerate() {
+            typed(&mut tui, "u");
+            assert_eq!(editor.position(), place, "{name}: undo {step}");
+        }
+        typed(&mut tui, "uuuu<C-r>");
+        assert_eq!(editor.message(), "", "{name}");
+        assert!(editor.text() != rows, "{name}: the first step again");
+    }
+}
+
+/// Letters go to the draft another way than other changes do.
+#[test]
+fn undo_and_redo_of_letters_typed_go_to_their_place() {
+    let rig = Rig::new("undo-typed-letters");
+    rig.file("file", b"abcdef\n");
+    let (editor, mut tui) = opened_client(&rig);
+    for keys in ["0lliX<Esc>", "0lllli(<Esc>", "0cwnew<Esc>", "$aZ<Esc>"] {
+        typed(&mut tui, keys);
+        tui.frame(80, 24).unwrap();
+    }
+    assert_eq!(editor.text(), "new()defZ\n");
+    for (keys, text, column) in [
+        ("0u", "new()def\n", 7),
+        ("$u", "abXc()def\n", 0),
+        ("$u", "abXcdef\n", 4),
+        ("$u", "abcdef\n", 2),
+        ("$<C-r>", "abXcdef\n", 2),
+        ("$<C-r>", "abXc()def\n", 4),
+        ("$<C-r>", "new()def\n", 0),
+        ("0<C-r>", "new()defZ\n", 7),
+    ] {
+        typed(&mut tui, keys);
+        tui.frame(80, 24).unwrap();
+        assert_eq!(editor.text(), text, "{keys}");
+        assert_eq!(editor.position(), (0, column), "{keys} {text}");
+    }
+}
+
+/// The marks a change of one's own keeps come back with that change.
+#[test]
+fn undo_of_another_clients_step_moves_no_mark_of_ones_own() {
+    let rig = Rig::new("undo-anothers-marks");
+    rig.file("file", b"one\ntwo\nthree\nfour\nfive\n");
+    let (editor, mut tui) = opened_client(&rig);
+    typed(&mut tui, "3Gma1GrX5Gma");
+    tui.frame(80, 24).unwrap();
+    let (_, mut other) = opened_client(&rig);
+    typed(&mut other, "2GrY");
+    other.frame(80, 24).unwrap();
+    typed(&mut tui, ":e!<CR>u");
+    assert_eq!(editor.text(), "Xne\ntwo\nthree\nfour\nfive\n");
+    typed(&mut tui, "`a");
+    assert_eq!(editor.position(), (4, 0), "the mark as it was set last");
+    typed(&mut tui, "u`a");
+    assert_eq!(editor.text(), "one\ntwo\nthree\nfour\nfive\n");
+    assert_eq!(editor.position(), (2, 0), "the mark as the change found it");
+}
+
+/// An edit that was refused and given up made no step: the step another
+/// Client made under that number is not taken back as one's own.
+#[test]
+fn a_refused_edit_leaves_no_place_for_an_undo() {
+    let rig = Rig::new("undo-refused-edit");
+    rig.file("file", b"one\ntwo\nthree\nfour\nfive\n");
+    let (editor, mut tui) = opened_client(&rig);
+    let (_, mut other) = opened_client(&rig);
+    typed(&mut other, "4G3J");
+    other.frame(80, 24).unwrap();
+    typed(&mut tui, "3GlrX");
+    tui.frame(80, 24).unwrap();
+    assert!(editor.message().starts_with("W12"), "{}", editor.message());
+    typed(&mut tui, ":e!<CR>gg");
+    assert_eq!(editor.text(), "one\ntwo\nthree\nfour five\n");
+    typed(&mut tui, "u");
+    assert_eq!(editor.text(), "one\ntwo\nthree\nfour\nfive\n");
+    assert_eq!(editor.position().0, 3);
 }
 
 /// The undo of a block insert too large for its rows waits for the write

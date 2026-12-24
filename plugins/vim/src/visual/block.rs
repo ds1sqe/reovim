@@ -417,17 +417,6 @@ impl Vim {
         let row = self.pos_at(self.window.cursor).line;
         self.take_visual();
         let Some(first) = rows.first() else { return Effect::Moved };
-        let pieces =
-            rows.iter().map(|row| &self.buffer_state.text[row.bytes()]);
-        let unchanged = match register.kind {
-            Kind::Line => false,
-            Kind::Block(_) => pieces.eq(register.text.split('\n')),
-            Kind::Char => {
-                rows.iter().filter(|row| row.left.cell == block.left).all(
-                    |row| self.buffer_state.text[row.bytes()] == register.text,
-                )
-            }
-        };
         let put = register.text.split('\n').count();
         // As nvim, `p` puts lines below the row the cursor was on. `P` puts
         // them above the block, but below its first row when that row ends
@@ -441,7 +430,7 @@ impl Vim {
             }
             _ => block.last,
         };
-        self.remember_put(block.first, last, unchanged);
+        self.remember_put(block.first, last);
         if let Some(put) = &mut self.buffer_state.undone.put {
             put.back = match register.kind {
                 Kind::Block(_) => None,

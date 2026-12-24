@@ -259,7 +259,6 @@ impl Vim {
                 origin,
                 lines: (origin.line, origin.line),
                 back: None,
-                unchanged: false,
                 goes_on: step + 1 < steps,
                 ends: (origin, origin),
             });
