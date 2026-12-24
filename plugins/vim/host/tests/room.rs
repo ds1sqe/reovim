@@ -253,6 +253,29 @@ fn the_row_names_a_closed_file_that_is_gone() {
     assert_eq!(s.start(), "4....", "{}", s.log());
 }
 
+/// A directory that stood in the place of a file and is gone too leaves
+/// the name to the text, open or closed.
+#[test]
+fn the_name_of_a_file_outlives_a_directory_in_its_place() {
+    for (at, way) in [":e b<CR>", ":split b<CR>", ":tabnew b<CR>"]
+        .into_iter()
+        .flat_map(|way| [(way, ":e b<CR>:e a<CR>"), (way, ":e b<CR>:bd<CR>")])
+        .enumerate()
+    {
+        let mut s = Scene::new(&format!("room-place-{at}"), 0);
+        s.rig.file("b", b"other\n");
+        s.go(way.1);
+        let path = s.rig.dir().join("b");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        s.go(":split b<CR>");
+        assert_eq!(said(&mut s.tui), "E17: \"b\" is a directory");
+        std::fs::remove_dir(&path).unwrap();
+        s.go(way.0);
+        assert_eq!(s.start(), "other", "{way:?}: {}", said(&mut s.tui));
+    }
+}
+
 /// A file that stays and would not make the room is not named: what helps
 /// is to save the others.
 #[test]

@@ -7,7 +7,7 @@ extern crate alloc;
 
 use reovim_fs_api::entry;
 use reovim_kernel_interface::{Calls, Error, Flags, Rd, Rights};
-use reovim_sdk::{cell, declare, ops, walk::ROOT};
+use reovim_sdk::{cell, declare, ops, store, walk::ROOT};
 
 declare! {
     /// `/module/text/open`: a Buffer over any rd, or over nothing:
@@ -64,14 +64,18 @@ declare! {
 ///
 /// It is when a Container stands there now, unless a Buffer over it holds
 /// unsaved text. Such text is reached
-/// by its name also while a directory is in the place of its file.
+/// by its name also while a directory is in the place of its file. Where
+/// nothing stands any more, a name that was a file's is a file's again.
 ///
 /// # Errors
 /// As `Op::Info`, and as [`unsaved`] for a Container.
 pub fn lists(ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
-    let directory = match directory(ctx, rd)? {
-        Some(directory) => directory,
-        None => ops::info(ctx, rd)?.flags.contains(Flags::CONTAINER),
+    let directory = if let Some(directory) = directory(ctx, rd)? {
+        directory
+    } else {
+        let info = ops::info(ctx, rd)?;
+        info.flags.contains(Flags::CONTAINER)
+            && !info.apis.contains(&store::hash())
     };
     Ok(directory && !unsaved_over(ctx, rd)?)
 }
