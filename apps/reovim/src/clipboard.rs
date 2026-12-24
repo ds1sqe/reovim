@@ -108,7 +108,9 @@ fn select(
         override_keys: Vec::new(),
         capture_stdout: !write,
         capture_stderr: false,
-        deadline_ms: 1000,
+        // A tool cut off early is a lost copy, and on a busy machine it can
+        // need a second to start. Nobody waits for a copy, but for a paste.
+        deadline_ms: if write { 10_000 } else { 3_000 },
     });
     Some(Tool {
         name: key,
