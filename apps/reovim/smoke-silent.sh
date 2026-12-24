@@ -69,19 +69,28 @@ shown asks '^one-b$'
 owing="$(pgrep -o -f "^$BIN tui --socket $socket silent\$")"
 SUSPENDED_PID="$owing"
 kill -STOP "$owing"
+# The question ends after two seconds, and its row with it: what the pane
+# was sent keeps the words.
+"${TMUX[@]}" pipe-pane -t asks "cat > '$DIR/asks.raw'"
+waits='Waiting for another editor. Ctrl-C twice leaves.'
 keys asks ":cat $other/self/vim/mode" Enter
-shown asks 'Waiting for another editor. Ctrl-C twice leaves.' bottom
+on_disk grep -qasF "$waits" "$DIR/asks.raw" || unseen asks "$waits"
 keys asks A + c Escape
 kill -CONT "$owing"
 shown asks '^one-b+c$'
-# On a busy machine the first question can have ended by its limit of two
-# seconds. Until that editor answers, the next is refused at once.
-on_disk "$BIN" cli --socket "$socket" cat "$other/self/vim/mode" \
-    > /dev/null 2>&1 || fail "the editor let go on gave no answer"
-kill -STOP "$owing"
-keys asks ":cat $other/self/vim/mode" Enter
-shown asks 'Waiting for another editor. Ctrl-C twice leaves.' bottom
-keys asks C-c C-c
+# The Ctrl-C come too late where the question has ended: it is asked again.
+# Until that editor answers, a next one is refused at once.
+for ((i = 0; i < 20; i++)); do
+    [[ ! -s "$DIR/exit-asks" ]] || break
+    kill -CONT "$owing"
+    on_disk "$BIN" cli --socket "$socket" cat "$other/self/vim/mode" \
+        > /dev/null 2>&1 || fail "the editor let go on gave no answer"
+    kill -STOP "$owing"
+    keys asks ":cat $other/self/vim/mode" Enter
+    within 2 seen asks "$waits" bottom || continue
+    keys asks C-c C-c
+    within 1 test -s "$DIR/exit-asks" || true
+done
 ended asks
 [[ "$ENDED" == 1 ]] || fail "leaving a wait for an editor exited $ENDED"
 shown asks 'left during a wait for an answer'

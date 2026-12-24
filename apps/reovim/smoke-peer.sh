@@ -71,8 +71,10 @@ peer_write() {
         keys "$peer" 10lrA
     fi
     shown "$peer" '00000000: a000'
+    # The row can be gone again before a look at it.
+    "${TMUX[@]}" pipe-pane -t "$peer" "cat > '$DIR/$peer.raw'"
     keys "$peer" "$command" Enter
-    shown "$peer" 'writing' bottom
+    on_disk grep -qas writing "$DIR/$peer.raw" || unseen "$peer" writing
     if [[ $role == edited ]]; then
         shown hold-copy '^held$'
         printf '\240' | cmp -n 1 - "$work"/copy.*~ ||
