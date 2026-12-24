@@ -2,8 +2,12 @@
 //! 0.13.0, and no change of the file. `|` ends a line.
 mod common;
 
-use common::host::{Host, check};
-use reovim_plugin_vim::notation::keys;
+use common::{
+    host::{Host, check},
+    tapped,
+};
+use reovim_client_api::Key;
+use reovim_plugin_vim::{Effect, notation::keys};
 
 #[test]
 fn a_change_that_finds_nothing_is_undone_first() {
@@ -228,4 +232,29 @@ fn the_last_change_is_a_block_of_which_a_row_got_a_new_case() {
             ("xj<C-v>jgU`.", "b||Def", (1, 0), "a"),
         ],
     );
+}
+
+/// As a host newer than this engine may send: dropped in every mode,
+/// and what was begun goes on.
+#[test]
+fn a_key_this_engine_does_not_know_is_dropped() {
+    for (before, after) in
+        [("", "x"), ("i", "x<Esc>"), ("d", "w"), ("v", "d"), ("R", "q<Esc>")]
+    {
+        let [mut plain, mut newer] = [(); 2].map(|()| Host::new("abc def\n"));
+        for key in keys(before).unwrap() {
+            plain.typed(key);
+            newer.typed(key);
+        }
+        let mut unknown = tapped(Key::Esc);
+        unknown.press.key = 0x11_ffff;
+        assert_eq!(Key::of(unknown.press.key), None);
+        assert_eq!(newer.vim.key(unknown), Effect::Nothing, "{before}");
+        assert_eq!(newer.vim.mode(), plain.vim.mode(), "{before}");
+        for key in keys(after).unwrap() {
+            plain.typed(key);
+            newer.typed(key);
+        }
+        assert_eq!(newer.vim.text(), plain.vim.text(), "{before}{after}");
+    }
 }

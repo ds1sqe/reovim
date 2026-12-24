@@ -147,23 +147,3 @@ pub fn pointer_event(
         host_momentum: false,
     }
 }
-
-pub const fn map(key: term::Key) -> Key {
-    match key {
-        term::Key::Char(c) => Key::Char(c),
-        term::Key::Enter => Key::Enter,
-        term::Key::ShiftEnter => Key::ShiftEnter,
-        term::Key::CtrlEnter => Key::CtrlEnter,
-        term::Key::Tab => Key::Tab,
-        term::Key::Backspace => Key::Backspace,
-        term::Key::Left => Key::Left,
-        term::Key::Right => Key::Right,
-        term::Key::Up => Key::Up,
-        term::Key::Down => Key::Down,
-        term::Key::Home => Key::Home,
-        term::Key::End => Key::End,
-        term::Key::Ctrl(c) => Key::control(c),
-        term::Key::Esc => Key::Esc,
-        term::Key::Alt(c) => Key::Alt(c),
-    }
-}

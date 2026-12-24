@@ -24,7 +24,7 @@ use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
 use crate::server::{EDITOR_PREFIX, Links};
-use crate::{Fail, local::Local, log::Sink, remote::Remote};
+use crate::{Fail, cli::map, local::Local, log::Sink, remote::Remote};
 
 mod attached;
 pub use attached::remote;
@@ -32,7 +32,7 @@ use attached::{GONE, native, work};
 mod exit;
 pub use exit::{Served, finish_terminal};
 mod input;
-use input::{acting, map, paste_step, pasted, pointer_step};
+use input::{acting, paste_step, pasted, pointer_step};
 mod services;
 use services::Services;
 mod typed;

@@ -86,7 +86,7 @@ fn encode(keys: &[Key], pasted: &Pasted) -> String {
     let mut text = String::new();
     for &key in keys {
         let c = match key {
-            Key::Char(c @ '\u{e000}'..='\u{e00c}') => {
+            Key::Char(c @ '\u{e000}'..='\u{e00d}') => {
                 text.push('\u{e00a}');
                 c
             }
@@ -105,6 +105,7 @@ fn encode(keys: &[Key], pasted: &Pasted) -> String {
             Key::Down => '\u{e004}',
             Key::Home => '\u{e005}',
             Key::End => '\u{e006}',
+            Key::Delete => '\u{e00d}',
             Key::Alt(c) => {
                 text.push('\u{e007}');
                 c
@@ -166,7 +167,7 @@ fn operator_end(keys: &[Key]) -> usize {
 /// A paste in a register: its text, no char of which ends it.
 fn escape(pasted: &str, text: &mut String) {
     for c in pasted.chars() {
-        if matches!(c, '\u{e000}'..='\u{e00c}') {
+        if matches!(c, '\u{e000}'..='\u{e00d}') {
             text.push('\u{e00a}');
         }
         text.push(c);
@@ -200,6 +201,7 @@ fn decode(
             '\u{e004}' => Key::Down,
             '\u{e005}' => Key::Home,
             '\u{e006}' => Key::End,
+            '\u{e00d}' => Key::Delete,
             '\u{e008}' => Key::ShiftEnter,
             '\u{e009}' => Key::CtrlEnter,
             '\u{e007}' => chars.next().map_or(Key::Char(c), Key::Alt),
@@ -517,7 +519,7 @@ mod tests {
 
     #[test]
     fn every_reserved_literal_round_trips_without_becoming_a_key() {
-        let keys: Vec<_> = ('\u{e000}'..='\u{e00a}')
+        let keys: Vec<_> = ('\u{e000}'..='\u{e00d}')
             .flat_map(|c| [Key::Char(c), Key::Char('x'), Key::Alt(c)])
             .collect();
         assert_eq!(decode(encode(&keys).chars()), keys);
@@ -547,6 +549,7 @@ mod tests {
             Key::Down,
             Key::Home,
             Key::End,
+            Key::Delete,
             Key::Alt('é'),
         ];
         assert_eq!(decode(encode(&keys).chars()), keys);

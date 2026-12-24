@@ -728,6 +728,7 @@ pub mod term {
         CtrlEnter,
         Tab,
         Backspace,
+        Delete,
         Left,
         Right,
         Up,

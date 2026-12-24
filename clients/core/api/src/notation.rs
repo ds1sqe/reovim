@@ -31,7 +31,7 @@ impl Key {
 
 /// The keys of `text`, as Vim writes them.
 ///
-/// `<Esc>`, `<CR>`, `<BS>`, `<Tab>`, `<Left>`, `<Right>`, `<Up>`,
+/// `<Esc>`, `<CR>`, `<BS>`, `<Del>`, `<Tab>`, `<Left>`, `<Right>`, `<Up>`,
 /// `<Down>`, `<Home>`, `<End>`, `<S-CR>`, `<C-CR>`, `<C-x>`, `<M-x>`,
 /// `<Space>` and `<lt>`
 /// are named; any other char is itself. `None` for a `<` that names
@@ -61,6 +61,7 @@ fn named(name: &str) -> Option<Key> {
         "S-CR" | "S-Enter" => Key::ShiftEnter,
         "C-CR" | "C-Enter" => Key::CtrlEnter,
         "BS" => Key::Backspace,
+        "Del" => Key::Delete,
         "Tab" => Key::Tab,
         "Left" => Key::Left,
         "Right" => Key::Right,

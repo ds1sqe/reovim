@@ -1463,11 +1463,7 @@ impl Vim {
             Key::Home => Outcome::Home,
             Key::End => Outcome::End,
             Key::Esc => Outcome::Leave,
-            Key::Ctrl(_)
-            | Key::Alt(_)
-            | Key::Paste(_)
-            | Key::ShiftEnter
-            | Key::CtrlEnter => Outcome::Nothing,
+            _ => Outcome::Nothing,
         };
         self.inserted(outcome)
     }

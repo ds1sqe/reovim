@@ -806,21 +806,19 @@ fn decode(key: KeyEvent) -> Option<Key> {
     if key.kind == KeyEventKind::Release {
         return None;
     }
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let held = key.modifiers;
+    let ctrl = held.contains(KeyModifiers::CONTROL);
+    let alt = held.contains(KeyModifiers::ALT);
     let decoded = match key.code {
         KeyCode::Char(c) if ctrl => Key::Ctrl(c.to_ascii_lowercase()),
         KeyCode::Char(c) if alt => Key::Alt(c),
         KeyCode::Char(c) => Key::Char(c),
-        KeyCode::Enter if key.modifiers == KeyModifiers::SHIFT => {
-            Key::ShiftEnter
-        }
-        KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => {
-            Key::CtrlEnter
-        }
-        KeyCode::Enter if key.modifiers.is_empty() => Key::Enter,
+        KeyCode::Enter if held == KeyModifiers::SHIFT => Key::ShiftEnter,
+        KeyCode::Enter if held == KeyModifiers::CONTROL => Key::CtrlEnter,
+        KeyCode::Enter if held.is_empty() => Key::Enter,
         KeyCode::Tab => Key::Tab,
         KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete => Key::Delete,
         KeyCode::Left => Key::Left,
         KeyCode::Right => Key::Right,
         KeyCode::Up => Key::Up,

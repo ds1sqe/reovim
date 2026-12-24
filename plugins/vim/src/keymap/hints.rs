@@ -107,6 +107,7 @@ fn label(key: Key) -> String {
         Key::CtrlEnter => "<C-CR>".into(),
         Key::Enter => "<CR>".into(),
         Key::Backspace => "<BS>".into(),
+        Key::Delete => "<Del>".into(),
         named => format!("<{named:?}>"),
     }
 }

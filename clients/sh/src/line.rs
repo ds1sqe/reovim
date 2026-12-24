@@ -64,7 +64,7 @@ impl Line {
             // As a shell reads it: the end of the input on an empty
             // line, the character under the cursor on any other.
             Key::Ctrl('d') if self.text.is_empty() => Act::Quit,
-            Key::Ctrl('d') => self.delete(),
+            Key::Ctrl('d') | Key::Delete => self.delete(),
             Key::Ctrl(_)
             | Key::Esc
             | Key::Alt(_)

@@ -610,6 +610,7 @@ pub enum Key {
     CtrlEnter,
     Tab,
     Backspace,
+    Delete,
     Left,
     Right,
     Up,
@@ -647,6 +648,7 @@ impl Key {
             Self::Esc => NAMED + 9,
             Self::ShiftEnter => NAMED + 10,
             Self::CtrlEnter => NAMED + 11,
+            Self::Delete => NAMED + 12,
             Self::Ctrl(c) => CTRL + u64::from(c),
             Self::Alt(c) => ALT + u64::from(c),
             Self::Paste(number) => PASTE + u64::from(number),
@@ -659,19 +661,16 @@ impl Key {
         let scalar = |base: u64| {
             u32::try_from(code - base).ok().and_then(char::from_u32)
         };
-        if code >= PASTE {
-            return u32::try_from(code - PASTE).ok().map(Self::Paste);
-        }
-        if code >= ALT {
-            return scalar(ALT).map(Self::Alt);
-        }
-        if code >= CTRL {
-            return scalar(CTRL).map(Self::Ctrl);
-        }
-        if code < NAMED {
-            return scalar(0).map(Self::Char);
-        }
-        Some(match code - NAMED {
+        let named = match code {
+            PASTE.. => {
+                return u32::try_from(code - PASTE).ok().map(Self::Paste);
+            }
+            ALT.. => return scalar(ALT).map(Self::Alt),
+            CTRL.. => return scalar(CTRL).map(Self::Ctrl),
+            ..NAMED => return scalar(0).map(Self::Char),
+            _ => code - NAMED,
+        };
+        Some(match named {
             0 => Self::Enter,
             1 => Self::Tab,
             2 => Self::Backspace,
@@ -684,6 +683,7 @@ impl Key {
             9 => Self::Esc,
             10 => Self::ShiftEnter,
             11 => Self::CtrlEnter,
+            12 => Self::Delete,
             _ => return None,
         })
     }

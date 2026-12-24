@@ -480,6 +480,7 @@ fn tilde(params: &str) -> Result<Token, Error> {
     }
     let key = match code {
         1 | 7 => KeyCode::Home,
+        3 => KeyCode::Delete,
         4 | 8 => KeyCode::End,
         200 => return Ok(Token::Paste),
         _ => return Ok(Token::Skip),

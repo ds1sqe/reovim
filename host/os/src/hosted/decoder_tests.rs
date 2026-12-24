@@ -110,7 +110,7 @@ fn encoded_keys_navigation_repeats_and_releases_use_existing_meanings() {
     let at = Instant::now();
     let bytes = concat!(
         "\x1b[13;2u\x1b[13;5u\x1b[120;1:2u\x1b[120;1:3u",
-        "\x1b[A\x1bOB\x1b[1;5C\x1b[7~\x1b[8~\x1b[27u\x1b[97:65;2u",
+        "\x1b[A\x1bOB\x1b[1;5C\x1b[7~\x1b[8~\x1b[3~\x1b[27u\x1b[97:65;2u",
     );
     for byte in bytes.as_bytes() {
         feed(&mut decoder, &[*byte], at, &mut keys).unwrap();
@@ -127,6 +127,7 @@ fn encoded_keys_navigation_repeats_and_releases_use_existing_meanings() {
             Key::Right,
             Key::Home,
             Key::End,
+            Key::Delete,
             Key::Esc,
             Key::Char('A')
         ]

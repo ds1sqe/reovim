@@ -463,7 +463,7 @@ fn raw(bytes: &[u8]) -> Result<(), Fail> {
     write(&out)
 }
 
-const fn map(key: term::Key) -> Key {
+pub const fn map(key: term::Key) -> Key {
     match key {
         term::Key::Char(c) => Key::Char(c),
         term::Key::Enter => Key::Enter,
@@ -471,6 +471,7 @@ const fn map(key: term::Key) -> Key {
         term::Key::CtrlEnter => Key::CtrlEnter,
         term::Key::Tab => Key::Tab,
         term::Key::Backspace => Key::Backspace,
+        term::Key::Delete => Key::Delete,
         term::Key::Left => Key::Left,
         term::Key::Right => Key::Right,
         term::Key::Up => Key::Up,

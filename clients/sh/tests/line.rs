@@ -126,6 +126,10 @@ fn the_keys_cut_the_line_and_the_screen_is_the_hosts() {
     assert_eq!(line.key(Key::Home), Act::Redraw);
     assert_eq!(line.key(Key::Ctrl('d')), Act::Redraw);
     assert_eq!(line.text(), "b");
+    typed(&mut line, "a");
+    assert_eq!(line.key(Key::Home), Act::Redraw);
+    assert_eq!(line.key(Key::Delete), Act::Redraw, "as Ctrl-D does");
+    assert_eq!(line.text(), "b");
     assert_eq!(line.key(Key::Ctrl('l')), Act::Clear);
     assert_eq!(line.text(), "b", "the screen goes, the line stays");
     assert_eq!(line.key(Key::Ctrl('c')), Act::Quit);
