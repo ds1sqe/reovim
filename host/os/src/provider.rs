@@ -273,6 +273,17 @@ fn start(factory: Factory) -> Result<Arc<dyn ExecutionOps>, Error> {
         Factory::Owner(_) => Affinity::Owner,
         Factory::Parallel(_) => Affinity::Parallel,
     };
+    let (endpoint, notices) = endpoint(affinity);
+    let worker = endpoint.shared.clone();
+    thread::Builder::new()
+        .name("reovim-provider".into())
+        .spawn(move || owned_loop(factory, &worker, &notices))
+        .map_err(|_| Error::NoSpace)?;
+    Ok(Arc::new(endpoint))
+}
+
+/// An endpoint and what wakes its worker, which does not run yet.
+fn endpoint(affinity: Affinity) -> (Endpoint, Receiver<()>) {
     let (events, receiver) = sync_channel(RECORDS * 2);
     let queue = Queue {
         work: VecDeque::with_capacity(RECORDS),
@@ -291,12 +302,7 @@ fn start(factory: Factory) -> Result<Arc<dyn ExecutionOps>, Error> {
         started: AtomicBool::new(false),
         notifier: OnceLock::new(),
     });
-    let worker = shared.clone();
-    thread::Builder::new()
-        .name("reovim-provider".into())
-        .spawn(move || owned_loop(factory, &worker, &notices))
-        .map_err(|_| Error::NoSpace)?;
-    Ok(Arc::new(Endpoint { affinity, shared, events: Mutex::new(receiver) }))
+    (Endpoint { affinity, shared, events: Mutex::new(receiver) }, notices)
 }
 
 fn constructed(factory: Factory) -> Provider {

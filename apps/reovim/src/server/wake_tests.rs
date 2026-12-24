@@ -172,12 +172,12 @@ fn an_idle_server_waits_but_queued_work_needs_no_new_wake() {
     let (inbound, mut links) = super::tests::mailbox(1, &kernel);
     let (sender, mut waiting) = wake::pair().unwrap();
     sender.notify().unwrap();
-    links.wait_for_work(&mut waiting).unwrap();
+    links.wait_for_work(&kernel, &mut waiting).unwrap();
     assert!(!waiting.wait(0).unwrap(), "idle turn skipped the wait");
 
     inbound.try_send(Inbound::WorkerReady).unwrap();
     sender.notify().unwrap();
-    links.wait_for_work(&mut waiting).unwrap();
+    links.wait_for_work(&kernel, &mut waiting).unwrap();
     assert!(waiting.wait(0).unwrap(), "queued work waited for a wake");
     assert!(links.step(&kernel, Some(Duration::ZERO)));
 }

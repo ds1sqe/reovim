@@ -396,7 +396,9 @@ fn receive_notification(
 ) -> Result<(), Error> {
     let mut byte = [0];
     let read = reader.read(&mut byte)?;
-    state.pending.store(false, Ordering::Release);
+    // Not a store: the reader could look before others see it, and miss
+    // what was published by one that then found a wake still pending.
+    state.pending.swap(false, Ordering::AcqRel);
     if read == 0 { Err(Error::Io) } else { Ok(()) }
 }
 

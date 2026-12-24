@@ -146,3 +146,35 @@ fn bare_composition_binds_pending_workers_before_the_terminal_wait() {
     );
     worker.finish(&kernel, bi.id, Reply::ok(Out::Bytes(vec![])));
 }
+
+/// A close is only noted in the turn that asks for it. The next look hands
+/// it to the provider, and no wake tells of it.
+#[test]
+fn the_server_hands_on_what_its_last_turn_left_before_it_sleeps() {
+    let kernel = schedule::Kernel::new(
+        clock::now,
+        schedule::Heap::default,
+        schedule::Limits::default(),
+    );
+    let (_, mut links) = super::tests::mailbox(64, &kernel);
+    let (worker, rd) =
+        schedule::provider(&kernel, "p", schedule::Affinity::Parallel);
+    let mut client = schedule::Client::new(&kernel);
+    let h = client.open(&kernel, &worker, rd, 11);
+    while links.step(&kernel, Some(Duration::ZERO)) {}
+    // Without a sender a wait ends at once, and says so.
+    let (sender, mut waiting) = wake::pair().unwrap();
+    drop(sender);
+    let slept = Err(reovim_host::Error::Io);
+    assert_eq!(links.wait_for_work(&kernel, &mut waiting), slept);
+    // The Client has its answer, so it does not come back to ask.
+    let closed = client.submit(&kernel, Op::Close { h });
+    assert_eq!(closed, Reply::ok(Out::Unit));
+    assert!(worker.work.lock().unwrap().is_empty());
+    assert_eq!(links.wait_for_work(&kernel, &mut waiting), Ok(()));
+    assert!(matches!(
+        worker.next().work,
+        schedule::ProviderWork::Slot { op: Op::Close { .. }, .. }
+    ));
+    assert_eq!(links.wait_for_work(&kernel, &mut waiting), slept);
+}

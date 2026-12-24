@@ -379,12 +379,14 @@ impl Links {
         })
     }
 
-    // One wake can cover more messages than one batch can serve.
+    // One wake can cover more messages than one batch can serve, and the
+    // last turn can leave work for a provider that no wake tells of.
     fn wait_for_work(
         &mut self,
+        kernel: &Kernel,
         waiting: &mut wake::Receiver,
     ) -> Result<(), reovim_host::Error> {
-        if !self.has_message() {
+        if !self.has_message() && kernel.poll_workers(REMOTE_BATCH) == 0 {
             waiting.wait(u64::MAX)?;
         }
         Ok(())
@@ -464,7 +466,8 @@ impl Links {
     fn received(&mut self, kernel: &Kernel, item: Inbound) {
         match item {
             Inbound::WorkerReady => {
-                self.worker_pending.store(false, Ordering::Release);
+                // As for `reovim_host::wake`: clear first, then look.
+                self.worker_pending.swap(false, Ordering::AcqRel);
                 kernel.poll_workers(REMOTE_BATCH);
             }
             Inbound::Closed { link, .. } => self.ended(kernel, link),
@@ -532,7 +535,7 @@ pub fn run(
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     eprintln!("reovim server: {socket} root {root}");
     loop {
-        links.wait_for_work(&mut waiting)?;
+        links.wait_for_work(&kernel, &mut waiting)?;
         links.drain(&kernel);
         pump_saves(&kernel, saves.as_ref())?;
         if let Some(sink) = &mut sink {
