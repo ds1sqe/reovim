@@ -205,10 +205,15 @@ impl Editor {
             return Ok(true);
         }
         let source = self.vim.borrow().window_source(window)?;
-        let Some(name) = self.name_here(target, |name| {
+        let found = |name: &str| {
             self.document_target(ctx, source, name, strict) != Ok(None)
-        }) else {
-            return Ok(true);
+        };
+        let name = match self.name_here(target, found) {
+            Ok(name) => name,
+            Err(said) => {
+                self.fails(&said);
+                return Ok(true);
+            }
         };
         if matches!(reference, Reference::Jump(_))
             && source.is_none()
@@ -346,25 +351,27 @@ impl Editor {
 
     /// The name `typed` has on this host, from the root if it was from the
     /// home directory. The host in front goes unless something is `found` by
-    /// the name with it; `None`, and said, if that is another host.
+    /// the name with it.
+    ///
+    /// # Errors
+    /// What to say if that is another host.
     fn name_here(
         &self,
         typed: &str,
         found: impl FnOnce(&str) -> bool,
-    ) -> Option<String> {
+    ) -> Result<String, String> {
         let hosted = reference::hosted(typed).filter(|_| !found(typed));
         let own = self.host_name.borrow();
         let own = own.as_deref().unwrap_or_default();
         let name = match hosted {
             Some((host, path)) if !host.eq_ignore_ascii_case(own) => {
-                self.fails(&format!("\"{path}\" is on the host {host}"));
-                return None;
+                return Err(format!("\"{path}\" is on the host {host}"));
             }
             Some((_, path)) => path,
             None => typed,
         };
         let home = self.home_directory.borrow();
-        Some(path::expand_home(name, home.as_deref()).into())
+        Ok(path::expand_home(name, home.as_deref()).into())
     }
 
     /// [`Self::name_here`] of a name typed on the `:` line.
@@ -374,7 +381,19 @@ impl Editor {
         typed: &str,
     ) -> Option<String> {
         let found = |name: &str| self.typed_target(ctx, name) != Ok(None);
-        self.name_here(typed, found)
+        self.name_here(typed, found).inspect_err(|said| self.fails(said)).ok()
+    }
+
+    /// The same for the name of a file to write, which can be a new one.
+    pub(super) fn written_here(
+        &self,
+        ctx: &dyn Calls,
+        typed: &str,
+    ) -> Option<String> {
+        self.name_here(typed, |name| self.at(ctx, name).is_some())
+            .map_err(|said| format!("{said}. A file here: ./{typed}"))
+            .inspect_err(|said| self.fails(said))
+            .ok()
     }
 
     /// What a typed reference names from where the editor stands.

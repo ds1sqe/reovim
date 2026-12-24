@@ -491,3 +491,56 @@ fn a_file_with_a_colon_in_its_name_is_no_host() {
     typed(&mut tui, ":e srv:/a:1<CR>");
     assert_eq!(cat(&host, "point").trim(), "/srv:/a:1");
 }
+
+/// The names under the rig's directory, with what `:w` makes on its way.
+fn tree(rig: &Rig) -> Vec<String> {
+    let mut left = vec![rig.dir().to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(dir) = left.pop() {
+        for entry in dir.read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(rig.dir()).unwrap();
+            found.push(name.to_str().unwrap().into());
+            left.extend(path.is_dir().then_some(path));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_name_on_another_host_is_not_written() {
+    let (rig, mut tui, host) = on_x1c("point-host-write");
+    let before = tree(&rig);
+    let said_here = "\"~/new\" is on the host srv. A file here: ./srv:~/new";
+    typed(&mut tui, "ix<Esc>");
+    let lines = ["w", "w!", "up", "wq", "x", "2,3w", "2,3w!"];
+    for (at, line) in lines.into_iter().enumerate() {
+        let keys = format!("<Esc>:{line} srv:~/new<CR>");
+        common::completed(&host, &mut tui, &keys);
+        let messages = cat(&host, "messages");
+        let count = messages.matches(said_here).count();
+        assert_eq!(count, at + 1, "{line}: {messages}");
+        assert_eq!(tree(&rig), before, "{line}");
+    }
+    assert_eq!(rig.disk("README.md"), twenty());
+}
+
+#[test]
+fn a_name_on_this_host_is_written_as_without_the_host() {
+    let (rig, mut tui, host) = on_x1c("point-host-write-own");
+    let all = String::from_utf8(twenty()).unwrap();
+    for (line, file, text) in [
+        ("w x1c:~/a", "home/a", all.as_str()),
+        ("w X1C:/home/b", "home/b", &all),
+        ("2,3w x1c:~/c", "home/c", "line-02\nline-03\n"),
+        ("w! x1c:~/notes.md", "home/notes.md", &all),
+        ("w ~/d", "home/d", &all),
+        ("w ./srv:~/e", "srv:~/e", &all),
+        ("w! srv:~/e", "srv:~/e", &all),
+    ] {
+        common::completed(&host, &mut tui, &format!(":{line}<CR>"));
+        assert_eq!(rig.disk(file), text.as_bytes(), "{line}");
+    }
+    assert!(!rig.dir().join("~").exists());
+}

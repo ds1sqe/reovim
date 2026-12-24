@@ -275,10 +275,10 @@ impl Editor {
         path: &str,
         bang: bool,
     ) -> Result<bool, Error> {
-        let started = if path.is_empty() {
-            self.start_write(ctx, bang)
-        } else {
-            self.start_write_as(ctx, path, bang)
+        let named = |path: String| self.start_write_as(ctx, &path, bang);
+        let started = match path {
+            "" => self.start_write(ctx, bang),
+            typed => self.written_here(ctx, typed).map_or(Ok(false), named),
         };
         self.save_asked(ctx, path, started)
     }

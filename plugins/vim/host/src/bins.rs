@@ -253,8 +253,8 @@ fn wrote(
         editor.lines_over(ctx, bang, text)?;
     } else if path.is_empty() {
         editor.fails(E140);
-    } else {
-        editor.lines_to(ctx, path, bang, text)?;
+    } else if let Some(path) = editor.written_here(ctx, path) {
+        editor.lines_to(ctx, &path, bang, text)?;
     }
     let said = editor.vim.borrow_mut().saying();
     Ok(said)

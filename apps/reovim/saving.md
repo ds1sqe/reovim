@@ -2,7 +2,10 @@
 
 Use `:w NAME` to write a copy. Use `:w! NAME` to replace an existing file.
 `:up` takes the same name, range and `!`, but writes only when the buffer
-has changes or its file is not there.
+has changes or its file is not there. `~/` in NAME is the home directory. A
+NAME on another host, as in `:w x1c:~/a.rs`, is refused, also with `!`, and
+nothing is made; `./x1c:~/a.rs` is a file here
+([references](references.md#between-hosts)).
 A symbolic link stays in place. The editor follows the link and builds the
 copy beside the file it points to. If the directory cannot hold a temporary
 file, the editor refuses the write and names the directory.

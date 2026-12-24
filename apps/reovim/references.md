@@ -72,7 +72,9 @@ from `~` or `/`, whatever `pointrelative` says.
 `x1c:~/a.rs:12` is a place on the host `x1c`, as `scp` spells it: what follows
 the first colon starts with `/` or `~/`. The name is the one `hostname`
 prints. On that host the reference opens as if it had none. On another one
-nothing is opened, and the editor says which host has the file.
+nothing is opened, and the editor says which host has the file. `:w` and the
+others that write a name read it the same way: `:w x1c:~/copy.rs` writes on
+`x1c` alone, and `:w ./x1c:~/copy.rs` always writes a file here.
 
 ## Open one from outside
 
