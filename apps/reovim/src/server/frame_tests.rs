@@ -4,6 +4,8 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::tui::history_tests::{ARTIFACTS, CHILD, SOCKET, Session, launch};
 use reovim_client::{Calls, Clip, Host};
@@ -13,7 +15,7 @@ use reovim_host::term;
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_rig::{DISK_WAIT, Rig, opened, typed};
 use reovim_sdk::{decode, ops};
-use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, seen};
+use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, seen, write_guard};
 
 const TEST: &str = concat!(
     "server::frame_tests::",
@@ -244,6 +246,10 @@ fn saved(calls: &dyn Calls, save: reovim_kernel_interface::Handle) -> bool {
 
 fn editor(host: &Rc<Host>) -> Tui {
     let editor = reovim_plugin_vim_host::Editor::new();
+    let held = Rc::downgrade(host);
+    editor.on_command(move |runs| {
+        held.upgrade().unwrap().commanded(runs);
+    });
     let table: reovim_client::dev::Table =
         Box::new(move |_| Some(("vim".into(), editor.booted())));
     let clip = Clip::new(Box::new(|| Ok(Vec::new())), Box::new(|_| Ok(())));
@@ -334,4 +340,282 @@ fn forced_exit_does_not_wait_for_a_remote_flush_reply() {
     let mut peer = crate::local::Local::client(&kernel, None).unwrap();
     assert_eq!(peer.read_all(over).unwrap(), b"before first\n");
     assert_eq!(rig.disk("file"), b"before\n");
+}
+
+/// What the server beside [`beside_silence`] does.
+const SPEAKS: u8 = 0;
+const SILENT: u8 = 1;
+/// It speaks up to its answer to an undo, a redo or a save, no further.
+const STEPS: u8 = 2;
+
+fn steps(links: &Links) -> bool {
+    let Some(Inbound::Request { bytes, .. }) = &links.queued else {
+        return false;
+    };
+    matches!(wire::decode(bytes), Some((_, Message::Request(
+        Op::Call { api, method, .. }
+    ))) if (api, method) == (seen::hash(), 0)
+        || [publish::hash(), write_guard::hash()].contains(&api))
+}
+
+/// Run `work` on an editor of `file` beside a server that does as `work`
+/// sets its last argument.
+fn beside_silence<T, W>(name: &str, bytes: &[u8], work: W) -> (Rig, T)
+where
+    T: Send + 'static,
+    W: FnOnce(&Rc<Host>, &mut Tui, &Arc<AtomicU8>) -> T + Send + 'static,
+{
+    let rig = Rig::new(name);
+    rig.file("file", bytes);
+    let kernel =
+        Rc::new(Kernel::new(clock::now, Heap::default, Limits::default()));
+    for (name, booted) in [
+        ("fs", reovim_module_fs::boot(rig.dir().to_str().unwrap())),
+        ("text", reovim_module_text::boot("")),
+        ("hex", reovim_module_hex::boot("")),
+    ] {
+        kernel.load(name, booted.module, booted.drivers).unwrap();
+    }
+    let socket = rig.dir().join("s.sock").to_string_lossy().into_owned();
+    let mut links = Links::listen(&socket, None, &kernel)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let silent = Arc::new(AtomicU8::new(SPEAKS));
+    let stops = silent.clone();
+    let client = thread::spawn(move || {
+        let client =
+            crate::remote::Remote::client(&socket, b"silent".to_vec(), None)
+                .unwrap_or_else(|error| panic!("{error}"));
+        let host = crate::client::over(client)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let fipe = reovim_plugin_fipe::boot();
+        host.load("fipe", fipe.module, fipe.drivers).unwrap();
+        let mut tui = editor(&host);
+        host.bound_waits();
+        work(&host, &mut tui, &stops)
+    });
+    let end = Instant::now() + 4 * DISK_WAIT;
+    while !client.is_finished() {
+        assert!(Instant::now() < end, "the editor waits for the server");
+        let state = silent.load(Ordering::SeqCst);
+        // A step of the links takes also what comes while it waits.
+        if state == SILENT || state == STEPS && !links.has_message() {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let stops = state == STEPS && steps(&links);
+        links.step(&kernel, Some(Duration::from_millis(1)));
+        if stops {
+            silent.store(SILENT, Ordering::SeqCst);
+        }
+    }
+    (rig, client.join().unwrap())
+}
+
+fn turn(host: &Host, tui: &mut Tui) {
+    host.poll_owned();
+    host.serve();
+    tui.tick().unwrap();
+}
+
+#[test]
+fn keys_go_on_while_the_server_says_nothing() {
+    let (_, shown) = beside_silence(
+        "silent-keys",
+        b"before\nsecond\n",
+        |host, tui, silent| {
+            silent.store(SILENT, Ordering::SeqCst);
+            let begun = Instant::now();
+            for key in ["i", "h", "e", "<Esc>", "j", "x", ":s/n/N/<CR>"] {
+                typed(tui, key);
+                host.poll_owned();
+                host.serve();
+            }
+            assert!(begun.elapsed() < Duration::from_secs(2), "a key waited");
+            // A save refused in the end says so by name, and the editor
+            // stays.
+            for (save, name) in [
+                (":w<CR>", "file"),
+                (":wq<CR>", "file"),
+                (":w other<CR>", "other"),
+                (":1,1w! other<CR>", "other"),
+            ] {
+                typed(tui, save);
+                let shown = tui.frame(80, 24).unwrap().status;
+                let word = format!(
+                    "not written: \"{name}\": the server does not answer"
+                );
+                assert!(shown.contains(&word), "{save} {shown}");
+            }
+            tui.frame(80, 24).unwrap().lines.join("\n")
+        },
+    );
+    for line in ["hebefore", "scoNd"] {
+        assert!(shown.contains(line), "{shown}");
+    }
+}
+
+fn written(host: &Host, tui: &mut Tui) {
+    let end = Instant::now() + 3 * DISK_WAIT;
+    let mut shown = String::new();
+    while !shown.contains(" written") {
+        assert!(Instant::now() < end, "{shown}");
+        turn(host, tui);
+        shown = tui.frame(80, 24).unwrap().status;
+        assert!(!shown.contains("not written"), "{shown}");
+    }
+}
+
+/// Turns until the server has done its last step, as [`STEPS`] has it.
+fn falls_silent(host: &Host, tui: &mut Tui, state: &AtomicU8) {
+    let end = Instant::now() + DISK_WAIT;
+    while state.load(Ordering::SeqCst) != SILENT {
+        assert!(Instant::now() < end, "the last step never came");
+        turn(host, tui);
+    }
+}
+
+/// `keys` typed at a silent server and a save it answers late: every edit
+/// is its own undo step, and all are on the disk.
+fn late(name: &str, file: &[u8], view: &'static str, keys: &str) -> Vec<u8> {
+    late_as(name, file, view, keys, (":w<CR>", "file"))
+}
+
+/// As [`late`], with the save and the file that it writes.
+fn late_as(
+    name: &str,
+    file: &[u8],
+    view: &'static str,
+    keys: &str,
+    (save, written_to): (&'static str, &str),
+) -> Vec<u8> {
+    let keys = String::from(keys);
+    let (rig, ()) = beside_silence(name, file, move |host, tui, silent| {
+        typed(tui, view);
+        for _ in 0..50 {
+            turn(host, tui);
+        }
+        silent.store(SILENT, Ordering::SeqCst);
+        typed(tui, &keys);
+        turn(host, tui);
+        let speaks = silent.clone();
+        let later = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            speaks.store(SPEAKS, Ordering::SeqCst);
+        });
+        typed(tui, save);
+        later.join().unwrap();
+        written(host, tui);
+    });
+    rig.disk(written_to)
+}
+
+#[test]
+fn edits_of_a_late_server_stay_apart_in_a_text() {
+    let keys = "AA<Esc>".repeat(40) + "u";
+    let disk = late("late-text", b"one\ntwo\n", "", &keys);
+    assert_eq!(disk, ["one", &"A".repeat(39), "\ntwo\n"].concat().as_bytes());
+}
+
+#[test]
+fn edits_of_a_late_server_stay_apart_in_a_hex_view() {
+    let disk =
+        late("late-hex", b"OPQRSTUV\n", ":mount hex<CR>10l", "r5lr5lr4u");
+    assert_eq!(disk, b"UPQRSTUV\n");
+}
+
+#[test]
+fn edits_of_a_late_server_stay_apart_over_64_mib() {
+    let mut file = vec![b'x'; 65 << 20];
+    file[..8].copy_from_slice(b"OPQRSTUV");
+    let disk = late("late-large", &file, ":mount hex<CR>10l", "r5lr5lr4u");
+    file[0] = b'U';
+    assert!(disk == file, "{:?}", &disk[..8]);
+}
+
+/// The undo is made, and the server falls silent before it says what the
+/// text is now: the undo is not asked for again, and the keys behind it
+/// change the text that it leaves.
+#[test]
+fn an_undo_that_a_silence_cuts_is_made_once() {
+    let file = b"abcdef\n";
+    let (rig, ()) = beside_silence("cut-undo", file, |host, tui, silent| {
+        typed(tui, "xxx");
+        for _ in 0..50 {
+            turn(host, tui);
+        }
+        silent.store(STEPS, Ordering::SeqCst);
+        typed(tui, "u");
+        falls_silent(host, tui, silent);
+        typed(tui, "$x");
+        let waits = |tui: &mut Tui| {
+            let lines = tui.frame(80, 24).unwrap().lines;
+            lines.iter().any(|line| line.contains("waiting for write"))
+        };
+        assert!(waits(tui));
+        silent.store(SPEAKS, Ordering::SeqCst);
+        let end = Instant::now() + DISK_WAIT;
+        while waits(tui) {
+            assert!(Instant::now() < end, "still waiting");
+            turn(host, tui);
+        }
+        typed(tui, ":w<CR>");
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("file"), b"cde\n");
+}
+
+#[test]
+fn a_repeat_typed_behind_a_late_refused_redo_runs() {
+    let disk = late("late-repeat", b"abcdef\n", "", "x<C-r>.");
+    assert_eq!(disk, b"cdef\n");
+}
+
+/// The server has the text and falls silent before the editor holds the
+/// job: the save is followed to its end, and not told of as refused.
+#[test]
+fn a_save_that_a_silence_cuts_is_told_of_once_done() {
+    let (rig, ()) = beside_silence("cut-save", b"ab\n", |host, tui, silent| {
+        typed(tui, "x");
+        for _ in 0..50 {
+            turn(host, tui);
+        }
+        silent.store(STEPS, Ordering::SeqCst);
+        typed(tui, ":w<CR>");
+        falls_silent(host, tui, silent);
+        silent.store(SPEAKS, Ordering::SeqCst);
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("file"), b"b\n");
+}
+
+/// The server is heard and falls silent at once, and speaks again only
+/// after the key: an edit that waited for its answer would never end.
+#[test]
+fn a_key_waits_for_nothing_as_the_server_falls_silent() {
+    let (rig, ()) = beside_silence("sudden", b"abc\n", |host, tui, silent| {
+        typed(tui, ":mount hex<CR>10l");
+        for key in ["r6", "r5"].repeat(20) {
+            // The server is heard now, unless the machine is that busy.
+            let _ = ops::children(&host.own(), Rd(0));
+            silent.store(SILENT, Ordering::SeqCst);
+            typed(tui, key);
+            turn(host, tui);
+            silent.store(SPEAKS, Ordering::SeqCst);
+            typed(tui, ":<Esc>");
+            (0..5).for_each(|_| turn(host, tui));
+        }
+        typed(tui, ":w<CR>");
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("file"), b"Qbc\n");
+}
+
+/// A copy of a mounted view reads the Buffer behind it, which has the
+/// newest edit only once that has arrived.
+#[test]
+fn a_copy_waits_for_the_edit_that_is_on_its_way() {
+    let save = (":w! there<CR>", "there");
+    let disk =
+        late_as("silent-copy", b"xa\nb\nc\n", ":mount hex<CR>10l", "r6", save);
+    assert_eq!(disk, b"ha\nb\nc\n");
 }

@@ -39,7 +39,8 @@ mod services;
 use services::Services;
 mod typed;
 use typed::{
-    Ahead, Drawing, drop_refused, pending_input, save_stop, terminal_input,
+    Ahead, Drawing, Said, command_waits, drop_refused, pending_input,
+    save_stop, terminal_input,
 };
 
 /// Poll input before background work. The bare form also serves peers.
@@ -331,6 +332,7 @@ fn run(
             notebook_module: loaded.notebook_module,
         },
         waiting,
+        links.is_none(),
     );
     finish_terminal(
         &served,
@@ -462,12 +464,6 @@ fn captured(path: &str) -> Result<Option<String>, &'static str> {
     String::from_utf8(bytes).map(Some).map_err(|_| "not UTF-8")
 }
 
-fn report_exit(ctx: &dyn Calls, message: &str, terminal: &mut dyn Write) {
-    if warned(ctx, message).is_err() {
-        let _ = writeln!(terminal, "reovim: {message}");
-    }
-}
-
 /// A warning in the shared diagnostic stream.
 fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
     let entry = cell::resolve(ctx, ROOT, "/sys/log")?;
@@ -525,10 +521,11 @@ fn terminal_step(
 fn drive(
     tui: &mut Tui,
     serve: Serve,
-    host: &Host,
+    host: &Rc<Host>,
     editor: &Editor,
     services: &Services,
     waiting: Option<&wake::Receiver>,
+    attached: bool,
 ) -> Result<u8, Fail> {
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
@@ -537,23 +534,25 @@ fn drive(
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
-    let mut fault = None;
-    let with = (host, editor, probes, trace);
+    let mut said = Said::default();
+    let with = (&**host, editor, probes, trace);
     let mut queued = Ahead::new();
-    let mut drawn = draw(tui, &mut shape, with, fault.as_ref(), &mut queued)?;
+    let mut drawn = draw(tui, &mut shape, with, said.word(), &mut queued)?;
     match initialize(tui, host, editor)? {
         Step::Changed => {
-            drawn = draw(tui, &mut shape, with, fault.as_ref(), &mut queued)?;
+            drawn = draw(tui, &mut shape, with, said.word(), &mut queued)?;
         }
         Step::Quit(code) => return Ok(code),
         Step::Same => {}
     }
+    let behind = command_waits(host, editor, attached);
     let mut idle = Instant::now();
     let mut served = None;
     let mut pick_slice = Duration::from_millis(4);
     loop {
         let turn = Instant::now();
-        let before = std::mem::replace(&mut fault, host.poll_owned());
+        queued.append(&mut behind.borrow_mut());
+        let changed = said.hears(host, host.poll_owned().as_ref());
         if host.wire().server_lost() {
             return Err(Fault::Carrier.into());
         }
@@ -588,6 +587,7 @@ fn drive(
             event
         };
         let key = !matches!(event, None | Some(term::Event::Resize));
+        said.leaves(event.as_ref())?;
         let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();
         if !quiet {
@@ -604,7 +604,7 @@ fn drive(
         // nothing of the Client's own is on the stack.
         served = services::answer(host, key).or(served);
         let step = match step {
-            Step::Same if before != fault => Step::Changed,
+            Step::Same if changed => Step::Changed,
             step => step,
         };
         let painted = matches!(step, Step::Changed);
@@ -613,7 +613,7 @@ fn drive(
             Step::Same => {}
             Step::Changed => {
                 let result =
-                    draw(tui, &mut shape, with, fault.as_ref(), &mut queued);
+                    draw(tui, &mut shape, with, said.word(), &mut queued);
                 observed_input(host, key, admitted, result.is_err());
                 drawn = result?;
             }
@@ -668,7 +668,7 @@ fn draw(
     tui: &mut Tui,
     shape: &mut Option<u64>,
     (host, editor, probes, trace): Drawing,
-    fault: Option<&Fault>,
+    fault: Option<&str>,
     queued: &mut Ahead,
 ) -> Result<(u16, u16), Fail> {
     let (cols, rows) = term::size()?;
@@ -703,7 +703,7 @@ fn handoff(
     rows: u16,
     cols: u16,
     shape: &mut Option<u64>,
-    fault: Option<&Fault>,
+    fault: Option<&str>,
     terminal_rows: u16,
 ) -> Result<(), Fail> {
     let screen = drawn(frame, rows, cols, shape, fault, terminal_rows);
@@ -717,7 +717,7 @@ fn drawn(
     rows: u16,
     cols: u16,
     shape: &mut Option<u64>,
-    fault: Option<&Fault>,
+    fault: Option<&str>,
     terminal_rows: u16,
 ) -> String {
     let Frame { lines, cursor, shape: wanted, status, runs } = frame;
@@ -745,8 +745,7 @@ fn drawn(
         let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
     }
     if let Some(fault) = fault {
-        let text: String =
-            fault_text(fault).chars().take(usize::from(cols)).collect();
+        let text: String = fault.chars().take(usize::from(cols)).collect();
         let _ = write!(
             screen,
             "\x1b[{terminal_rows};1H\x1b[2K\x1b[7m{text}\x1b[0m"
@@ -761,18 +760,6 @@ fn drawn(
     }
     screen.push_str("\x1b[?25h");
     screen
-}
-
-fn fault_text(fault: &Fault) -> String {
-    match fault {
-        Fault::Carrier => String::from("reconnecting; local edits kept"),
-        Fault::Wire => {
-            String::from("invalid connection reply; local edits kept")
-        }
-        Fault::Kernel(error) => {
-            format!("{}; local edits kept", Fault::Kernel(*error))
-        }
-    }
 }
 
 /// `runs`, already looks and already bytes, as [`look::painted`] takes
@@ -838,7 +825,8 @@ fn execution_event(
             .service("match pairs", editor.poll_pairs(&host.own()))
             .unwrap_or(false);
     let git = input.is_none() && services.git.returning();
-    let busy = serving || active || pairs || editor.waiting() || git;
+    let sends = editor.waiting() || host.sending();
+    let busy = serving || active || pairs || git || sends;
     let maximum = if busy { 1 } else { 20 };
     let deadline = tui.wait_ms(maximum);
     let wait =
@@ -887,14 +875,14 @@ mod tests {
         let rig = reovim_rig::Rig::new("exit-warning");
         let host = rig.host();
         let mut terminal = Vec::new();
-        super::report_exit(&host.own(), "pending change", &mut terminal);
+        super::exit::report_exit(&host.own(), "pending change", &mut terminal);
         assert_eq!(terminal, b"");
         let entries = log::tail(rig.client().tree(), 1).unwrap();
         assert!(entries.iter().any(|entry| {
             entry.level_name() == "warn" && entry.bytes == b"pending change"
         }));
         host.wire().submit_owned(Op::Info { rd: ROOT }).unwrap();
-        super::report_exit(&host.own(), "pending change", &mut terminal);
+        super::exit::report_exit(&host.own(), "pending change", &mut terminal);
         assert_eq!(terminal, b"reovim: pending change\n");
     }
 

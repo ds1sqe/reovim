@@ -107,8 +107,10 @@ impl Editor {
         }
         going.retain(|item| left.going.contains(&item.source));
         for item in going {
+            let path = self.draft_path(ctx, item.draft, Some(item.source))?;
             self.retire_source(ctx, item.draft)?;
-            logged(ctx, 4, &format!("closed {} to make room", item.path))?;
+            let path = path.unwrap_or_default();
+            logged(ctx, 4, &format!("closed {path} to make room"))?;
         }
         act()
     }

@@ -323,6 +323,10 @@ impl Fs {
             {
                 Some(file)
             }
+            Some(super::Observation::Special) => {
+                let special = refused(store::NOT_FILE, "");
+                return Ok((special, host::Expected::Any));
+            }
             // A directory refuses the save by itself.
             _ => None,
         };

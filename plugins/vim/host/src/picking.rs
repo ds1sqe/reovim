@@ -242,17 +242,13 @@ impl Editor {
             self.fails(&format!("E: picker open refused: {error:?}"));
         }
         let action = self.picking.borrow_mut().pending.take();
-        let result = match action {
-            None => return,
-            Some(Choice::File { root, path }) => {
-                self.pick_file(ctx, root, &path)
-            }
-            Some(Choice::Buffer(draft)) => self.pick_buffer(ctx, draft),
-            Some(Choice::Command { name, line }) => {
-                self.pick_run(ctx, &name, &line)
-            }
-            Some(Choice::Match(location)) => self.grep_choose(ctx, &location),
-        };
+        let Some(action) = action else { return };
+        let result = self.commanded(|| match action {
+            Choice::File { root, path } => self.pick_file(ctx, root, &path),
+            Choice::Buffer(draft) => self.pick_buffer(ctx, draft),
+            Choice::Command { name, line } => self.pick_run(ctx, &name, &line),
+            Choice::Match(location) => self.grep_choose(ctx, &location),
+        });
         if let Err(error) = result {
             self.fails(&format!("E: picker choice refused: {error:?}"));
         }

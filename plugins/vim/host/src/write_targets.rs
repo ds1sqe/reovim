@@ -90,23 +90,9 @@ impl Editor {
         Ok(held.is_err())
     }
 
-    fn path_name(&self, ctx: &dyn Calls, rd: Rd) -> String {
+    pub(super) fn path_name(&self, ctx: &dyn Calls, rd: Rd) -> String {
         let name = self.where_source(ctx, true, Some(rd), None);
         name.ok().flatten().unwrap_or_default()
-    }
-
-    /// The line for a write to `target` that ended with `error`: what is in
-    /// the place of the file says more than the error does.
-    pub(super) fn write_refusal(
-        &self,
-        ctx: &dyn Calls,
-        target: Option<Rd>,
-        error: &str,
-    ) -> String {
-        target.filter(|rd| special(ctx, *rd)).map_or_else(
-            || format!("{E212}: {error}"),
-            |rd| no_file(&self.path_name(ctx, rd)),
-        )
     }
 
     pub(super) fn resolve_target(
@@ -219,7 +205,8 @@ fn loaded_write_target(
     let dir = editor.dir.borrow();
     let path = anchored.as_deref().map(|name| as_given(&dir, name));
     for item in editor.listed(ctx)?.iter().filter(|i| i.draft != current) {
-        if Some(item.source) == rd || Some(item.path.as_str()) == path {
+        let own = editor.draft_path(ctx, item.draft, Some(item.source))?;
+        if Some(item.source) == rd || own.as_deref() == path {
             return Ok(true);
         }
         if let Some(target) = target

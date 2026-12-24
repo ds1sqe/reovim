@@ -167,3 +167,25 @@ explicit blocking helpers remain available outside a frame scope. Admission
 and retained completions are bounded. Cancellation proves withdrawal only
 before transport admission. After admission its receipt stays uncertain until
 the domain owner supplies readback; cancellation promises no rollback.
+
+An attached editor does not wait long for its Server. It asks for events in
+the background, and while nothing at all has come back for 60 ms every other
+ask answers `Busy` at once; one that only reads and is on its way then is given
+up, and an edit or a log line goes on without its answer. Any other ask that
+changes something there is waited for. Keys and frames go on with what is
+known: the draft, names found before, the decorations drawn last. Edits, log
+lines and closed handles are kept and sent when the Server speaks again; the
+Client then gets one `Overflow`, so what was drawn without is read and drawn
+again. A save says that its file is not written and that the Server does not
+answer, and the editor stays.
+
+A command that a person asked for, such as `:w`, `:e` or a picker's choice,
+waits up to two seconds for the Server before it is refused and has to be typed
+again. Ctrl-C ends that wait, and drops what was typed before it. A forced quit
+and a command that is all done in the editor do not wait. `:q` waits until the
+Server tells whether text of another Client would go with this one.
+
+Each edit of a silent time goes to the Server by itself and is one step of
+undo. Up to 256 of them wait, fewer behind a very long history; what is typed
+after that becomes one more. What the Server writes anew for one edit of a
+view, as the text column of a Hex view, is put under the edits made since.

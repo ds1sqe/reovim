@@ -112,14 +112,10 @@ pub(super) fn corrected(
     if draft.generation != before || tree.head != change.revision {
         return Err(Error::Stale);
     }
-    let ranges = validate(&draft.bytes, Geometry::of(draft), &change)?;
-    let changed = different(&draft.bytes, &change, &ranges);
-    let generation =
-        before.checked_add(u64::from(changed)).ok_or(Error::NoSpace)?;
-    let bytes = Rc::make_mut(&mut draft.bytes);
-    for (patch, range) in change.edits.iter().zip(ranges) {
-        bytes[range].copy_from_slice(patch.text.as_bytes());
-    }
+    let geometry = Geometry::of(draft);
+    let after = before.checked_add(1).ok_or(Error::NoSpace)?;
+    let changed = put(&mut draft.bytes, geometry, &change)?;
+    let generation = if changed { after } else { before };
     draft.generation = generation;
     change.revision = generation;
     draft.corrections = Some(Box::new((before, change)));
@@ -127,6 +123,23 @@ pub(super) fn corrected(
     draft.pending.clear();
     draft.working = None;
     Ok(changed)
+}
+
+/// Write `change` into `bytes`, and whether that made them another text.
+pub(super) fn put(
+    bytes: &mut Rc<Vec<u8>>,
+    geometry: Geometry,
+    change: &readback::Changed,
+) -> Result<bool, Error> {
+    let ranges = validate(bytes, geometry, change)?;
+    if !different(bytes, change, &ranges) {
+        return Ok(false);
+    }
+    let bytes = Rc::make_mut(bytes);
+    for (patch, range) in change.edits.iter().zip(ranges) {
+        bytes[range].copy_from_slice(patch.text.as_bytes());
+    }
+    Ok(true)
 }
 
 fn different(

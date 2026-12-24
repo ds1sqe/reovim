@@ -32,12 +32,17 @@ use crate::client::{Client, Completion, ROOT, RequestId};
 use crate::fault::Fault;
 
 mod children;
+mod facts;
 mod pending;
+mod posts;
 mod turns;
+mod waits;
 
 use children::children;
+use facts::{Facts, Fixed};
 use pending::Pending;
-use turns::Turns;
+use posts::Posts;
+use turns::{Turns, since};
 
 /// The bottom of the Client's half of the rd space and of the handle
 /// space. An id at or above it is the Host's, every other one the
@@ -155,38 +160,6 @@ struct Loaded {
     module: Rc<dyn Module>,
 }
 
-/// The rds on the way to the server's `/sys/decls`, remembered as a
-/// lookup walks to them. Both are fixed rows of the Kernel's table, so
-/// what was found once stays found: the walk the sdk makes to read a
-/// declaration costs one pair of messages per Client and no more, and
-/// a run of a local Driver after that reaches the link for nothing.
-#[derive(Clone, Copy, Default)]
-struct Fixed {
-    sys: Option<Rd>,
-    decls: Option<Rd>,
-}
-
-impl Fixed {
-    /// The rd of `name` under `rd`, when it is one of the two steps and
-    /// the walk has been made already.
-    fn known(self, rd: Rd, name: &str) -> Option<Rd> {
-        match name {
-            "sys" if rd == ROOT => self.sys,
-            "decls" if Some(rd) == self.sys => self.decls,
-            _ => None,
-        }
-    }
-
-    /// One answered step remembered; every other lookup passes.
-    fn saw(&mut self, rd: Rd, name: &str, found: Rd) {
-        match name {
-            "sys" if rd == ROOT => self.sys = Some(found),
-            "decls" if Some(rd) == self.sys => self.decls = Some(found),
-            _ => {}
-        }
-    }
-}
-
 /// Everything the Host holds: the tree it serves, the handles on it,
 /// the Drivers behind it and the one event ring.
 struct State {
@@ -202,7 +175,7 @@ struct State {
     modules: Vec<Option<Loaded>>,
     /// Which Module opened each handle, either side of the union: what
     /// `unload` closes for a Module that is going.
-    openers: BTreeMap<Handle, ModuleId>,
+    openers: BTreeMap<Handle, (ModuleId, Rights)>,
     remote_watches: BTreeMap<Handle, ModuleId>,
     /// What a local `report` published, by hash.
     decls: BTreeMap<Hash, Decl>,
@@ -376,7 +349,7 @@ impl State {
                 Owner::Driver { module: owner, .. } if owner == module);
             (owned || mine.contains(&slot.rd)).then_some(*h)
         };
-        let opened = self.openers.iter().filter(|(_, m)| **m == module);
+        let opened = self.openers.iter().filter(|(_, o)| o.0 == module);
         let mut held: Vec<Handle> =
             self.handles.iter().filter_map(on_mine).collect();
         held.extend(opened.map(|(h, _)| *h));
@@ -475,6 +448,7 @@ pub struct Host {
     wire: RefCell<Client>,
     state: RefCell<State>,
     depth: Cell<u8>,
+    patience: waits::Patience,
     clock: fn() -> u64,
     startup: Cell<Option<StartupObserver>>,
     presentation: RefCell<crate::present::Observations>,
@@ -492,6 +466,8 @@ pub struct Host {
     window_owner_api: Hash,
     drafts: RefCell<Option<DraftTurn>>,
     turns: RefCell<Turns>,
+    facts: RefCell<Facts>,
+    posts: RefCell<Posts>,
     pending: RefCell<Pending>,
 }
 
@@ -566,6 +542,7 @@ impl Host {
             wire: RefCell::new(wire),
             state: RefCell::new(state),
             depth,
+            patience: waits::Patience::default(),
             clock,
             startup: Cell::new(None),
             presentation: RefCell::default(),
@@ -576,6 +553,8 @@ impl Host {
             window_owner_api: reovim_client_api::windows::window_owner::hash(),
             drafts: RefCell::new(None),
             turns: RefCell::default(),
+            facts: RefCell::default(),
+            posts: RefCell::default(),
             pending: RefCell::default(),
         }
     }
@@ -1047,13 +1026,6 @@ impl Host {
         self.state.borrow().driver(module, driver)
     }
 
-    /// One op to the server. The borrow lasts exactly this statement:
-    /// the in-process Carrier runs the Kernel on this thread and the
-    /// Kernel reaches no Client, so a wire exchange cannot re-enter.
-    fn sent(&self, op: Op) -> Answer {
-        self.wire.borrow_mut().request(op).map_err(|f| refused(&f))
-    }
-
     /// The server's own row for this Client's root, the `self` under
     /// `/session/<id>/client/<cid>`, or `None` while the wire cannot
     /// say. One `Lookup` per connection buys it: the Kernel answers
@@ -1268,7 +1240,7 @@ fn lookup(host: &Host, rd: Rd, name: &str) -> Answer {
         if let Some(cell) = published(host, rd, name) {
             return Ok(Out::Rd(cell));
         }
-        let out = host.sent(Op::Lookup { rd, name: name.to_string() })?;
+        let out = host.named(Op::Lookup { rd, name: name.to_string() })?;
         if let Out::Rd(found) = out {
             host.state.borrow_mut().fixed.saw(rd, name, found);
         }
@@ -1355,29 +1327,34 @@ fn decls_rd(host: &Host) -> Option<Rd> {
     }
     let sys = found(host.sent(Op::Lookup { rd: ROOT, name: "sys".into() }))?;
     let rd = found(host.sent(Op::Lookup { rd: sys, name: "decls".into() }))?;
-    host.state.borrow_mut().fixed = Fixed { sys: Some(sys), decls: Some(rd) };
+    let fixed = &mut host.state.borrow_mut().fixed;
+    (fixed.sys, fixed.decls) = (Some(sys), Some(rd));
     Some(rd)
 }
 
 fn info(host: &Host, rd: Rd) -> Answer {
     if !local(rd.0) {
-        return host.sent(Op::Info { rd });
+        return host.named(Op::Info { rd });
     }
     Ok(Out::Info(host.state.borrow().node(rd)?.info()))
 }
 
 fn parent(host: &Host, rd: Rd) -> Answer {
     if !local(rd.0) {
-        return host.sent(Op::Parent { rd });
+        return host.named(Op::Parent { rd });
     }
     Ok(Out::Rd(host.state.borrow().node(rd)?.parent))
 }
 
 fn open(host: &Host, module: ModuleId, rd: Rd, rights: Rights) -> Answer {
     if !local(rd.0) {
-        let opened = host.wire.borrow_mut().open(rd, rights);
-        let h = opened.map_err(|f| refused(&f))?;
-        host.state.borrow_mut().openers.insert(h, module);
+        if let Some(h) = host.posts(rd, rights) {
+            return Ok(Out::Handle(h));
+        }
+        let Out::Handle(h) = host.sent(Op::Open { rd, rights })? else {
+            return Err(Error::Gone);
+        };
+        host.state.borrow_mut().openers.insert(h, (module, rights));
         return Ok(Out::Handle(h));
     }
     let owner = {
@@ -1399,7 +1376,7 @@ fn open(host: &Host, module: ModuleId, rd: Rd, rights: Rights) -> Answer {
     let h = Handle(s.next_handle);
     s.next_handle += 1;
     s.handles.insert(h, Slot { rd, owner, rights, cookie, watching: false });
-    s.openers.insert(h, module);
+    s.openers.insert(h, (module, rights));
     Ok(Out::Handle(h))
 }
 
@@ -1430,6 +1407,9 @@ fn read(host: &Host, h: Handle, at: u64, len: u32) -> Answer {
 fn write(host: &Host, h: Handle, at: u64, bytes: Vec<u8>) -> Answer {
     if !local(h.0) {
         return host.sent(Op::Write { h, at, bytes });
+    }
+    if let Some(taken) = host.posted(h, &bytes) {
+        return taken;
     }
     let (slot, owner) = held(host, h, Rights::WRITE)?;
     let Owner::Driver { module, driver } = owner else {
@@ -1513,7 +1493,9 @@ fn close(host: &Host, h: Handle) -> Answer {
     host.state.borrow_mut().openers.remove(&h);
     host.state.borrow_mut().remote_watches.remove(&h);
     if !local(h.0) {
-        host.wire.borrow_mut().close(h).map_err(|f| refused(&f))?;
+        return host.closed(h);
+    }
+    if host.post_closed(h) {
         return Ok(Out::Unit);
     }
     host.pending.borrow_mut().closed(h);
@@ -1530,36 +1512,6 @@ fn close(host: &Host, h: Handle) -> Answer {
         let _ = d.close(&host.calls(module), slot.cookie);
     }
     Ok(Out::Unit)
-}
-
-/// The Client and remote subscribers drain the wire first. Local-only
-/// Plugins use the ring the drawer already drained before their frame;
-/// one cursor still numbers events from both sides.
-fn since(host: &Host, module: ModuleId, cursor: u64) -> Answer {
-    let remote = module == ModuleId(0)
-        || host.state.borrow().remote_watches.values().any(|m| *m == module);
-    if remote {
-        drain(host)?;
-    }
-    let s = host.state.borrow();
-    let (events, cursor) = s.since(cursor);
-    // The ops the server asked of this Client are not events: the
-    // wire's own list is kept for [`Host::serve`], which is the one
-    // thing that runs one.
-    Ok(Out::Events { events, cursor, serve: Vec::new() })
-}
-
-fn drain(host: &Host) -> Result<(), Error> {
-    if host.in_frame() {
-        host.request_events();
-        return Ok(());
-    }
-    let drained = host.wire.borrow_mut().since().map_err(|f| refused(&f))?;
-    let mut s = host.state.borrow_mut();
-    for event in drained {
-        s.push(event);
-    }
-    Ok(())
 }
 
 /// The slot for `h` if its rd still exists and it holds `need`, with

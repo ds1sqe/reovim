@@ -6,8 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::stop::{self, text_now};
-use super::{Calls, Editor, Error, Rd};
-use crate::draft_source;
+use super::{Calls, E212, Editor, Error, Rd};
 
 /// Carries the last reported refusal through later successful writes.
 pub(super) struct Batch {
@@ -47,6 +46,7 @@ impl Batch {
         if draft != current || !editor.unnamed()? {
             self.lost = true;
             editor.not_written(ctx, editor.file_name(ctx, draft), None)?;
+            editor.tell_silent(ctx, false);
         }
         let error = String::from(editor.vim.borrow().notice().2);
         self.refused(editor, ctx, error)
@@ -126,9 +126,7 @@ impl Editor {
         error: Error,
     ) -> Result<bool, Error> {
         if error != Error::Stale {
-            let source = draft_source(ctx, draft)?;
-            let error = format!("{error:?}");
-            self.fails(&self.write_refusal(ctx, source, &error));
+            self.fails(&format!("{E212}: {error:?}"));
             return Ok(false);
         }
         if draft == current {

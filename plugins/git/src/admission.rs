@@ -59,7 +59,8 @@ impl Git {
             .borrow_mut()
             .get_mut(&draft)
             .and_then(|(_, prior)| prior.replace(error));
-        if prior == Some(error) {
+        // Tried again on a later turn; a silent server is not told of.
+        if prior == Some(error) || error == Error::Busy {
             return Ok(());
         }
         let name = source.1;

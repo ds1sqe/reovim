@@ -10,6 +10,9 @@ mod owned;
 
 const MAX_SAVES: usize = 64;
 
+/// The server's job, and a handle on it where the caller waited for one.
+type Job = (Rd, Option<Handle>);
+
 pub struct Save {
     draft: Rd,
     target: Option<Rd>,
@@ -97,23 +100,34 @@ impl Buffers {
             return Err(Error::NoSpace);
         }
         self.writable(rd)?;
-        if waits || self.host.upgrade().is_some_and(|host| host.in_frame()) {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let framed = host.in_frame();
+        if waits && !framed && !host.speaks() {
+            return Err(Error::Busy);
+        }
+        if waits || framed {
             return self.start_owned_save(ctx, rd, target, checked);
         }
-        self.flushed(ctx, rd)?;
+        self.all_flushed(ctx, rd)?;
         // The number the Server gave, where an edit was pending.
         let revision = self.on(rd, |draft| draft.revision())??;
         let job = self.save_job(ctx)?;
         let started = self.begin_save(ctx, job, rd, revision, target, checked);
         let held = match started {
-            Ok(Some(held)) => held,
+            Ok(Some((remote, None))) => {
+                // The turns of the poll open the job. A handle given up
+                // here in a silence would end it at the server.
+                self.follow_save(job, (rd, target), revision, remote);
+                return Ok(job);
+            }
+            Ok(Some((remote, Some(held)))) => (remote, held),
             Ok(None) => {
                 ctx.unregister(job)?;
                 return Ok(Rd::NONE);
             }
             // The server has captured nothing yet. A turn of the poll
             // asks it again, and this call waits for nothing.
-            Err(Error::Busy) => {
+            Err(Error::Busy) if host.speaks() => {
                 let _ = ctx.unregister(job);
                 return self.start_owned_save(ctx, rd, target, checked);
             }
@@ -122,13 +136,7 @@ impl Buffers {
                 return Err(error);
             }
         };
-        let status = publish::Status {
-            directory: String::new(),
-            partial: String::new(),
-            done: false,
-            error: String::new(),
-            revision,
-        };
+        let status = owned::running(revision);
         self.state.borrow_mut().nodes.insert(
             job,
             Node::Save(Save {
@@ -157,7 +165,7 @@ impl Buffers {
         revision: u64,
         target: Option<Rd>,
         checked: bool,
-    ) -> Result<Option<(Rd, Handle)>, Error> {
+    ) -> Result<Option<Job>, Error> {
         ctx.report(job, Flags::READ, &[])?;
         let h = self.handle(rd)?;
         let remote = match target {
@@ -175,7 +183,11 @@ impl Buffers {
         if remote == Rd::NONE {
             return Ok(None);
         }
-        Ok(Some((remote, ctx.open(remote, Rights::READ)?)))
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let opens = (!host.waits_bounded())
+            .then(|| ctx.open(remote, Rights::READ))
+            .transpose()?;
+        Ok(Some((remote, opens)))
     }
 
     pub(super) fn saved(
@@ -418,7 +430,7 @@ impl publish::Api for Buffers {
     fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.writable(rd)?;
         self.saving_idle(ctx, rd)?;
-        self.flushed(ctx, rd)?;
+        self.all_flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save()?;
         self.published(ctx, rd)
@@ -435,7 +447,7 @@ impl publish::Api for Buffers {
         }
         self.writable(rd)?;
         self.saving_idle(ctx, rd)?;
-        self.flushed(ctx, rd)?;
+        self.all_flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save_as(target)?;
         self.adopted(ctx, rd, target, self.on(rd, |draft| draft.revision())??)

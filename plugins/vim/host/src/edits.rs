@@ -5,12 +5,74 @@ use alloc::vec::Vec;
 use core::iter::once;
 use core::ops::Range;
 
-use reovim_kernel_interface::{Calls, Error};
+use reovim_kernel_interface::{Calls, Error, Handle};
 use reovim_plugin_vim::{CHANGE, PART, cuts};
 
 use crate::{Edit, Editor, draft, text};
 
+/// Why the server refused an edit it was sent, if it did.
+fn refused(mut ctx: &dyn Calls, h: Handle) -> Result<Option<Error>, Error> {
+    let status = draft::Call(&mut ctx, h).status()?;
+    Ok(match &*status.error {
+        "invalid" => Some(Error::Invalid),
+        "denied" => Some(Error::Denied),
+        _ => None,
+    })
+}
+
 impl Editor {
+    /// The draft flushed: what it holds goes down as one revision, or
+    /// `Stale` where the server refused it — read by [`Self::stale`],
+    /// the one place that answer is read.
+    pub(crate) fn sync(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
+        let h = self.handle()?;
+        if let Some(error) = refused(ctx, h)? {
+            return Err(error);
+        }
+        let mut call = draft::Call(&mut ctx, h);
+        let before = call.generation()?;
+        let draft = self.stay()?.draft;
+        if self.kept.get() == Some((draft, before)) {
+            self.edits_taken(false);
+            return Ok(());
+        }
+        let sent = call.sync();
+        if sent == Err(Error::NoSpace) {
+            return self.keep_refused(ctx, (draft, h), before);
+        }
+        sent?;
+        let status = call.status()?;
+        self.edits_taken(status.pending);
+        self.flush_message(h, &status);
+        let after = call.generation()?;
+        if after != before {
+            self.canonical(ctx, h, before, after)?;
+        }
+        self.count_state(ctx, &status)
+    }
+
+    /// Take back an edit that the server refused after it was sent, with
+    /// what was made since. `false` where it refused none.
+    pub(crate) fn refused_later(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let refused = refused(ctx, self.handle()?)?.is_some();
+        if refused {
+            self.stale(ctx, Some(crate::EDIT), |ctx| self.sync(ctx))?;
+        }
+        Ok(refused)
+    }
+
+    pub(crate) fn flush_message(&self, h: Handle, status: &draft::Status) {
+        if status.message.is_empty() || status.notice == 0 {
+            return;
+        }
+        let notice = (h, status.notice);
+        if self.flush_notice.get() == Some(notice) {
+            return;
+        }
+        self.flush_notice.set(Some(notice));
+        self.says(&status.message);
+    }
+
     /// `edit` into the revision the draft holds. The first of the two
     /// flushes: one that does not join ends the revision that was
     /// there, whatever made it.

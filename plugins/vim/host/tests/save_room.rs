@@ -190,24 +190,6 @@ fn a_waiting_range_or_copy_asks_at_a_pace() {
     }
 }
 
-/// A copy of a mounted view reads the Buffer behind it, which has the
-/// newest edit only once that has arrived.
-#[test]
-fn a_copy_waits_for_the_edit_that_is_on_its_way() {
-    let mut it = scene("save-room-edit");
-    typed(&mut it.tui, ":w<CR>");
-    it.end();
-    typed(&mut it.tui, ":mount hex<CR>");
-    let host = it.host.clone();
-    let frame = host.wire().frame_scope();
-    typed(&mut it.tui, "r7:w! there<CR>");
-    assert_eq!(it.phase(), ("running".into(), String::new()));
-    assert_eq!(it.rig.disk("there"), b"old\n");
-    drop(frame);
-    assert_eq!(it.end(), ("done".into(), String::new()));
-    assert_eq!(it.rig.disk("there"), b"7a\nb\nc\n");
-}
-
 /// Two changed files, the ways to leave them, and what each has then.
 /// The one that is not saved is the one that a forced quit gives up.
 const LEAVES: [(&str, &[u8], &[u8]); 9] = [

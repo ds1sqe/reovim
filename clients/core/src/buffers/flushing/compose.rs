@@ -42,6 +42,11 @@ impl Working {
         }
     }
 
+    /// The text before the edits.
+    pub(super) const fn base_mut(&mut self) -> &mut Rc<Vec<u8>> {
+        &mut self.anchor
+    }
+
     pub(in crate::buffers) const fn new(
         anchor: Rc<Vec<u8>>,
         at: usize,

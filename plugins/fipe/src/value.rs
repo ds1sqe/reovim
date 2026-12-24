@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 use core::fmt;
 
 use fipe::ir::Tables;
@@ -53,6 +54,8 @@ pub struct OwnedResources {
 
 enum Resource {
     Opened(Rd, Handle),
+    /// Received while the Server was silent: opened by its first use.
+    Unopened(Rd, OnceCell<Handle>),
     Stream(Rd),
     Transferred,
 }
@@ -80,28 +83,28 @@ impl<'a> Resources<'a> {
     }
 
     pub fn received(&mut self, rd: Rd) -> Result<Value, Error> {
-        if let Some(index) = self.handles.iter().position(
-            |resource| matches!(resource, Resource::Opened(at, _) if *at == rd),
-        ) {
+        if let Some(index) = self.handles.iter().position(|resource| {
+            matches!(
+                resource,
+                Resource::Opened(at, _) | Resource::Unopened(at, _)
+                    if *at == rd
+            )
+        }) {
             return self.value(index);
         }
-        self.open(rd)
+        match self.open(rd) {
+            Err(Error::Busy) => {
+                let value = self.value(self.handles.len())?;
+                self.handles.push(Resource::Unopened(rd, OnceCell::new()));
+                Ok(value)
+            }
+            other => other,
+        }
     }
 
     pub fn open(&mut self, rd: Rd) -> Result<Value, Error> {
         let value = self.value(self.handles.len())?;
-        let h = match self.ctx.open(rd, Rights::READ.union(Rights::WRITE)) {
-            Err(Error::Denied | Error::Unsupported) => {
-                self.ctx.open(rd, Rights::READ)
-            }
-            other => other,
-        };
-        let h = match h {
-            Err(Error::Denied | Error::Unsupported) => {
-                self.ctx.open(rd, Rights::WRITE)?
-            }
-            other => other?,
-        };
+        let h = opened(self.ctx, rd)?;
         self.handles.push(Resource::Opened(rd, h));
         Ok(value)
     }
@@ -125,7 +128,9 @@ impl<'a> Resources<'a> {
 
     pub fn rd(&self, value: &Value) -> Result<Rd, Error> {
         match self.entry(value).map_err(|_| Error::Invalid)? {
-            Resource::Opened(rd, _) | Resource::Stream(rd) => Ok(*rd),
+            Resource::Opened(rd, _)
+            | Resource::Unopened(rd, _)
+            | Resource::Stream(rd) => Ok(*rd),
             Resource::Transferred => Err(Error::Invalid),
         }
     }
@@ -133,6 +138,7 @@ impl<'a> Resources<'a> {
     pub fn handle(&self, value: &Value) -> Result<Handle, CallError> {
         match self.entry(value)? {
             Resource::Opened(_, handle) => Ok(*handle),
+            Resource::Unopened(rd, late) => Ok(first_use(self.ctx, *rd, late)?),
             _ => Err(Error::Invalid.into()),
         }
     }
@@ -164,9 +170,38 @@ impl Drop for Resources<'_> {
     }
 }
 
+fn first_use(
+    ctx: &dyn Calls,
+    rd: Rd,
+    late: &OnceCell<Handle>,
+) -> Result<Handle, Error> {
+    if let Some(handle) = late.get() {
+        return Ok(*handle);
+    }
+    let handle = opened(ctx, rd)?;
+    Ok(*late.get_or_init(|| handle))
+}
+
+/// `rd` opened with the widest rights it gives.
+fn opened(ctx: &dyn Calls, rd: Rd) -> Result<Handle, Error> {
+    let mut answer = Err(Error::Denied);
+    for rights in
+        [Rights::READ.union(Rights::WRITE), Rights::READ, Rights::WRITE]
+    {
+        answer = ctx.open(rd, rights);
+        if !matches!(answer, Err(Error::Denied | Error::Unsupported)) {
+            break;
+        }
+    }
+    answer
+}
+
 fn retire(ctx: &dyn Calls, resource: &Resource) {
     match resource {
         Resource::Opened(_, handle) => ops::shut(ctx, &[*handle]),
+        Resource::Unopened(_, late) => {
+            ops::shut(ctx, late.get().map_or(&[], core::slice::from_ref));
+        }
         Resource::Stream(rd) => {
             if let Ok(handle) = ctx.open(*rd, Rights::READ) {
                 ops::shut(ctx, &[handle]);

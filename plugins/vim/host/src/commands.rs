@@ -222,6 +222,26 @@ impl Editor {
         line: &str,
         bound: bool,
     ) -> Result<(), Error> {
+        let name = canonical(reovim_plugin_vim::ex_parts(line).1);
+        if !super::commanded::needs_server(name, bound) {
+            return self.run_command(ctx, line, bound);
+        }
+        self.commanded(|| self.run_command(ctx, line, bound))?;
+        let said = self.message();
+        let busy = said == super::window_commands::E565
+            || said.trim_end().ends_with(": Busy");
+        if busy && self.unanswered(ctx) {
+            self.fails(&alloc::format!(":{line}: {}", super::saves::SILENT));
+        }
+        Ok(())
+    }
+
+    fn run_command(
+        &self,
+        ctx: &dyn Calls,
+        line: &str,
+        bound: bool,
+    ) -> Result<(), Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
         self.keep_line(line, bound);

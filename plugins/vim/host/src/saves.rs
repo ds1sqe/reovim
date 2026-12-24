@@ -13,7 +13,7 @@ pub use quit::{Text, runs_after_save};
 #[cfg(test)]
 mod tests;
 use super::source_names::Named;
-use super::write_targets::Destination;
+use super::write_targets::{Destination, no_file};
 use all::{Batch, advance};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -23,11 +23,11 @@ use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
 use starting::{Begun, Later};
-pub use stop::Unwritten;
+pub use stop::{SILENT, Unwritten};
 
 use super::{
-    Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
-    needs_eol, ops, publish, refused, rooted, text,
+    Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, draft,
+    format, needs_eol, ops, publish, refused, rooted, text,
 };
 
 fn start_draft(
@@ -170,7 +170,7 @@ impl Editor {
         if self.tells_behind(ctx, rd)? {
             return Ok(Overwrite::Refused);
         }
-        let over = told::unseen(ctx, rd).is_some();
+        let over = self.others_edited(ctx, rd)?;
         let message = match outside::Call(&mut ctx, h).overwrite(true) {
             Ok(false) => return Ok(Overwrite::Ordinary),
             Ok(true) => return Ok(Overwrite::Staged(over)),
@@ -356,6 +356,7 @@ impl Editor {
                 vim.dropped();
             }
         }
+        let before = draft::Call(&mut ctx, stay.h).generation()?;
         let started =
             match target {
                 None => start_source(
@@ -368,6 +369,10 @@ impl Editor {
                     publish::SaveAs { expected: 0, target, guarded: !bang },
                 ),
             };
+        if draft::Call(&mut ctx, stay.h).generation()? != before {
+            // The wait took over what the server wrote anew.
+            self.reloaded(ctx)?;
+        }
         let content = Content::Buffer(stay.draft);
         let watched = self.watch_job(ctx, started, target, content, made)?;
         self.goes_over(watched, &overwrite);
@@ -387,7 +392,7 @@ impl Editor {
         let stay = self.stay()?;
         let own = Some(target) == self.vim.borrow().source();
         if own
-            && (self.tells_first(ctx, stay.draft)
+            && (self.tells_first(ctx, stay.draft)?
                 || self.tells_behind(ctx, stay.draft)?)
         {
             return Ok(false);
@@ -469,9 +474,7 @@ impl Editor {
         self.save_started(ctx)?;
         let job = match started {
             Ok(job) => job,
-            Err(error) => {
-                return self.refused_draft(ctx, content, target, error);
-            }
+            Err(error) => return self.refused_draft(ctx, content, error),
         };
         let held = match ops::watch(ctx, job) {
             Ok(held) => held,
@@ -535,28 +538,10 @@ impl Editor {
         Ok(false)
     }
 
-    /// The file that a write goes to, if it is there.
-    fn written_to(
-        &self,
-        ctx: &dyn Calls,
-        content: Content,
-        target: Option<Rd>,
-    ) -> Option<Rd> {
-        target.or_else(|| match content {
-            Content::Buffer(draft) => {
-                super::draft_source(ctx, draft).ok().flatten()
-            }
-            Content::Partial => self.vim.borrow().source(),
-            Content::Bytes(rd) => Some(rd),
-            Content::New(_) => None,
-        })
-    }
-
     fn refused_draft(
         &self,
         ctx: &dyn Calls,
         content: Content,
-        target: Option<Rd>,
         error: Error,
     ) -> Result<bool, Error> {
         if let Content::Buffer(rd) = content
@@ -567,22 +552,19 @@ impl Editor {
             let message = self.not_written_word(ctx, rd)?;
             return self.refused_with(ctx, message);
         }
-        let target = self.written_to(ctx, content, target);
-        self.refused_save(ctx, target, error)
+        self.refused_save(ctx, error)
     }
 
     fn refused_save(
         &self,
         ctx: &dyn Calls,
-        target: Option<Rd>,
         error: Error,
     ) -> Result<bool, Error> {
         if error == Error::Stale {
             self.candidate_refused(ctx, format!("{error:?}"))?;
             return Err(error);
         }
-        let message = self.write_refusal(ctx, target, &format!("{error:?}"));
-        self.refused_with(ctx, message)
+        self.refused_with(ctx, format!("{E212}: {error:?}"))
     }
 
     fn refused_with(
@@ -613,7 +595,7 @@ impl Editor {
         cause: &str,
     ) -> Result<String, Error> {
         if cause != "Stale" {
-            return Ok(self.failed_line(ctx, write, cause));
+            return Ok(file_error(&write.named, cause));
         }
         // The text went during the save: a large file was written in
         // place, or a Client changed what a view shows.
@@ -623,19 +605,6 @@ impl Editor {
             _ => current,
         };
         self.stale_line(ctx, (draft != current).then_some(draft))
-    }
-
-    fn failed_line(
-        &self,
-        ctx: &dyn Calls,
-        write: &Writing,
-        cause: &str,
-    ) -> String {
-        let target = self.written_to(ctx, write.content, write.target);
-        match target.filter(|rd| reovim_text_api::special(ctx, *rd)) {
-            Some(_) => self.write_refusal(ctx, target, cause),
-            None => file_error(&write.named, cause),
-        }
     }
 
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -659,6 +628,17 @@ impl Editor {
         if matches!(&result, Ok(status) if !status.done) {
             return Ok(());
         }
+        // The next file of `:wa` and the quit of `:wq` are its command's.
+        self.commanded(|| self.save_ended(ctx, content, unsealed_copy, result))
+    }
+
+    fn save_ended(
+        &self,
+        ctx: &dyn Calls,
+        content: Content,
+        unsealed_copy: bool,
+        result: Result<store::Status, Error>,
+    ) -> Result<(), Error> {
         let mut write =
             self.writing.borrow_mut().take().ok_or(Error::Closed)?;
         if result.is_err() && self.unsure(ctx, &self.write_name(ctx, &write)) {
@@ -904,6 +884,9 @@ fn file_error(named: &Named, cause: &str) -> String {
         let name = named.absolute.as_deref().unwrap_or("File");
         return recovery(name, changed.is_some(), copy);
     }
+    if cause == store::NOT_FILE {
+        return no_file(named.relative.as_deref().unwrap_or_default());
+    }
     if cause == "Unsupported" {
         return format!("{E212}: Streamed save requires atomic replacement");
     }
@@ -958,12 +941,22 @@ fn occupied(force: bool) -> String {
     if force { format!("{E212}: Gone") } else { super::E13.into() }
 }
 
+/// A server that does not answer has not ended the write.
 fn status(
     ctx: &dyn Calls,
     held: Handle,
     content: Content,
 ) -> Result<store::Status, Error> {
-    let bytes = ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?;
+    let bytes = ops::read(ctx, held, 0, SAVE_STATUS_BYTES);
+    if bytes == Err(Error::Busy) {
+        return Ok(store::Status {
+            done: false,
+            error: String::new(),
+            directory: String::new(),
+            partial: String::new(),
+        });
+    }
+    let bytes = bytes?;
     match content {
         Content::Bytes(_) | Content::New(_) => decode(&bytes),
         Content::Buffer(_) | Content::Partial => {

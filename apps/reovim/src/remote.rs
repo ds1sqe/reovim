@@ -18,9 +18,9 @@ use crate::Fail;
 /// How long a wait for a reply sleeps before it looks for a signal.
 const TICK: Duration = Duration::from_millis(20);
 /// How long a wait lasts before the row speaks of it.
-const LONG: Duration = Duration::from_secs(1);
+pub const LONG: Duration = Duration::from_secs(1);
 /// The row while the Server is silent, for the editor and the cli.
-const SILENT: &str = "The server does not answer. Ctrl-C twice leaves.";
+pub const SILENT: &str = "The server does not answer. Ctrl-C twice leaves.";
 /// The row while the Server waits for the editor that has the answer.
 const PENDING: &str = "Waiting for another editor. Ctrl-C twice leaves.";
 /// The row while the Server has not heard that the last link ended.
@@ -32,6 +32,11 @@ static LEFT: AtomicBool = AtomicBool::new(false);
 /// Whether this Client was left during a wait for an answer.
 pub fn left() -> bool {
     LEFT.load(Ordering::Relaxed)
+}
+
+/// Leave as [`left`] tells, where no wait keeps the thread.
+pub fn leave() {
+    LEFT.store(true, Ordering::Relaxed);
 }
 
 /// Say what a long wait is for, and look for the Ctrl-C that end it.
@@ -75,6 +80,8 @@ struct Interrupt {
 pub struct Remote {
     send: SyncSender<Command>,
     receive: Receiver<Reply>,
+    /// A reply that came while [`Carrier::wait`] waited.
+    ready: Option<Reply>,
     interrupt: Arc<Mutex<Interrupt>>,
     silence: Silence,
     /// Since when one request, or the return to the Server, is put off.
@@ -91,7 +98,12 @@ impl Remote {
         session: Option<Rd>,
     ) -> Result<Client, Fail> {
         let (remote, _) = Self::open(socket)?;
-        Ok(Client::connect(Box::new(remote), credential, session, clock::now)?)
+        Ok(Client::connect(
+            Box::new(remote),
+            credential,
+            session,
+            clock::monotonic,
+        )?)
     }
 
     fn open(socket: &str) -> Result<(Self, JoinHandle<()>), Fail> {
@@ -113,6 +125,7 @@ impl Remote {
         let remote = Self {
             send,
             receive,
+            ready: None,
             interrupt,
             silence: Silence::default(),
             pending: None,
@@ -170,6 +183,9 @@ impl Carrier for Remote {
     }
 
     fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        if let Some(reply) = self.ready.take() {
+            return reply.map(Some);
+        }
         match self.receive.try_recv() {
             Ok(reply) => reply.map(Some),
             Err(TryRecvError::Empty) => Ok(None),
@@ -204,6 +220,14 @@ impl Carrier for Remote {
 
     fn pause(&mut self) {
         self.put_off(PENDING, Duration::from_millis(1));
+    }
+
+    fn wait(&mut self) {
+        (self.pending, self.paused) = (None, false);
+        if self.ready.is_none() {
+            let wait = Duration::from_millis(1);
+            self.ready = self.receive.recv_timeout(wait).ok();
+        }
     }
 }
 

@@ -62,6 +62,10 @@ pub use store::{Api, Call, Status, decl, dispatch, hash};
 /// ```
 pub const IS_DIRECTORY: &str = "IsDirectory";
 
+/// Completion cause when a pipe, a socket or a device is at the
+/// destination. See [`IS_DIRECTORY`].
+pub const NOT_FILE: &str = "NotFile";
+
 /// Completion cause of a [`guarded`] job whose source changed.
 ///
 /// ```

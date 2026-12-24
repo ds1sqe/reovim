@@ -42,19 +42,14 @@ impl Editor {
         Ok(keep.then_some((draft, source)))
     }
 
+    /// Without their paths, which the server would have to be asked for.
     pub(super) fn listed(&self, ctx: &dyn Calls) -> Result<Vec<Listed>, Error> {
-        let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
         let mut listed = Vec::new();
         let files = self.file_drafts(ctx, None)?;
         for (draft, source) in
             files.into_iter().filter_map(|(d, s)| Some((d, s?)))
         {
-            listed.push(Listed {
-                draft,
-                source,
-                name: named(ctx, draft)?,
-                path: self.listed_path(ctx, &root, source)?,
-            });
+            listed.push(Listed { draft, source, name: named(ctx, draft)? });
         }
         Ok(listed)
     }
@@ -129,6 +124,27 @@ impl Editor {
         }
         self.says(&out);
         Ok(())
+    }
+
+    /// The listed buffer `name` numbers or whose path it is.
+    pub(super) fn selected<'a>(
+        &self,
+        ctx: &dyn Calls,
+        list: &'a [Listed],
+        name: &str,
+    ) -> Result<Option<&'a Listed>, Error> {
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let is = |item: &Listed| -> Result<bool, Error> {
+            let path = || self.draft_path(ctx, item.draft, Some(item.source));
+            Ok(item.name == name || path()?.as_deref() == Some(name))
+        };
+        let found = list.iter().find_map(|item| match is(item) {
+            Ok(found) => found.then_some(Ok(item)),
+            Err(error) => Some(Err(error)),
+        });
+        found.transpose()
     }
 
     fn buffer_line(

@@ -119,6 +119,14 @@ impl Turn {
     }
 }
 
+impl Save {
+    /// Whether the next turn moves this save on.
+    pub(in crate::buffers) fn asks(&self, now: u64) -> bool {
+        let turn = self.turn.as_ref();
+        turn.is_some_and(|turn| turn.pollable(self.closed) && now >= turn.due)
+    }
+}
+
 impl Buffers {
     pub(super) fn own_save(&self, rd: Rd) {
         if !self.host.upgrade().is_some_and(|host| host.in_frame()) {
@@ -135,6 +143,32 @@ impl Buffers {
         save.turn = Some(Box::new(turn));
     }
 
+    /// Go on with the server's job `remote`, which has no handle yet.
+    pub(super) fn follow_save(
+        &self,
+        job: Rd,
+        (draft, target): (Rd, Option<Rd>),
+        revision: u64,
+        remote: Rd,
+    ) {
+        let mut turn = Turn::new(0, false);
+        turn.revision = revision;
+        turn.remote = Some(remote);
+        turn.stage = Stage::Open;
+        let status = running(revision);
+        self.state.borrow_mut().nodes.insert(
+            job,
+            Node::Save(Save {
+                draft,
+                target,
+                held: None,
+                status,
+                turn: Some(Box::new(turn)),
+                closed: false,
+            }),
+        );
+    }
+
     pub(super) fn start_owned_save(
         &self,
         ctx: &dyn Calls,
@@ -149,13 +183,7 @@ impl Buffers {
             let _ = ctx.unregister(job);
             return Err(error);
         }
-        let status = publish::Status {
-            directory: String::new(),
-            partial: String::new(),
-            done: false,
-            error: String::new(),
-            revision: 0,
-        };
+        let status = running(0);
         self.state.borrow_mut().nodes.insert(
             job,
             Node::Save(Save {
@@ -612,6 +640,16 @@ impl Buffers {
         drop(state);
         ctx.unregister(rd)?;
         Ok(true)
+    }
+}
+
+pub(super) const fn running(revision: u64) -> publish::Status {
+    publish::Status {
+        directory: String::new(),
+        partial: String::new(),
+        done: false,
+        error: String::new(),
+        revision,
     }
 }
 

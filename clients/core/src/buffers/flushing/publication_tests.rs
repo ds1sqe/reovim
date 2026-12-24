@@ -127,7 +127,7 @@ fn complete(state: &mut State, owner: CompletionOwner) -> Result<(), Error> {
             let flush = candidate(state).flush.take().unwrap();
             finish_turn(state, PAGED, flush, Ok(true))
         }
-        CompletionOwner::History => history_ack(state, PAGED, 7).map(|_| ()),
+        CompletionOwner::History => history_ack(state, PAGED).map(|_| ()),
         CompletionOwner::Install | CompletionOwner::Corrected => {
             let draft = candidate(state);
             let mut flush = draft.flush.take().unwrap();

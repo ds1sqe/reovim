@@ -293,8 +293,9 @@ fn a_quit_knows_the_saved_text_by_the_number_that_the_server_gave_it() {
         host.serve();
     }
     assert!(scene.disk[1].started(), "{}", said(&mut scene.tui));
-    scene.keys("<C-c>:q<CR>");
+    // A quit asks the server who else holds the text; no frame does.
     drop(frame);
+    scene.keys("<C-c>:q<CR>");
     let line = said(&mut scene.tui);
     assert!(!line.starts_with("E37:"), "{line}");
     scene.settle();

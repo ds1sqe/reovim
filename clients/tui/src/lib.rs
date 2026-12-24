@@ -28,6 +28,7 @@ mod paging;
 mod panes;
 mod pointer;
 mod presentation;
+mod providers;
 mod retained;
 mod rows;
 mod scrollbar;
@@ -44,6 +45,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use providers::{looks_of, serving};
 use reovim_client::{Host, HostCalls, LOCAL_BASE, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
 use reovim_client_region::bufferlist;
@@ -792,12 +794,16 @@ impl Tui {
     }
 
     fn refresh_looks(&mut self, rd: Rd) -> Result<(), Error> {
-        let found = looks_of(&self.ctx(), rd)?;
+        let (found, waits) = looks_of(&self.ctx(), rd)?;
+        if waits {
+            self.dirty.insert(rd);
+        }
         let Some(laid) = &mut self.laid else { return Ok(()) };
         let before = core::mem::replace(&mut laid.looks, found);
+        let same = before.iter().map(|&(rd, _)| rd);
+        self.moved |= !same.eq(laid.looks.iter().map(|&(rd, _)| rd));
         let held: Vec<Handle> = before.into_iter().map(|(_, h)| h).collect();
         ops::shut(&self.ctx(), &held);
-        self.moved = true;
         Ok(())
     }
 
@@ -1161,7 +1167,9 @@ fn lay_on(
             (None, String::from_utf8_lossy(&bytes).into_owned(), utf8)
         };
         let after = content_generation(ctx, h, tracked)?;
-        let generation = (generation == after).then_some(generation).flatten();
+        let (looks, waits) = looks_of(ctx, rd)?;
+        // Without a generation the text and its looks are read again.
+        let generation = generation.filter(|_| generation == after && !waits);
         Ok(Laid {
             rd,
             h,
@@ -1178,7 +1186,7 @@ fn lay_on(
             head: 0,
             published: 0,
             history,
-            looks: looks_of(ctx, rd)?,
+            looks,
         })
     })();
     if result.is_err() {
@@ -1195,34 +1203,6 @@ fn content_generation(
     tracked
         .then(|| reovim_client_api::draft::Call(&mut ctx, h).generation())
         .transpose()
-}
-
-/// Every `looks` Driver over `rd`, each opened READ: the child named
-/// as `rd` is under a Plugin's home, offering that api.
-///
-/// The Kernel checked the declaration when the Driver reported it and
-/// keeps its hash in the rd's own `Info`, so one `Op::Info` — the read
-/// `stat` makes — is the whole test, and a name that offers no `looks`
-/// is passed over. So is one that will not open: a decoration the tui
-/// cannot read is a decoration that is not there.
-fn looks_of(ctx: &dyn Calls, rd: Rd) -> Result<Vec<(Rd, Handle)>, Error> {
-    let Some(name) = ops::info(ctx, rd)?.name else { return Ok(Vec::new()) };
-    let mut found = Vec::new();
-    for home in ops::children(ctx, SELF)? {
-        let Some(node) = serving(ctx, home, &name) else { continue };
-        let Ok(h) = ops::watch(ctx, node) else { continue };
-        found.push((node, h));
-    }
-    Ok(found)
-}
-
-/// The `looks` node the Plugin at `home` serves over the rd named
-/// `name`, where it serves one.
-fn serving(ctx: &dyn Calls, home: Rd, name: &str) -> Option<Rd> {
-    let over = ops::lookup(ctx, home, name).ok()?;
-    let node = ops::lookup(ctx, over, "looks").ok()?;
-    let offers = ops::info(ctx, node).ok()?.apis;
-    offers.contains(&looks::hash()).then_some(node)
 }
 
 /// What was laid out before, let go: its handle and the one on what it

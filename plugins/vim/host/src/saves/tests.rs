@@ -86,3 +86,27 @@ fn a_recovery_notice_names_the_file_or_says_file() {
         "E212: Can't open file for writing: the mode of File changed"
     );
 }
+
+/// An ask that was given up says nothing of what a write would go over.
+#[test]
+fn what_a_write_goes_over_is_asked_again() {
+    use core::cell::Cell;
+
+    let rig = reovim_rig::Rig::new("asked-again");
+    let host = rig.host();
+    let editor = super::Editor::new();
+    editor.on_command(|_| ());
+    let asked = Cell::new(0);
+    for (first, found) in [
+        (super::Error::Busy, Some(7)),
+        (super::Error::Cancelled, Some(7)),
+        (super::Error::Gone, None),
+    ] {
+        asked.set(0);
+        let ask = || match asked.replace(1) {
+            0 => Err(first),
+            _ => Ok(Some(7)),
+        };
+        assert_eq!(editor.found(&host.own(), ask), Ok(found), "{first:?}");
+    }
+}

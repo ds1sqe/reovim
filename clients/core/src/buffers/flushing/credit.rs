@@ -14,16 +14,35 @@ pub(in crate::buffers) struct Credit {
 }
 
 impl Credit {
-    pub(super) fn admits(&self, draft: &Draft) -> Result<bool, Error> {
+    /// Whether the next batch of `draft` may wait, and if so whether it
+    /// must do so without a text of its own. Only plain edits behind
+    /// another batch can. Texts take half of the room at most then, so
+    /// that small batches find some.
+    pub(super) fn admits(&self, draft: &Draft) -> Result<Option<bool>, Error> {
         let anchor = draft.working.as_ref().and_then(super::Working::anchor);
         let snapshots = unique(&draft.bytes, anchor);
-        let mut extra = charge(draft)?;
+        let edits = charge(draft)?;
+        let mut extra = edits;
         for bytes in snapshots.into_iter().flatten() {
             extra = extra
                 .checked_add(self.additional(bytes))
                 .ok_or(Error::NoSpace)?;
         }
-        Ok(self.used == 0 || extra <= BYTES.saturating_sub(self.used))
+        let plain = draft.flush.is_some()
+            && draft.paging.is_none()
+            && !draft.readback
+            && !draft.working.as_ref().is_some_and(|log| log.overflow);
+        let room = BYTES.saturating_sub(self.used);
+        if plain && extra > room.saturating_sub(BYTES / 2) {
+            return Ok((edits <= room).then_some(true));
+        }
+        Ok((self.used == 0 || extra <= room).then_some(false))
+    }
+
+    /// The text that [`Flush::follows`] made for the batch now sent.
+    pub(super) fn follows(&mut self, flush: &Flush) {
+        self.used += flush.bytes.capacity();
+        self.backings.insert(Rc::as_ptr(&flush.bytes), 1);
     }
 
     fn additional(&self, bytes: &Rc<Vec<u8>>) -> usize {
@@ -36,6 +55,9 @@ impl Credit {
 
     pub(super) fn retain(&mut self, flush: &Flush) {
         self.used += flush.credit;
+        if flush.late() {
+            return;
+        }
         let anchor = flush.image.as_ref().map(super::Image::anchor);
         for bytes in unique(&flush.bytes, anchor).into_iter().flatten() {
             self.used += self.additional(bytes);
@@ -45,6 +67,9 @@ impl Credit {
 
     pub(super) fn release(&mut self, flush: &Flush) {
         self.used -= flush.credit;
+        if flush.late() {
+            return;
+        }
         let anchor = flush.image.as_ref().map(super::Image::anchor);
         for bytes in unique(&flush.bytes, anchor).into_iter().flatten() {
             self.release_backing(bytes);

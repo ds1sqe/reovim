@@ -149,6 +149,38 @@ impl Client {
         self.owned.poisoned
     }
 
+    /// Whether an owned request is on its way, so that a blocking one
+    /// would be refused.
+    pub(crate) const fn busy(&self) -> bool {
+        self.tree.owned_busy
+    }
+
+    /// How long the server has said nothing, by the Client's own clock.
+    pub(crate) fn quiet(&self) -> u64 {
+        (self.tree.clock)().saturating_sub(self.tree.heard)
+    }
+
+    /// Whether nothing but an ask for events is on its way.
+    pub(crate) fn events_only(&self) -> bool {
+        !self.owned.poisoned
+            && self
+                .owned
+                .records
+                .iter()
+                .all(|record| record.events || record.completion.is_some())
+    }
+
+    /// Give the machine back while the other end answers.
+    pub(crate) fn wait_turn(&mut self) {
+        let owes = |r: &Record| r.completion.is_none() && r.token.is_some();
+        if self.owned.records.iter().any(owes) {
+            // Another Client has the answer.
+            self.tree.carrier.pause();
+        } else {
+            self.tree.carrier.wait();
+        }
+    }
+
     pub(crate) fn request_uncertain(&self, id: RequestId) -> bool {
         self.owned
             .records
@@ -249,6 +281,9 @@ impl Client {
             uncertain: false,
             events,
         });
+        if !self.tree.owned_busy {
+            self.tree.heard = (self.tree.clock)();
+        }
         self.tree.owned_busy = true;
         Ok(id)
     }
@@ -450,6 +485,7 @@ impl Owned {
         if active.flight == Flight::Receive {
             tree.counted(active.at, active.bytes.len(), active.back);
         }
+        tree.heard = (tree.clock)();
         let record = self.record_mut(active.id).expect("active record");
         match reply {
             Reply::Pending(token) => record.token = Some(token),

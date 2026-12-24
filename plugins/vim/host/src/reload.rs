@@ -2,7 +2,7 @@
 
 use super::{
     Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, STALE, String,
-    draft_source, ops, peers,
+    draft_source, ops, peers, write_targets::no_file,
 };
 use alloc::{format, string::ToString};
 use core::fmt::Write as _;
@@ -191,15 +191,17 @@ impl Editor {
         let listing = self.check_listing(ctx);
         let mut report = Report::default();
         for item in self.listed(ctx)? {
+            let path = self.draft_path(ctx, item.draft, Some(item.source))?;
             let checked = self.check_file(ctx, item.draft, true);
             let place = match checked {
                 Ok(Checked::Current) => None,
                 _ => in_place(ctx, item.source)?,
             };
-            report.record((&item.path, item.draft), &checked, place);
+            let path = path.unwrap_or_default();
+            report.record((&path, item.draft), &checked, place);
         }
         if let Some(draft) = report.told {
-            self.tells(ctx, draft);
+            let _ = self.tells(ctx, draft);
             self.told_now(ctx, draft);
         }
         let message = report.warning.unwrap_or(report.message);
@@ -463,7 +465,7 @@ impl Editor {
         if let Some(source) = source
             && reovim_text_api::special(ctx, source)
         {
-            self.fails(&self.write_refusal(ctx, Some(source), ""));
+            self.fails(&no_file(&self.path_name(ctx, source)));
             return Ok(());
         }
         if source_error(error).is_none() {

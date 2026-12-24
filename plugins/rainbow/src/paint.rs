@@ -61,7 +61,7 @@ impl State {
             Err(Error::Busy | Error::Stale) => {
                 Ok(self.answer(&facts, range, false))
             }
-            Err(error) => Ok(self.failed(ctx, facts, error)),
+            Err(error) => Ok(self.failed(ctx, facts, range, error)),
         }
     }
 
@@ -69,12 +69,15 @@ impl State {
         &mut self,
         ctx: &dyn Calls,
         facts: Facts,
+        range: &looks::Range,
         error: Error,
     ) -> looks::Runs {
-        if !self.ready.as_ref().is_some_and(|ready| {
+        let told = self.ready.as_ref().is_some_and(|ready| {
             ready.matches(&facts) && ready.items.as_ref().err() == Some(&error)
-        }) {
-            refused(ctx, error);
+        });
+        // Told in a later turn, once the log can be reached.
+        if !told && refused(ctx, error) == Err(Error::Busy) {
+            return self.answer(&facts, range, false);
         }
         self.ready = Some(Ready {
             over: facts.over,
@@ -99,7 +102,7 @@ impl State {
             items: Ok(items),
         });
         if bounded {
-            report(ctx, 4, "bracket/depth or visible-segment bound");
+            let _ = report(ctx, 4, "bracket/depth or visible-segment bound");
         }
     }
 
@@ -387,15 +390,15 @@ fn append(
     Ok(())
 }
 
-fn refused(ctx: &dyn Calls, error: Error) {
+fn refused(ctx: &dyn Calls, error: Error) -> Result<(), Error> {
     let level = if error == Error::NoSpace { 4 } else { 7 };
-    report(ctx, level, &alloc::format!("{error:?}"));
+    report(ctx, level, &alloc::format!("{error:?}"))
 }
 
-fn report(ctx: &dyn Calls, level: u8, message: &str) {
-    let Ok(log) = cell::resolve(ctx, ROOT, "/sys/log") else { return };
+fn report(ctx: &dyn Calls, level: u8, message: &str) -> Result<(), Error> {
+    let log = cell::resolve(ctx, ROOT, "/sys/log")?;
     let message = alloc::format!("<{level}>rainbow: {message}");
-    let _ = ops::put(ctx, log, message.into_bytes());
+    ops::put(ctx, log, message.into_bytes()).map(|_| ())
 }
 
 #[cfg(test)]

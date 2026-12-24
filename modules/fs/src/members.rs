@@ -34,6 +34,9 @@ impl Api for Reader<'_> {
     fn version(&self, ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         let (path, _) = self.fs.path(rd)?;
         let (now, version) = self.fs.observe(ctx, rd, &path)?;
+        if now == Observation::Special {
+            return Err(Error::Closed);
+        }
         if now != Observation::Missing {
             self.fs.refresh_kind(ctx, rd, &path, now.directory())?;
         }

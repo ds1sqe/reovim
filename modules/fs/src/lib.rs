@@ -53,6 +53,8 @@ struct Node {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Observation {
     Present(reovim_host::Stat),
+    /// A pipe, a socket or a device, which has no text.
+    Special,
     Missing,
 }
 
@@ -336,6 +338,7 @@ impl Fs {
             Observation::Missing => Err(Error::Gone),
             Observation::Present(_) if dir => Err(Error::Unsupported),
             Observation::Present(_) => Ok(path),
+            Observation::Special => Err(Error::Closed),
         }
     }
 
@@ -345,8 +348,9 @@ impl Fs {
         rd: Rd,
         path: &str,
     ) -> Result<(Observation, u64), Error> {
-        let now = match host::stat(path) {
-            Ok(stat) => Observation::Present(stat),
+        let now = match host::metadata(path) {
+            Ok(Some(stat)) => Observation::Present(stat),
+            Ok(None) => Observation::Special,
             Err(reovim_host::Error::NotFound) => Observation::Missing,
             Err(error) => return Err(map(error)),
         };

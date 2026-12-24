@@ -12,11 +12,18 @@ use reovim_plugin_vim::keyed;
 use reovim_sdk::walk::ROOT;
 use reovim_text_api::SAVE_CANCELLED;
 
-use super::{Batch, Calls, Content, E212, Editor, Error, Rd, Writing, ops};
+use super::{
+    Batch, Calls, Content, E212, Editor, Error, Rd, Rights, Writing, ops,
+};
 use crate::{Input, Key, Mode, NONE, TYPED};
 
 /// What the row says until Esc.
 const DROPPED: &str = "Refused, keys are dropped until Esc";
+/// What the names of the files that were not saved stand behind.
+const UNWRITTEN: &str = "not written: ";
+/// Why an ask that a person waited for is refused.
+pub const SILENT: &str = "the server does not answer";
+
 /// The longest file name the row shows whole, with its quotes.
 const NAME: usize = 26;
 
@@ -60,9 +67,12 @@ impl Editor {
     /// that has no room beside them goes first, as it says why.
     pub(crate) fn save_word(&self) -> Option<Vec<u8>> {
         let left = self.unwritten.borrow();
-        let names: Vec<_> =
-            left.names.iter().map(|(name, _)| cut(name)).collect();
-        let word = format!("not written: {}", names.join(", "));
+        // The notice names them all where the server did not answer.
+        let said = self.message();
+        let told = said.starts_with(UNWRITTEN) && said.ends_with(SILENT);
+        let names = left.names.iter().filter(|_| !told);
+        let names: Vec<_> = names.map(|(name, _)| cut(name)).collect();
+        let word = format!("{UNWRITTEN}{}", names.join(", "));
         let word = (!names.is_empty()).then(|| format!("\n{word}"));
         if left.waits {
             let word = word.unwrap_or_default();
@@ -182,7 +192,47 @@ impl Editor {
             self.unsure(ctx, &name);
         }
         self.not_written(ctx, name, text)?;
-        started
+        let busy = started == Err(Error::Busy);
+        if self.tell_silent(ctx, busy) { Ok(false) } else { started }
+    }
+
+    /// Say of the files left unwritten that the server does not answer,
+    /// where that is why. `busy` is a refusal the notice does not have.
+    pub(super) fn tell_silent(&self, ctx: &dyn Calls, busy: bool) -> bool {
+        let busy = busy || self.vim.borrow().notice().2.ends_with(": Busy");
+        if !busy || !self.unanswered(ctx) {
+            return false;
+        }
+        let left = self.unwritten.borrow();
+        let names: Vec<_> =
+            left.names.iter().map(|(name, _)| name.as_str()).collect();
+        let names = names.join(", ");
+        drop(left);
+        self.fails(&unanswered(&names));
+        true
+    }
+
+    /// `:{range}w PATH` is no save and keeps no name. It is named here
+    /// where the server does not answer.
+    pub(crate) fn tell_silent_lines(&self, ctx: &dyn Calls, path: &str) {
+        let busy = self.vim.borrow().notice().2.ends_with(": Busy");
+        if busy && self.unanswered(ctx) {
+            self.fails(&unanswered(&quoted(Some(path))));
+        }
+    }
+
+    /// Whether the server says nothing now. Opening a directory is
+    /// `Busy` for no other reason in an attached editor. In any other the
+    /// link may be taken for a moment, and nothing is silent.
+    pub(crate) fn unanswered(&self, ctx: &dyn Calls) -> bool {
+        if !self.commanded.attached() {
+            return false;
+        }
+        let root = self.root.get().unwrap_or(ROOT);
+        match ctx.open(root, Rights::READ) {
+            Ok(h) => ops::close(ctx, h) == Err(Error::Busy),
+            Err(error) => error == Error::Busy,
+        }
     }
 
     /// A save was refused, or it failed, or an edit had no room: name
@@ -569,6 +619,10 @@ pub(super) fn text_now(ctx: &dyn Calls, draft: Rd) -> Option<Whole> {
 /// Whether the server is gone.
 fn gone(ctx: &dyn Calls) -> bool {
     matches!(ops::info(ctx, ROOT), Err(Error::Gone))
+}
+
+fn unanswered(names: &str) -> String {
+    format!("{UNWRITTEN}{names}: {SILENT}")
 }
 
 fn quoted(name: Option<&str>) -> String {

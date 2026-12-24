@@ -255,6 +255,7 @@ fn wrote(
         editor.fails(E140);
     } else if let Some(path) = editor.written_here(ctx, path) {
         editor.lines_to(ctx, &path, bang, text)?;
+        editor.tell_silent_lines(ctx, &path);
     }
     let said = editor.vim.borrow_mut().saying();
     Ok(said)

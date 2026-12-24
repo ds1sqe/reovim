@@ -12,11 +12,10 @@ use crate::reload::Place;
 use crate::{Editor, Handle, Stay, changes, draft_source, peers::over, theirs};
 
 /// Where `draft` is, and the edit elsewhere it is behind and never had.
-pub(super) fn unseen(ctx: &dyn Calls, draft: Rd) -> Option<(u64, u64)> {
-    let shared =
-        over(ctx, draft).and_then(|buffer| changes(ctx, buffer)).ok()?.head;
-    let known = theirs::known(ctx, draft, draft, shared).ok()?;
-    (known.base != shared).then_some((known.head, shared))
+fn unseen(ctx: &dyn Calls, draft: Rd) -> Result<Option<(u64, u64)>, Error> {
+    let shared = changes(ctx, over(ctx, draft)?)?.head;
+    let known = theirs::known(ctx, draft, draft, shared)?;
+    Ok((known.base != shared).then_some((known.head, shared)))
 }
 
 /// The version of the file, where another program has changed it since the
@@ -43,6 +42,36 @@ fn changed(
 }
 
 impl Editor {
+    /// What `ask` finds, and nothing where it cannot be known. But where
+    /// the server does not answer there may be something to tell, so no
+    /// write goes over it unasked: that is `Busy`.
+    pub(super) fn found<T>(
+        &self,
+        ctx: &dyn Calls,
+        ask: impl Fn() -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        let given_up = |found: &Result<Option<T>, Error>| {
+            matches!(found, Err(Error::Busy | Error::Cancelled))
+        };
+        let mut found = ask();
+        if given_up(&found) && !self.unanswered(ctx) {
+            found = ask();
+        }
+        if given_up(&found) && self.unanswered(ctx) {
+            return Err(Error::Busy);
+        }
+        Ok(found.ok().flatten())
+    }
+
+    /// Whether another Client made an edit that `draft` never had.
+    pub(super) fn others_edited(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        Ok(self.found(ctx, || unseen(ctx, draft))?.is_some())
+    }
+
     /// The row says W12 of `draft`. An edit that came later is not told by
     /// the same words said again, and asking for it would cost a message
     /// at every key.
@@ -73,7 +102,7 @@ impl Editor {
     /// The person asked how `draft` stands, so the answer tells of the
     /// newest edit too.
     pub(crate) fn told_now(&self, ctx: &dyn Calls, draft: Rd) {
-        if let Some(edit) = unseen(ctx, draft) {
+        if let Ok(Some(edit)) = unseen(ctx, draft) {
             self.unwritten.borrow_mut().elsewhere.insert(draft, edit);
         }
     }
@@ -158,13 +187,15 @@ impl Editor {
         ctx: &dyn Calls,
         draft: Rd,
     ) -> Result<bool, Error> {
-        let Some(edit) = unseen(ctx, draft) else { return Ok(false) };
-        let told = self.unwritten.borrow_mut().elsewhere.insert(draft, edit);
-        if told == Some(edit) {
+        let Some(edit) = self.found(ctx, || unseen(ctx, draft))? else {
+            return Ok(false);
+        };
+        if self.unwritten.borrow().elsewhere.get(&draft) == Some(&edit) {
             return Ok(false);
         }
         let current = self.stay()?.draft;
         self.warn_stale(ctx, (draft != current).then_some(draft))?;
+        self.unwritten.borrow_mut().elsewhere.insert(draft, edit);
         Ok(true)
     }
 
@@ -181,17 +212,30 @@ impl Editor {
     /// A row tells of the change on the disk of the file under `draft`.
     /// False when there is none, or one did already. A file that is gone
     /// or cannot be read has nothing to write over.
-    pub(crate) fn tells(&self, ctx: &dyn Calls, draft: Rd) -> bool {
-        let mounted = self.mounted_file(draft);
-        let file = mounted
-            .map(|(original, view)| (original, view.source))
-            .or_else(|| Some((draft, draft_source(ctx, draft).ok()??)));
-        let Some((draft, source)) = file else { return false };
-        let Ok(Some(version)) = changed(ctx, draft, source) else {
-            return false;
-        };
+    pub(crate) fn tells(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        let changed = self.found(ctx, || self.changed_file(ctx, draft))?;
+        let Some((source, version)) = changed else { return Ok(false) };
         let told = &mut self.unwritten.borrow_mut().told;
-        told.insert(source, version) != Some(version)
+        Ok(told.insert(source, version) != Some(version))
+    }
+
+    /// The file under `draft` and its version, where that is a new one.
+    fn changed_file(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<Option<(Rd, u64)>, Error> {
+        let (draft, source) = match self.mounted_file(draft) {
+            Some((original, view)) => (original, Some(view.source)),
+            None => (draft, draft_source(ctx, draft)?),
+        };
+        let Some(source) = source else { return Ok(None) };
+        let version = changed(ctx, draft, source)?;
+        Ok(version.map(|version| (source, version)))
     }
 
     /// A write of `content` was refused for `cause`, which the row says.
@@ -205,21 +249,27 @@ impl Editor {
         if cause == reovim_text_api::SOURCE_CHANGED
             && let (None, Content::Buffer(draft)) = (target, content)
         {
-            self.tells(ctx, draft);
+            // Not told where the server is silent: `!` asks once more.
+            let _ = self.tells(ctx, draft);
         }
     }
 
     /// Whether the row tells now, and so for the first time, of a change
     /// that a forced write of `draft` would go over. A large file whose
     /// old bytes went with that change cannot be written: W12 says so.
-    pub(super) fn tells_first(&self, ctx: &dyn Calls, draft: Rd) -> bool {
-        let first = self.lost(ctx, draft) != Ok(true) && self.tells(ctx, draft);
+    pub(super) fn tells_first(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        let first =
+            self.lost(ctx, draft) != Ok(true) && self.tells(ctx, draft)?;
         if first {
             let named = self.named(ctx, None, Content::Buffer(draft));
             let cause = reovim_text_api::SOURCE_CHANGED;
             self.fails(&file_error(&named, cause));
         }
-        first
+        Ok(first)
     }
 
     /// What a write that is `forced` over the draft's own file goes over.
@@ -232,7 +282,7 @@ impl Editor {
         if !forced {
             return Ok(Overwrite::Ordinary);
         }
-        if self.tells_first(ctx, draft) {
+        if self.tells_first(ctx, draft)? {
             return Ok(Overwrite::Refused);
         }
         self.prepare_overwrite(ctx, draft, h)

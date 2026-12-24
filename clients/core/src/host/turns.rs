@@ -1,13 +1,20 @@
 //! Frame event caches and replies retain their cursors under backpressure.
 
 use super::{
-    Error, Event, Fault, Host, Kind, Op, Out, ROOT, Rd, Reply, RequestId,
-    Token, Vec, VecDeque,
+    Answer, Error, Event, Fault, Host, Kind, ModuleId, Op, Out, ROOT, Rd,
+    Reply, RequestId, Token, Vec, VecDeque,
 };
+
+use super::waits::PATIENCE;
 
 #[derive(Default)]
 pub(super) struct Turns {
-    event: Option<RequestId>,
+    /// The events asked for, and when.
+    event: Option<(RequestId, u64)>,
+    /// How long the last such answer took.
+    pub(super) took: u64,
+    /// Whether something was refused while the server said nothing.
+    pub(super) missed: bool,
     replies: Vec<RequestId>,
     reply: Option<Op>,
     fault: Option<Fault>,
@@ -36,6 +43,21 @@ struct Announcement {
     from: From,
 }
 
+impl Turns {
+    /// Whether an op a remote asked for is still to be answered.
+    pub(super) fn serves(&self) -> bool {
+        self.reply.is_some()
+            || self.discovering.is_some()
+            || !self.serving.is_empty()
+    }
+
+    /// Nobody waits for the answer to `id` any more.
+    pub(super) fn dropped(&mut self, id: RequestId) {
+        self.missed = true;
+        self.replies.push(id);
+    }
+}
+
 impl Host {
     /// Local draft `history.tree` calls, invisible to a wire observer.
     /// Returns `None` before the draft service is bound.
@@ -56,29 +78,75 @@ impl Host {
             return;
         }
         match self.wire.borrow_mut().owned_events() {
-            Ok(id) => self.turns.borrow_mut().event = Some(id),
+            Ok(id) => self.turns.borrow_mut().event = Some((id, self.now())),
             Err(Fault::Kernel(Error::Busy)) => {}
             Err(fault) => self.turns.borrow_mut().fault = Some(fault),
         }
+    }
+
+    /// The events since the last ask, unless the server is silent.
+    pub(super) fn drain_bounded(&self) {
+        self.drain_events();
+        self.request_events();
+        self.drain_events();
+    }
+
+    /// Other requests on their way are not waited for: an ask for events
+    /// goes behind them.
+    fn drain_events(&self) {
+        let on_time = || {
+            let asked = self.turns.borrow().event.map(|(_, at)| at);
+            asked.is_some_and(|at| self.now().saturating_sub(at) < PATIENCE)
+        };
+        while on_time() && self.wire.borrow().events_only() {
+            self.wait_turn();
+        }
+    }
+
+    pub(crate) fn wait_turn(&self) {
+        let mut wire = self.wire.borrow_mut();
+        wire.poll_owned();
+        if wire.busy() {
+            wire.wait_turn();
+        }
+        drop(wire);
+        self.poll_events();
     }
 
     pub(super) fn poll_metadata(&self) -> Option<Fault> {
         self.poll_events();
         self.poll_reply();
         self.poll_discovery();
+        self.poll_facts();
+        self.poll_posts();
         self.turns.borrow().fault.clone()
     }
 
+    /// What was refused meanwhile is read and drawn again.
+    fn tell_missed(&self) {
+        if core::mem::take(&mut self.turns.borrow_mut().missed) {
+            self.state.borrow_mut().push(Event {
+                seq: 0,
+                rd: ROOT,
+                kind: Kind::Overflow,
+                child: None,
+            });
+        }
+    }
+
     fn poll_events(&self) {
-        let Some(id) = self.turns.borrow().event else { return };
+        let Some((id, at)) = self.turns.borrow().event else { return };
         let before = self.wire.borrow().event_cursor();
         let Some(receipt) = self.wire.borrow_mut().take_completion(id) else {
             return;
         };
+        let took = self.now().saturating_sub(at);
         self.turns.borrow_mut().event = None;
+        self.turns.borrow_mut().took = took;
         match receipt.result {
             Ok(Out::Events { events, .. }) => {
                 self.cache_events(&events, before);
+                self.tell_missed();
             }
             Err(fault) => self.turns.borrow_mut().fault = Some(fault),
             Ok(_) => self.turns.borrow_mut().fault = Some(Fault::Wire),
@@ -101,12 +169,18 @@ impl Host {
             return;
         };
         self.turns.borrow_mut().replies.remove(0);
-        if let Err(fault @ (Fault::Carrier | Fault::Wire)) = receipt.result {
-            self.turns.borrow_mut().fault = Some(fault);
+        match receipt.result {
+            Err(fault @ (Fault::Carrier | Fault::Wire)) => {
+                self.turns.borrow_mut().fault = Some(fault);
+            }
+            Ok(Out::Handle(h)) => {
+                let _ = self.background(&Op::Close { h });
+            }
+            _ => {}
         }
     }
 
-    fn background(&self, op: &Op) -> Result<(), Fault> {
+    pub(super) fn background(&self, op: &Op) -> Result<(), Fault> {
         let id = self.wire.borrow_mut().submit_owned(op.clone())?;
         self.turns.borrow_mut().replies.push(id);
         Ok(())
@@ -268,15 +342,20 @@ impl Host {
         if self.depth.get() != 0 {
             return 0;
         }
-        let Ok(mut wire) = self.wire.try_borrow_mut() else {
+        let Ok(wire) = self.wire.try_borrow_mut() else {
             return 0;
         };
         if wire.in_frame() {
             drop(wire);
             return self.serve_owned();
         }
-        let mut next = wire.next_served();
+        // An owned request on its way would refuse the replies below.
         drop(wire);
+        if self.serves_later() {
+            self.jobs.step(self);
+            return self.serve_owned();
+        }
+        let mut next = self.wire.borrow_mut().next_served();
         self.jobs.step(self);
         let mut ran = 0;
         while let Some((token, op)) = next {
@@ -411,4 +490,39 @@ impl Host {
         let buffers = self.drafts.borrow().as_ref()?.buffers.upgrade()?;
         buffers.tree_copies(rd)
     }
+}
+
+/// The Client and remote subscribers drain the wire first. Local-only
+/// Plugins use the ring the drawer already drained before their frame;
+/// one cursor still numbers events from both sides.
+pub(super) fn since(host: &Host, module: ModuleId, cursor: u64) -> Answer {
+    let remote = module == ModuleId(0)
+        || host.state.borrow().remote_watches.values().any(|m| *m == module);
+    if remote {
+        drain(host)?;
+    }
+    let s = host.state.borrow();
+    let (events, cursor) = s.since(cursor);
+    // The ops the server asked of this Client are not events: the
+    // wire's own list is kept for [`Host::serve`], which is the one
+    // thing that runs one.
+    Ok(Out::Events { events, cursor, serve: Vec::new() })
+}
+
+fn drain(host: &Host) -> Result<(), Error> {
+    if host.in_frame() {
+        host.request_events();
+        return Ok(());
+    }
+    if host.patience.bounded.get() {
+        host.drain_bounded();
+        return Ok(());
+    }
+    let drained =
+        host.wire.borrow_mut().since().map_err(|f| super::refused(&f))?;
+    let mut s = host.state.borrow_mut();
+    for event in drained {
+        s.push(event);
+    }
+    Ok(())
 }

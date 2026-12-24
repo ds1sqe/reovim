@@ -510,7 +510,7 @@ fn overflow_raw_journey(span: usize, cancel: bool) {
     std::fs::create_dir_all(&root).unwrap();
     let path = std::path::Path::new(&root).join("out");
     std::fs::write(&path, []).unwrap();
-    let server = Server::new();
+    let server = Server::holding(512 << 20);
     let fs = reovim_module_fs::boot(&root);
     server.kernel.load("fs", fs.module, fs.drivers).unwrap();
     let it = Drafts::hosted(server.host());
@@ -527,12 +527,12 @@ fn overflow_raw_journey(span: usize, cancel: bool) {
     it.reload(draft).unwrap();
     let frame = it.host.wire().frame_scope();
     server.hold.set(true);
-    for at in 0..16 {
+    for at in 0..current::BATCHES {
         it.edit(draft, (initial.len() + at) as u64, 0, "q").unwrap();
         it.sync(draft).unwrap();
     }
     let mut expected = initial.clone();
-    expected.extend_from_slice(b"qqqqqqqqqqqqqqqq");
+    expected.resize(initial.len() + current::BATCHES, b'q');
     for i in 0..1200 {
         let at = if i % 2 == 0 { from } else { from + span - 1 };
         it.edit(draft, at as u64, 1, "").unwrap();
@@ -548,7 +548,7 @@ fn overflow_raw_journey(span: usize, cancel: bool) {
     assert!(flush_status(&it, draft).pending);
     server.hold.set(false);
     let mut cancellation = cancel;
-    for _ in 0..1024 {
+    for _ in 0..64 * current::BATCHES {
         it.host.poll_owned();
         match it.sync(draft) {
             Ok(()) | Err(Error::NoSpace) => {}
@@ -622,7 +622,7 @@ fn serial_raw_overflow(
         decode(&client.call_by_name(opener, "new", vec![]).unwrap()).unwrap();
     let h = client.open(serial, Rights::READ.union(Rights::WRITE)).unwrap();
     client.write(h, 0, initial.to_vec()).unwrap();
-    for i in 0..16 {
+    for i in 0..current::BATCHES {
         text::Call(client.tree(), h)
             .replace(text::Edit {
                 at: (initial.len() + i) as u64,

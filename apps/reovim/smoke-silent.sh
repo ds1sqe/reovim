@@ -26,7 +26,8 @@ keys waits A - a Escape C-c x A b Escape
 shown waits "$silent" bottom
 kill -CONT "$SERVER_PID"
 shown waits '^one-b$'
-shown waits 'silent  1:5  r[0-9]' bottom
+# Each change is sent by itself: the last one has gone too.
+shown waits 'silent  1:5  r[0-9]*\[+\] All' bottom
 
 # Idle on a changed draft. The finished change stays in the Server.
 kill -STOP "$SERVER_PID"

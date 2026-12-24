@@ -96,6 +96,7 @@ mod bdelete;
 mod bins;
 mod buffer_list;
 mod command_tree;
+mod commanded;
 mod commands;
 mod diagnostics;
 mod directories;
@@ -426,6 +427,7 @@ pub struct Editor {
     file_names: RefCell<BTreeMap<Rd, String>>,
     source_names: RefCell<source_names::NameCache>,
     write_poll: Cell<bool>,
+    commanded: commanded::Commanded,
     forced_exit: Cell<bool>,
     /// A forced quit no key asked for, to run after the running save.
     held_quit: Cell<Option<Quit>>,
@@ -486,7 +488,6 @@ struct Listed {
     draft: Rd,
     name: String,
     source: Rd,
-    path: String,
 }
 
 struct PreparedParts {
@@ -1419,7 +1420,7 @@ impl Editor {
         // typed just before it goes down at the landing.
         self.refused_behind(ctx)?;
         let state = self.vim.borrow().state();
-        if self.between_edits(ctx)? {
+        if self.between_edits(ctx)? && !self.model_held.get() {
             self.frame_flush(ctx)?;
         }
         let stay = self.stay()?;
@@ -1725,7 +1726,7 @@ impl Editor {
             self.paste_routed(ctx, &queued)?;
             self.perform_prompt(ctx)
         } else if let Some(key) = self.directory_input(&queued) {
-            self.directory_action(ctx, key)
+            self.commanded(|| self.directory_action(ctx, key))
                 .or_else(|e| self.failed_effect(ctx, "explorer", e))
         } else if let Some(action) = self.output_key(&queued)? {
             action
@@ -1780,7 +1781,11 @@ impl Editor {
         self.clear_inputs(ctx)?;
         self.vim.borrow_mut().unheld();
         self.reloaded(ctx)?;
-        self.fails(&format!("{operation}: {error:?}"));
+        let why = match error {
+            Error::Busy if self.unanswered(ctx) => String::from(saves::SILENT),
+            error => format!("{error:?}"),
+        };
+        self.fails(&format!("{operation}: {why}"));
         Ok(())
     }
 
@@ -1820,45 +1825,6 @@ impl Editor {
             .unwrap_or(reovim_client_api::resolver::Outcome::Nothing);
         let effect = self.vim.borrow_mut().resolved(outcome);
         self.act(ctx, effect)
-    }
-
-    /// The draft flushed: what it holds goes down as one revision, or
-    /// `Stale` where the server refused it — read by [`Self::stale`],
-    /// the one place that answer is read.
-    fn sync(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
-        let h = self.handle()?;
-        let mut call = draft::Call(&mut ctx, h);
-        let before = call.generation()?;
-        let draft = self.stay()?.draft;
-        if self.kept.get() == Some((draft, before)) {
-            self.edits_taken(false);
-            return Ok(());
-        }
-        let sent = call.sync();
-        if sent == Err(Error::NoSpace) {
-            return self.keep_refused(ctx, (draft, h), before);
-        }
-        sent?;
-        let status = call.status()?;
-        self.edits_taken(status.pending);
-        self.flush_message(h, &status);
-        let after = call.generation()?;
-        if after != before {
-            self.canonical(ctx, h, before, after)?;
-        }
-        self.count_state(ctx, &status)
-    }
-
-    fn flush_message(&self, h: Handle, status: &draft::Status) {
-        if status.message.is_empty() || status.notice == 0 {
-            return;
-        }
-        let notice = (h, status.notice);
-        if self.flush_notice.get() == Some(notice) {
-            return;
-        }
-        self.flush_notice.set(Some(notice));
-        self.says(&status.message);
     }
 
     /// Every `Err` `done` may answer that the editor stands after,
@@ -2004,6 +1970,9 @@ impl Editor {
     /// What `effect` asks of the Client, every answer the editor
     /// stands after caught in [`Self::stale`].
     fn act(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
+        if self.commands(&effect) {
+            return self.commanded(|| self.act(ctx, effect));
+        }
         if let Err(error) = self.yank_flash(ctx) {
             self.looks.borrow_mut().clear_flash();
             let _ = logged(ctx, 7, &format!("yank flash: {error:?}"));
@@ -2568,8 +2537,7 @@ impl Editor {
         }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
         let list = self.listed(ctx)?;
-        let selected =
-            list.iter().find(|item| item.name == name || item.path == name);
+        let selected = self.selected(ctx, &list, name)?;
         let own = name.is_empty()
             || named(ctx, current)? == name
             || selected.is_some_and(|item| item.draft == current);

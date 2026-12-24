@@ -29,9 +29,15 @@ impl Diagnostics {
         }
         let source =
             decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "source")?)?)?;
+        if self.others.borrow().get(&draft) == Some(&source) {
+            return Err(Error::Unsupported);
+        }
         let path = ops::where_is(ctx, source)?;
         let producer = self.producers.iter().find(|p| path.ends_with(p.suffix));
-        let producer = *producer.ok_or(Error::Unsupported)?;
+        let Some(&producer) = producer else {
+            self.others.borrow_mut().insert(draft, source);
+            return Err(Error::Unsupported);
+        };
         let home = *self.home.get().ok_or(Error::Gone)?;
         let node = ctx.register(DriverId(0), home, Some(name))?;
         let installed = self.install(ctx, node, draft, path, producer, now);

@@ -5,6 +5,7 @@ use super::super::{
     Client, Draft, Drafts, Entry, Error, Rd, Rig, Rights, Server, flush_status,
     history_of, text,
 };
+use super::BATCHES;
 use reovim_client_api::draft;
 
 const STATES: u64 = reovim_text_api::HISTORY_STATES as u64;
@@ -31,7 +32,7 @@ fn full(rig: &Rig, it: &Drafts) -> (Draft, Client, Rd) {
 
 /// Owned flushes run to their end, a refused one included.
 fn drained(it: &Drafts, draft: Draft) {
-    for _ in 0..1024 {
+    for _ in 0..64 * BATCHES {
         it.host.poll_owned();
         match it.sync(draft) {
             Ok(()) | Err(Error::NoSpace) => {}
@@ -103,10 +104,13 @@ fn typing_past_the_edit_budget_at_the_bound_is_composed_not_refused() {
     let (draft, mut other, over) = full(&rig, &it);
     let _frame = it.host.wire().frame_scope();
     rig.hold_flush(true);
-    for at in 0..16 {
-        it.edit(draft, at, 0, "q").unwrap();
-        it.sync(draft).unwrap();
+    // The history is full, so its copies leave room for fewer batches.
+    let mut queued = 0_usize;
+    while it.sync(draft).is_ok() {
+        it.edit(draft, queued as u64, 0, "q").unwrap();
+        queued += 1;
     }
+    assert!(queued > 16, "{queued}");
     for _ in 0..300 {
         it.edit(draft, 0, 0, "x").unwrap();
     }
@@ -115,9 +119,12 @@ fn typing_past_the_edit_budget_at_the_bound_is_composed_not_refused() {
     drained(&it, draft);
     assert_eq!(flush_status(&it, draft).error, "");
     let tree = it.tree(draft);
-    assert_eq!((tree.head, tree.nodes.len() as u64), (STATES + 17, STATES));
+    assert_eq!(
+        (tree.head, tree.nodes.len() as u64),
+        (STATES + queued as u64, STATES)
+    );
     assert_eq!(tree, history_of(&mut other, over));
-    let text = format!("{}{}one\n", "x".repeat(300), "q".repeat(16));
+    let text = format!("{}{}one\n", "x".repeat(300), "q".repeat(queued));
     assert_eq!(other.read_all(over).unwrap(), text.as_bytes());
 }
 

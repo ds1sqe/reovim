@@ -1,5 +1,5 @@
 use super::*;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use fipe::ir::{Constructor, Meaning};
 use reovim_kernel_interface::{
     Decl, DriverId, Flags, Kind, Op, Out, Outcome, Reply, Token,
@@ -8,6 +8,7 @@ use reovim_kernel_interface::{
 #[derive(Default)]
 struct Counter {
     open: RefCell<Vec<Handle>>,
+    silent: Cell<bool>,
 }
 
 impl Calls for Counter {
@@ -35,6 +36,9 @@ impl Calls for Counter {
         Err(Error::Unsupported)
     }
     fn open(&self, rd: Rd, _: Rights) -> Result<Handle, Error> {
+        if self.silent.get() {
+            return Err(Error::Busy);
+        }
         let h = Handle(rd.0);
         self.open.borrow_mut().push(h);
         Ok(h)
@@ -139,6 +143,24 @@ fn resources_close_when_a_run_returns_an_error() {
         Err(Error::Invalid)
     };
     assert_eq!(run(), Err(Error::Invalid));
+    assert!(ctx.open.borrow().is_empty());
+}
+
+#[test]
+fn a_resource_received_from_a_silent_server_opens_at_its_first_use() {
+    let ctx = Counter::default();
+    ctx.silent.set(true);
+    let mut resources = Resources::new(&ctx, 1);
+    let value = resources.received(Rd(9)).unwrap();
+    assert_eq!(resources.received(Rd(9)), Ok(value.clone()));
+    assert_eq!(resources.rd(&value), Ok(Rd(9)));
+    let busy = Err(CallError::Refused(Error::Busy));
+    assert_eq!(resources.handle(&value), busy);
+    ctx.silent.set(false);
+    assert_eq!(resources.handle(&value), Ok(Handle(9)));
+    assert_eq!(resources.handle(&value), Ok(Handle(9)));
+    assert_eq!(ctx.open.borrow().len(), 1);
+    drop(resources);
     assert!(ctx.open.borrow().is_empty());
 }
 

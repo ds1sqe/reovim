@@ -657,7 +657,10 @@ impl Dev {
             let s = self.state.borrow();
             (s.pane(window)?.ask.clone(), s.pane(window)?.before.clone())
         };
-        let Err(error) = self.given(ctx, window, ask, step, keys) else {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        // A swap is a part of the command that asked for it.
+        let swap = || self.given(ctx, window, ask, step, keys);
+        let Err(error) = host.as_command(swap) else {
             return Ok(());
         };
         if self.state.borrow().pane(window)?.region.is_some() {
@@ -668,10 +671,8 @@ impl Dev {
         let _ = self.given(ctx, window, &stood.0, false, keys);
         self.state.borrow_mut().pane_mut(window)?.before = stood.1;
         warned(ctx, ask, error)?;
-        if self.state.borrow().pane(window)?.region.is_none() {
-            return Err(error);
-        }
-        Ok(())
+        let stands = self.state.borrow().pane(window)?.region.is_some();
+        stands.then_some(()).ok_or(error)
     }
 
     /// The swap itself: the old Plugin unloaded, which closes what it
@@ -720,8 +721,7 @@ impl Dev {
         for retired in parked.into_iter().chain(retired) {
             retire_binding(ctx, &host, &name, &retired)?;
         }
-        self.bind_context(ctx, window)?;
-        Ok(())
+        self.bind_context(ctx, window)
     }
 
     fn activate_binding(

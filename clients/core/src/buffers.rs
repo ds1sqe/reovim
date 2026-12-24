@@ -653,7 +653,7 @@ impl Buffers {
             return Err(Error::Stale);
         }
         let host = self.host.upgrade().ok_or(Error::Gone)?;
-        if host.in_frame()
+        if host.waits()
             || self.on(rd, |draft| {
                 draft.flush.is_some()
                     || draft.working.as_ref().is_some_and(|log| log.overflow)
@@ -663,10 +663,11 @@ impl Buffers {
         }
         // Nothing of the borrow outlives the call: it goes down the
         // wire, and what it answers is put back in a borrow of its own.
-        let Some((api, h, many)) = self.pending(rd)? else {
+        let Some(pending) = self.pending(rd)? else { return Ok(()) };
+        let Some(answer) = self.answered(ctx, rd, &host, pending)? else {
             return Ok(());
         };
-        match seen::sent(ctx, h, api, many) {
+        match answer {
             Ok(made) => {
                 self.landed(ctx, rd, made)?;
                 self.refresh(ctx, rd)
@@ -1283,10 +1284,7 @@ impl Driver for Buffers {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        if api == history::hash()
-            && matches!(method, 2 | 3)
-            && self.host.upgrade().is_some_and(|host| host.in_frame())
-        {
+        if api == history::hash() && matches!(method, 2 | 3) {
             return self.start_history(ctx, Rd(h), method, input);
         }
         self.called(ctx, Rd(h), api, method, input).into()

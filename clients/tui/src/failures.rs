@@ -98,6 +98,9 @@ impl Tui {
 
     #[cold]
     fn refused(&mut self, operation: &'static str, object: Rd, error: Error) {
+        if error == Error::Busy && self.host.silent() {
+            return;
+        }
         let key = (operation, object);
         if let Some(prior) = self.failures.active.get_mut(&key)
             && prior.error == error

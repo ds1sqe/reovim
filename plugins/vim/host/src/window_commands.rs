@@ -12,6 +12,8 @@ use crate::{E345, Editor};
 
 const TOOL_WINDOW: &str = "Not available in a tool window";
 
+pub const E565: &str = "E565: Not allowed to change text or change window";
+
 impl Editor {
     pub(super) fn window_command(
         &self,
@@ -92,7 +94,7 @@ impl Editor {
         refused: T,
     ) -> Result<T, Error> {
         if matches!(result, Err(Error::Busy)) {
-            self.fails("E565: Not allowed to change text or change window");
+            self.fails(E565);
             return Ok(refused);
         }
         result
@@ -152,7 +154,7 @@ impl Editor {
                     before: *before,
                     size: u64::try_from(*size).unwrap_or(u64::MAX),
                 });
-                self.window_split_result(result)
+                self.window_split_result(ctx, result)
             }
             WindowCommand::Open { axis, size, path } => {
                 self.window_open(ctx, call, *axis, *size, path)
@@ -220,10 +222,15 @@ impl Editor {
 
     fn window_split_result(
         &self,
+        ctx: &dyn Calls,
         result: Result<Rd, Error>,
     ) -> Result<(), Error> {
         match result {
             Ok(_) => Ok(()),
+            Err(Error::Busy) if self.unanswered(ctx) => {
+                self.fails(&alloc::format!("split: {}", super::saves::SILENT));
+                Ok(())
+            }
             Err(Error::Busy) => {
                 self.fails("E36: Not enough room");
                 Ok(())
@@ -375,7 +382,7 @@ impl Editor {
         if result.is_ok() {
             self.placed(&place);
         }
-        self.window_split_result(result)
+        self.window_split_result(ctx, result)
     }
 
     pub(super) fn window_target(

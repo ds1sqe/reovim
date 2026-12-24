@@ -2,8 +2,8 @@
 //! job. A server that has no room now is asked again on later frames.
 use super::copies::CopyJob;
 use super::{
-    Calls, Content, Editor, Error, Handle, Rd, Rights, String, Vec, format,
-    ops, store, write_guard,
+    Calls, Content, E212, Editor, Error, Handle, Rd, Rights, String, Vec,
+    format, ops, store, write_guard,
 };
 use crate::clock_now;
 use alloc::boxed::Box;
@@ -70,14 +70,11 @@ impl Editor {
         self.save_started(ctx)?;
         let begun = match start(ctx) {
             Ok(begun) => Ok(begun),
-            Err(Error::Busy) => {
+            Err(Error::Busy) if !self.unanswered(ctx) => {
                 self.draining.set(true);
                 Err(Later::new(ctx, start))
             }
-            Err(error) => {
-                let target = self.written_to(ctx, content, target);
-                return self.refused_save(ctx, target, error);
-            }
+            Err(error) => return self.refused_save(ctx, error),
         };
         self.track(ctx, begun, content, target, made);
         Ok(true)
@@ -126,9 +123,7 @@ impl Editor {
                 write.start = Some(Later::new(ctx, start));
             }
             Err(error) => {
-                let target = self.written_to(ctx, write.content, write.target);
-                let error = format!("{error:?}");
-                let error = self.write_refusal(ctx, target, &error);
+                let error = format!("{E212}: {error:?}");
                 return self.failed_job(ctx, write, error).map(|()| false);
             }
         }

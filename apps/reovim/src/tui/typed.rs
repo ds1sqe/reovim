@@ -1,7 +1,13 @@
 //! Terminal input on its way to the editor, in the order it was typed.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use reovim_client::Fault;
+
+use crate::remote::{LONG, SILENT, leave};
 
 use super::{Editor, Fail, Host, Serve, input::stops, term, wake};
 
@@ -81,6 +87,110 @@ pub fn save_stop(
     Ok(None)
 }
 
+/// Read what is typed now, and whether a Ctrl-C is among it.
+fn stop_typed(behind: &mut Ahead) -> bool {
+    while let Ok(Some(event)) = term::poll(0) {
+        if !stops(&event) {
+            behind.push_back(event);
+            continue;
+        }
+        behind.retain(|event| *event == term::Event::Resize);
+        return true;
+    }
+    term::stopped()
+}
+
+/// Let a command wait for a silent server until a Ctrl-C is typed. That
+/// goes with every key typed before it; the others are answered here.
+pub fn command_waits(
+    host: &Rc<Host>,
+    editor: &Editor,
+    attached: bool,
+) -> Rc<RefCell<Ahead>> {
+    let ahead = Rc::new(RefCell::new(Ahead::new()));
+    if !attached {
+        return ahead;
+    }
+    host.bound_waits();
+    let (behind, held) = (ahead.clone(), Rc::downgrade(host));
+    host.stop_waits(move || stop_typed(&mut behind.borrow_mut()));
+    editor.on_command(move |runs| {
+        if let Some(host) = held.upgrade() {
+            host.commanded(runs);
+        }
+    });
+    ahead
+}
+
+/// How long a silent server leaves the last row to what a key showed.
+const READING: Duration = Duration::from_secs(2);
+
+/// What the last row says of the server, over every frame.
+#[derive(Default)]
+pub struct Said {
+    word: Option<String>,
+    /// The row has said that the server is silent, and it still is.
+    told: bool,
+    /// The Ctrl-C typed in a row since.
+    stops: u8,
+    /// Whether a key ran since the last look, and when it last had.
+    typed: bool,
+    at: Option<Instant>,
+}
+
+impl Said {
+    pub fn word(&self) -> Option<&str> {
+        self.word.as_deref()
+    }
+
+    /// Look at the server again. Whether the row says something else now.
+    pub fn hears(&mut self, host: &Host, fault: Option<&Fault>) -> bool {
+        if std::mem::take(&mut self.typed) {
+            self.at = Some(Instant::now());
+        }
+        let silent = Duration::from_nanos(host.unheard()) >= LONG;
+        let read = self.at.is_none_or(|at| at.elapsed() >= READING);
+        self.told = silent && (self.told || read);
+        if !self.told {
+            self.stops = 0;
+        }
+        let word = || (silent && read).then(|| SILENT.into());
+        let word = fault.map(fault_text).or_else(word);
+        let changed = word != self.word;
+        self.word = word;
+        changed
+    }
+
+    /// The second Ctrl-C in a row ends the editor once the row has said
+    /// so. The first one is a key like any other and leaves the row.
+    pub fn leaves(&mut self, event: Option<&term::Event>) -> Result<(), Fail> {
+        let Some(event) = event else { return Ok(()) };
+        if *event == term::Event::Resize {
+            return Ok(());
+        }
+        let stop = self.told && stops(event);
+        self.typed = !stop;
+        self.stops = u8::from(stop) * (self.stops + 1);
+        if self.stops < 2 {
+            return Ok(());
+        }
+        leave();
+        Err(Fail::Signal)
+    }
+}
+
+fn fault_text(fault: &Fault) -> String {
+    match fault {
+        Fault::Carrier => String::from("reconnecting; local edits kept"),
+        Fault::Wire => {
+            String::from("invalid connection reply; local edits kept")
+        }
+        Fault::Kernel(error) => {
+            format!("{}; local edits kept", Fault::Kernel(*error))
+        }
+    }
+}
+
 /// Drop once what was typed behind a save before its refusal is drawn.
 /// A key read after this may answer the refusal, so it runs.
 pub fn drop_refused(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
@@ -99,3 +209,7 @@ pub fn drop_refused(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
     ahead.retain(|event| *event == term::Event::Resize);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "said_tests.rs"]
+mod said_tests;

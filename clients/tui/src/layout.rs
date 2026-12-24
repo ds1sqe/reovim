@@ -414,7 +414,9 @@ pub fn conceal(
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
     let mut runs = Vec::new();
     for home in ops::children(ctx, reovim_client::SELF)? {
-        let Some(node) = super::serving(ctx, home, &name) else { continue };
+        let Ok(Some(node)) = super::serving(ctx, home, &name) else {
+            continue;
+        };
         let h = ctx.open(node, Rights::READ)?;
         let result = looks::Call(&mut &*ctx, h).runs(looks::Range {
             window,

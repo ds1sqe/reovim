@@ -6,7 +6,7 @@ use reovim_kernel_interface::{Kind, Op};
 
 use super::{
     Calls, Duration, Editor, Error, Fail, Host, Instant, Kernel, Links, ROOT,
-    RefCell, Write, cell, ops, report_exit, term,
+    RefCell, Write, cell, ops, term, warned,
 };
 
 /// The links that a bare editor serves, on the Kernel of its thread.
@@ -77,9 +77,10 @@ fn after_save(
         sleep(Duration::from_millis(5));
         host.poll_owned();
         // An editor on the same server may be asking for our state.
-        let _ = host.wire().since();
+        let _ = ops::since(&host.own(), 0);
         host.serve();
-        !(remote && (term::stopped() || term::interrupted()))
+        let ends = || term::stopped() || term::interrupted();
+        !(remote && (crate::remote::left() || ends()))
     })
 }
 
@@ -129,7 +130,12 @@ pub fn finish_terminal(
         && links.is_none()
         && let Some(message) = editor.take_exit_warning()
     {
-        report_exit(&served.own(), &message, terminal);
+        // A silent server would hold the log's line back for good.
+        if served.silent() {
+            let _ = writeln!(terminal, "reovim: {message}");
+        } else {
+            report_exit(&served.own(), &message, terminal);
+        }
     }
     // `drive` ends with an error when the link is lost.
     let lost = served.wire().server_lost();
@@ -160,4 +166,10 @@ fn ended(served: &Host) -> Option<String> {
         || GONE.to_string(),
         |op| format!("{op}: invalid server reply, link gone"),
     ))
+}
+
+pub fn report_exit(ctx: &dyn Calls, message: &str, terminal: &mut dyn Write) {
+    if warned(ctx, message).is_err() {
+        let _ = writeln!(terminal, "reovim: {message}");
+    }
 }

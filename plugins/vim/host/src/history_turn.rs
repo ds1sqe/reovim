@@ -5,6 +5,9 @@ use reovim_kernel_interface::{Calls, Error, Handle, Op, Out, Reply, Token};
 use reovim_sdk::decode;
 use reovim_text_api::history;
 
+/// What the row says while keys wait, before how many.
+const WAITING: &str = "waiting for write";
+
 enum Stage {
     Submit,
     Waiting(Token),
@@ -68,17 +71,23 @@ impl Editor {
             self.model_held.set(true);
             self.draining.set(true);
             self.history_waiting();
+            // What the server made of an edit is taken over here.
+            self.sync(ctx)?;
             return Ok(true);
         }
         if !self.model_held.replace(false) {
+            return Ok(false);
+        }
+        if self.refused_later(ctx)? {
             return Ok(false);
         }
         self.reloaded(ctx)?;
         if status.error == STALE {
             self.warn_stale(ctx, None)?;
         } else {
-            self.says("");
+            self.waits_no_more(ctx)?;
         }
+        self.publish_message(ctx)?;
         Ok(false)
     }
 
@@ -96,7 +105,11 @@ impl Editor {
             from: self.head(ctx)?,
             stage: Stage::Submit,
             deferred: false,
-            said: self.message(),
+            // Its own word is no message to come back to.
+            said: match self.message() {
+                waits if waits.starts_with(WAITING) => String::new(),
+                said => said,
+            },
         }));
         self.poll_history(ctx).map(|_| ())
     }
@@ -105,6 +118,10 @@ impl Editor {
         let Some(mut history) = self.history.borrow_mut().take() else {
             return Ok(false);
         };
+        if self.refused_later(ctx)? {
+            self.vim.borrow_mut().history_refused();
+            return Ok(false);
+        }
         let reply = ctx.submit(history.operation());
         let Some(result) = history.received(reply) else {
             self.history.replace(Some(history));
@@ -140,11 +157,11 @@ impl Editor {
         }
         self.reloaded(ctx)?;
         let end = if history.back { OLDEST } else { NEWEST };
-        if result == Err(Error::Invalid) {
-            self.fails(end);
-            return Ok(());
-        }
         match result {
+            Err(Error::Invalid) => self.fails(end),
+            Ok(()) if history.deferred && history.said.is_empty() => {
+                self.waits_no_more(ctx)?;
+            }
             Ok(()) => self.said_again(&history.said),
             Err(Error::Stale) => {
                 self.warn_stale(ctx, None)?;
@@ -154,6 +171,10 @@ impl Editor {
         if history.back && result.is_ok() && self.vim.borrow_mut().undoes_on() {
             return self.start_history(ctx, true);
         }
+        // As at the end of its key, before the next one runs: a refusal
+        // drops what a macro fed, and not the repeat typed behind it.
+        self.publish_message(ctx)?;
+        self.tail();
         Ok(())
     }
 
@@ -172,12 +193,19 @@ impl Editor {
         self.vim.borrow_mut().rung();
     }
 
+    /// Take back what [`Self::history_waiting`] said.
+    fn waits_no_more(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.says("");
+        let row = self.messages.borrow();
+        row.dismiss(ctx, row.sequence())
+    }
+
     fn history_waiting(&self) {
         let queued = self.queue.borrow().len();
         let message = if queued == 0 {
-            String::from("waiting for write")
+            String::from(WAITING)
         } else {
-            format!("waiting for write ({queued} queued)")
+            format!("{WAITING} ({queued} queued)")
         };
         if self.message() != message {
             self.says(&message);

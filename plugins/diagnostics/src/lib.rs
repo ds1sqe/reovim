@@ -123,6 +123,9 @@ pub struct Diagnostics {
     producers: Vec<Producer>,
     home: OnceCell<Rd>,
     served: RefCell<Vec<Served>>,
+    /// Drafts no producer checks, with the source that says so. It is not
+    /// asked for its path on every turn.
+    others: RefCell<BTreeMap<Rd, Rd>>,
 }
 
 impl Diagnostics {
@@ -135,6 +138,7 @@ impl Diagnostics {
             producers,
             home: OnceCell::new(),
             served: RefCell::new(Vec::new()),
+            others: RefCell::default(),
         })
     }
 

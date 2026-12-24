@@ -19,6 +19,8 @@ pub struct Source {
     /// Until the first look: when this Client came. The log holds what
     /// others wrote before that.
     since: Option<u64>,
+    /// The Server was silent: read it again next time.
+    late: bool,
 }
 
 pub fn discover(
@@ -124,7 +126,8 @@ fn attach(
 ) -> Result<(), Error> {
     if !state.sources.iter().any(|source| source.rd == rd) {
         let h = ops::watch(ctx, rd)?;
-        state.sources.push(Source { rd, h, name, next: 1, log, since });
+        let late = false;
+        state.sources.push(Source { rd, h, name, next: 1, log, since, late });
     }
     fresh.push(rd);
     Ok(())
@@ -160,8 +163,13 @@ pub fn collect(
     });
     for source in sources {
         let changed = events.iter().any(|e| e.rd == source.rd);
-        if (all || changed || fresh.contains(&source.rd))
-            && let Err(error) = drain(ctx, source, state, now)
+        if !(all || changed || source.late || fresh.contains(&source.rd)) {
+            continue;
+        }
+        let drained = drain(ctx, source, state, now);
+        source.late = drained == Err(Error::Busy);
+        if let Err(error) = drained
+            && !source.late
         {
             let text = format!("{}: messages: {error:?}", source.name);
             state.admit(&source.name, 3, &text, now);

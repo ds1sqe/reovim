@@ -319,8 +319,18 @@ impl Buffers {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        self.begin_history(ctx, rd, method, input)
-            .map_or_else(Reply::err, Reply::Pending)
+        let Some(host) = self.host.upgrade() else {
+            return Reply::err(Error::Gone);
+        };
+        if host.in_frame() {
+            return self
+                .begin_history(ctx, rd, method, input)
+                .map_or_else(Reply::err, Reply::Pending);
+        }
+        if host.waits_bounded() {
+            return self.walk(ctx, rd, method, input);
+        }
+        self.called(ctx, rd, history::hash(), method, input).into()
     }
 
     fn begin_history(
@@ -333,6 +343,16 @@ impl Buffers {
         decode::<()>(input)?;
         self.writable(rd)?;
         self.saving_idle(ctx, rd)?;
+        self.command(ctx, rd, method, Stage::Flush)
+    }
+
+    fn command(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        method: u16,
+        from: Stage,
+    ) -> Result<Token, Error> {
         let mut state = self.state.borrow_mut();
         if state.commands.len() == COMMANDS {
             return Err(Error::Busy);
@@ -354,7 +374,7 @@ impl Buffers {
             token,
             method,
             generation,
-            stage: Stage::Flush,
+            stage: from,
             request: None,
             bytes: Vec::new(),
             projection,
@@ -377,20 +397,48 @@ impl Buffers {
     /// history is the server's `Invalid`, as a caller of a Buffer
     /// already reads it.
     fn walked(&self, ctx: &dyn Calls, rd: Rd, back: bool) -> Result<(), Error> {
+        let before = self.moved(ctx, rd, back)?;
+        self.reread(ctx, rd, self.handle(rd)?)?;
+        self.on(rd, |draft| draft.stepped(before))
+    }
+
+    /// [`Self::walked`] where the server may fall silent once it has moved.
+    /// The text is then read in later turns: asked again, it moves twice.
+    fn walk(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        method: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        let moved =
+            decode(input).and_then(|()| self.moved(ctx, rd, method == 2));
+        let read = moved.and_then(|before| {
+            self.reread(ctx, rd, self.handle(rd)?)?;
+            self.on(rd, |draft| draft.stepped(before))
+        });
+        match read {
+            Err(Error::Busy) if moved.is_ok() => self
+                .command(ctx, rd, method, Stage::Baseline)
+                .map_or_else(Reply::err, Reply::Pending),
+            read => read.map(|()| encode(&())).into(),
+        }
+    }
+
+    /// The move alone; the head that the draft showed before it.
+    fn moved(&self, ctx: &dyn Calls, rd: Rd, back: bool) -> Result<u64, Error> {
         if self.on(rd, |draft| draft.command.is_some())? {
             return Err(Error::Busy);
         }
         self.writable(rd)?;
-        self.flushed(ctx, rd)?;
+        self.all_flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         let shown = self.on(rd, |d| d.revision().map(|at| (d.edits, at)))??;
         let before = self.on(rd, |draft| draft.base().map(|t| t.head))??;
         let step = seen::step(h, shown.0, shown.1, back);
         let moved = ops::ready(ctx.submit(step));
         self.on(rd, |d| d.mark_conflict(moved == Err(Error::Stale)))?;
-        moved?;
-        self.reread(ctx, rd, h)?;
-        self.on(rd, |draft| draft.stepped(before))
+        moved.map(|_| before)
     }
 
     pub(super) fn poll_history(&self, ctx: &dyn Calls, rd: Rd) -> bool {
@@ -479,7 +527,7 @@ impl Buffers {
             Ok(()) | Err(Error::NoSpace) => {}
             Err(error) => return Err(error),
         }
-        if !self.history_acknowledged(ctx, rd, command.generation)? {
+        if !self.history_acknowledged(ctx, rd)? {
             return Ok(false);
         }
         command.shown = self.on(rd, |draft| draft.revision())??;

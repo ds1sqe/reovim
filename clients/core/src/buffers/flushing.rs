@@ -16,6 +16,7 @@ use crate::{Completion, Delivery, Host, RequestId};
 #[cfg(test)]
 #[path = "flushing/bound_tests.rs"]
 mod bound_tests;
+mod carry;
 mod compose;
 mod credit;
 pub(super) use credit::Credit;
@@ -23,11 +24,12 @@ pub(super) use credit::Credit;
 #[path = "flushing/publication_tests.rs"]
 mod publication_tests;
 mod reconcile;
+mod waiting;
 pub(super) use compose::Working;
 use compose::{Composer, Image, Write};
 
 // Bound deferred revision boundaries and their retained snapshot/edit data.
-const FROZEN_BATCHES: usize = 16;
+const FROZEN_BATCHES: usize = 256;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Freeze {
@@ -51,6 +53,8 @@ enum Part {
 
 enum Stage {
     Composing,
+    /// It waits without a text of its own.
+    Late,
     Submit,
     Waiting(RequestId),
     Refresh(RequestId),
@@ -70,10 +74,14 @@ pub(super) struct Flush {
     first: u64,
     completed: usize,
     expected: u64,
+    /// The text with these edits in it; [`Flush::follows`] makes it
+    /// late where many batches wait on a large text.
     bytes: Rc<Vec<u8>>,
     geometry: canonical::Geometry,
     page_shape: Option<pages::Shape>,
     generation: u64,
+    /// The generation the draft has while no edit is made after these.
+    shown: u64,
     pub(super) predicted: history::Tree,
     part: Part,
     stage: Stage,
@@ -131,6 +139,7 @@ impl Flush {
             geometry: canonical::Geometry::of(draft),
             page_shape: None,
             generation: draft.generation,
+            shown: draft.generation,
             predicted,
             part: Part::Send,
             stage: if composing { Stage::Composing } else { Stage::Submit },
@@ -143,6 +152,22 @@ impl Flush {
             transport_unknown: false,
             credit,
         })
+    }
+
+    pub(super) const fn late(&self) -> bool {
+        matches!(self.stage, Stage::Late)
+    }
+
+    /// The text of a batch frozen without one, from the batch before.
+    fn follows(&mut self, before: &[u8]) -> Result<(), Error> {
+        let mut next = before.to_vec();
+        for edit in &self.edits {
+            next =
+                super::spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
+        }
+        self.bytes = Rc::new(next);
+        self.stage = Stage::Submit;
+        Ok(())
     }
 
     const fn pending(&self) -> bool {
@@ -395,7 +420,7 @@ impl Flush {
         }
         canonical::corrected_shape(
             draft,
-            self.generation,
+            self.shown,
             tree,
             change,
             self.page_shape.clone(),
@@ -442,11 +467,7 @@ fn install_metadata(
     Ok(())
 }
 
-fn history_ack(
-    state: &mut State,
-    rd: Rd,
-    generation: u64,
-) -> Result<bool, Error> {
+fn history_ack(state: &mut State, rd: Rd) -> Result<bool, Error> {
     let State { nodes, frozen_credit, .. } = state;
     let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
         return Err(Error::Gone);
@@ -457,17 +478,14 @@ fn history_ack(
     if !matches!(flush.stage, Stage::Ready) {
         return Ok(false);
     }
-    let identical = flush.metadata_ready()?;
-    if !identical && flush.generation != generation {
-        return Err(Error::Stale);
-    }
+    // Undo reads the whole text again, with what was written anew.
+    flush.metadata_ready()?;
     let tree = flush.tree.clone().ok_or(Error::Invalid)?;
     let shape = flush.page_shape.clone();
     install_metadata(draft, tree, shape)?;
     let flush = draft.flush.take().ok_or(Error::Invalid)?;
-    frozen_credit.release(&flush);
     flush.notice(draft);
-    draft.flush = draft.queued.pop_front();
+    advance(draft, &flush, frozen_credit)?;
     draft.flush_error = None;
     Ok(draft.flush.is_none()
         && draft.queued.is_empty()
@@ -499,11 +517,12 @@ fn capture_head(
     if !matches!(flush.stage, Stage::Ready) {
         return Ok(None);
     }
-    let identical = flush.metadata_ready()?;
+    flush.metadata_ready()?;
     if flush.generation == generation {
         return Ok(Some(flush.tree.as_ref().ok_or(Error::Invalid)?.head));
     }
-    if identical { Ok(None) } else { Err(Error::Stale) }
+    // The next sync puts what was written anew under the later edits.
+    Ok(None)
 }
 
 fn result(receipt: &Completion) -> Result<&[u8], Error> {
@@ -537,32 +556,15 @@ impl Draft {
             error,
             notice,
             message,
-            held: self.command.is_some(),
+            // Where the server writes a part of the text anew, an edit that
+            // moves text stands on what it answers.
+            held: self.command.is_some()
+                || (self.readback && pending && !self.carries()),
         }
     }
 }
 
 impl Buffers {
-    /// The prediction, kept, under the revision `made` by the server.
-    pub(super) fn landed(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        made: Option<u64>,
-    ) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.readback)? {
-            self.canonical(ctx, rd)?;
-            return self.on(rd, Draft::stored_refused);
-        }
-        self.on(rd, |draft| {
-            draft.tree = Some(predicted::landed(draft.tree()?, made)?);
-            draft.pending.clear();
-            draft.working = None;
-            draft.stored_refused();
-            Ok(())
-        })?
-    }
-
     pub(super) fn clear_flush(&self, rd: Rd) -> Result<(), Error> {
         let mut state = self.state.borrow_mut();
         let State { nodes, frozen_credit, .. } = &mut *state;
@@ -623,10 +625,9 @@ impl Buffers {
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        generation: u64,
     ) -> Result<bool, Error> {
         let mut state = self.state.borrow_mut();
-        let done = history_ack(&mut state, rd, generation)?;
+        let done = history_ack(&mut state, rd)?;
         drop(state);
         if done {
             ctx.changed(rd, Kind::Attrib)?;
@@ -786,9 +787,8 @@ fn finish_turn(
     });
     if ready == Ok(true) {
         // Canonical byte changes wait for sync's generation observation.
-        frozen_credit.release(&flush);
         flush.notice(draft);
-        draft.flush = draft.queued.pop_front();
+        advance(draft, &flush, frozen_credit)?;
         draft.flush_error = None;
         if draft.freeze == Freeze::Waiting {
             let _ = prepare_draft(draft, frozen_credit);
@@ -836,16 +836,31 @@ fn prepare_draft(
         return Ok(false);
     }
     if let Some(mut flush) = draft.flush.take() {
-        let outcome = ready(draft, &mut flush);
+        let outcome = ready(draft, &mut flush, credit);
         if outcome.is_err() || !matches!(flush.stage, Stage::Ready) {
             record(draft, flush, outcome);
         } else {
             flush.notice(draft);
-            credit.release(&flush);
-            draft.flush = draft.queued.pop_front();
+            advance(draft, &flush, credit)?;
         }
     }
     freeze_draft(draft, credit)
+}
+
+/// The next batch takes the place of `done`.
+fn advance(
+    draft: &mut Draft,
+    done: &Flush,
+    credit: &mut Credit,
+) -> Result<(), Error> {
+    draft.flush = draft.queued.pop_front();
+    credit.release(done);
+    let Some(next) = draft.flush.as_mut().filter(|next| next.late()) else {
+        return Ok(());
+    };
+    next.follows(&done.bytes)?;
+    credit.follows(next);
+    Ok(())
 }
 
 fn freeze_draft(draft: &mut Draft, credit: &mut Credit) -> Result<bool, Error> {
@@ -867,12 +882,19 @@ fn freeze_draft(draft: &mut Draft, credit: &mut Credit) -> Result<bool, Error> {
         .is_some_and(|f| f.composer.is_some())
         || draft.queued.len() + usize::from(draft.flush.is_some())
             == FROZEN_BATCHES
-        || !credit.admits(draft)?
     {
         draft.freeze = Freeze::Waiting;
         return Err(Error::NoSpace);
     }
-    let flush = Box::new(Flush::new(draft)?);
+    let Some(late) = credit.admits(draft)? else {
+        draft.freeze = Freeze::Waiting;
+        return Err(Error::NoSpace);
+    };
+    let mut flush = Box::new(Flush::new(draft)?);
+    if late {
+        flush.bytes = Rc::default();
+        flush.stage = Stage::Late;
+    }
     credit.retain(&flush);
     if draft.flush.is_none() {
         draft.flush = Some(flush);
@@ -901,8 +923,13 @@ fn charge(draft: &Draft) -> Result<usize, Error> {
     Ok(bytes)
 }
 
-fn ready(draft: &mut Draft, flush: &mut Flush) -> Result<(), Error> {
+fn ready(
+    draft: &mut Draft,
+    flush: &mut Flush,
+    credit: &mut Credit,
+) -> Result<(), Error> {
     match flush.stage {
+        Stage::Ready if flush.carried(draft, credit)? => Ok(()),
         Stage::Ready => flush.install(draft),
         Stage::Failed(error) if error != Error::Stale => {
             flush.stage = if flush.composer.is_some() {

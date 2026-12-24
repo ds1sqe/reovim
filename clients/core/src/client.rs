@@ -82,6 +82,11 @@ pub trait Carrier {
     /// whoever would answer must not spin, and must not touch its own
     /// Client, whose wire is in use while it waits.
     fn pause(&mut self) {}
+
+    /// Give the machine back while a sent frame has no reply yet.
+    fn wait(&mut self) {
+        self.pause();
+    }
 }
 
 /// What this link has carried since `Connect`, which only this side
@@ -124,6 +129,9 @@ pub struct Tree {
     /// the Tree times its own round trips and nothing else.
     clock: fn() -> u64,
     owned_busy: bool,
+    /// When the last reply came, or a request went out where none was on
+    /// its way.
+    heard: u64,
     lost: bool,
     broken_reply: Option<&'static str>,
     frame_depth: Rc<Cell<usize>>,
@@ -165,6 +173,7 @@ impl Client {
             link: Link::default(),
             clock,
             owned_busy: false,
+            heard: 0,
             lost: false,
             broken_reply: None,
             frame_depth: Rc::new(Cell::new(0)),
@@ -268,6 +277,10 @@ impl Client {
     /// ```
     pub const fn take_broken_reply(&mut self) -> Option<&'static str> {
         self.tree.broken_reply.take()
+    }
+
+    pub(crate) const fn has_served(&self) -> bool {
+        !self.served.is_empty()
     }
 
     /// The next of what is left to serve, taken out.
@@ -399,7 +412,10 @@ impl Tree {
             self.reply(seq, &answer).ok_or(Fault::Wire)
         });
         match reply {
-            Ok(reply) => return Ok(reply),
+            Ok(reply) => {
+                self.heard = (self.clock)();
+                return Ok(reply);
+            }
             Err(Fault::Wire) => self.broken_reply = Some(operation(message)),
             Err(Fault::Carrier) => {}
             Err(other) => return Err(other),

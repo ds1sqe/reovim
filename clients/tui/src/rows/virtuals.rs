@@ -196,7 +196,9 @@ pub fn read(
     };
     let mut result = Vec::new();
     for home in ops::children(ctx, reovim_client::SELF)? {
-        let Some(rd) = crate::serving(ctx, home, &name) else { continue };
+        let Ok(Some(rd)) = crate::serving(ctx, home, &name) else {
+            continue;
+        };
         let Ok(h) = ctx.open(rd, Rights::READ) else { continue };
         let answer = looks::Call(&mut &*ctx, h).lines(range.clone());
         ops::close(ctx, h)?;

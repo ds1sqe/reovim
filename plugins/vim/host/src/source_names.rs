@@ -96,10 +96,17 @@ impl Editor {
         source: Option<Rd>,
     ) -> Named {
         let Some(rd) = source else { return Named::default() };
-        let name = |relative| {
-            self.where_source(ctx, relative, source, None).ok().flatten()
+        let name = |relative| self.where_source(ctx, relative, source, None);
+        let (relative, absolute) = (name(true), name(false));
+        // What a frame or a silent server could not say is asked again.
+        let known = relative.is_ok() && absolute.is_ok();
+        let named = Named {
+            relative: relative.ok().flatten(),
+            absolute: absolute.ok().flatten(),
         };
-        let named = Named { relative: name(true), absolute: name(false) };
+        if !known {
+            return named;
+        }
         let mut cache = self.source_names.borrow_mut();
         cache.at(self.cwd.get()).insert(rd, named.clone());
         named

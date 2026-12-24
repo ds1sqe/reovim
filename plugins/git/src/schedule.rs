@@ -75,7 +75,10 @@ impl Git {
             let _ = self.messages.push(ctx, 4, &message);
             return;
         }
-        if served.refresh_failure.as_ref() == Some(&message) {
+        // The next requery asks again; a link in use is no fault to tell.
+        if error == Error::Busy
+            || served.refresh_failure.as_ref() == Some(&message)
+        {
             return;
         }
         if error == Error::NoSpace {
@@ -118,6 +121,13 @@ impl Git {
         }
         if served.preview.is_some() {
             return self.preview_step(ctx, served);
+        }
+        // The draft knows the Buffer's newest revision without the server.
+        if served.query.is_none()
+            && now < served.due
+            && head(ctx, served.draft)? == served.revision
+        {
+            return Ok(());
         }
         let current = buffer_head(ctx, served.buffer)?;
         if current != served.revision {

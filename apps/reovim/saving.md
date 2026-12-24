@@ -224,15 +224,20 @@ are named too, as `not written: "NAME"`. A server that ends leaves the line
 `link gone, changes that were not saved are lost`, after those for the saves
 if any.
 
-A remote editor reads no key while its server does not answer, for
-example when the server has been stopped. After a second the last row says
-`The server does not answer. Ctrl-C twice leaves.` If the server answers
-again, the row goes and every key typed meanwhile runs once, in order. The
-first Ctrl-C is such a key. A second one right after it leaves with code 1.
-So do SIGTERM, SIGHUP and SIGINT sent from outside. The server keeps every
-finished change while it lives. Text not ended with Esc and the keys typed
-during the wait are lost. A server that is only slow can show the row too.
-A long command whose replies come at once does not.
+A remote editor goes on with keys and edits while its server does not
+answer, for example when the server has been stopped. A command such as `:w`
+waits up to two seconds for the answer. Then it is refused and says so. After
+two seconds without a key the last row says `The server does not answer.
+Ctrl-C twice leaves.` If the server answers again, the row goes and each edit
+made meanwhile is sent, in order. Once the row has been there, two Ctrl-C in
+a row leave with code 1. The first one is a key like any other. SIGTERM,
+SIGHUP and SIGINT sent from outside leave at any time. The server keeps every
+finished change that it was sent, while it lives. Text not ended with Esc and
+what was typed during the silence are lost.
+
+An editor that is only starting, or that asked for a change on the server
+just before the server fell silent, reads no key until the answer comes. The
+keys typed meanwhile then run once, in order. The row and Ctrl-C are the same.
 
 If the link itself breaks, the editor comes back to its server and nothing
 is lost. The server can take a moment to hear that the old link ended. Until

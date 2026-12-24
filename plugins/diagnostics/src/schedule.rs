@@ -39,7 +39,9 @@ impl Diagnostics {
 
     fn discover(&self, ctx: &dyn Calls, now: u64) -> Result<(), Error> {
         let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-        for draft in ops::children(ctx, list)? {
+        let drafts = ops::children(ctx, list)?;
+        self.others.borrow_mut().retain(|rd, _| drafts.contains(rd));
+        for draft in drafts {
             self.discover_one(ctx, draft, now)?;
         }
         Ok(())
