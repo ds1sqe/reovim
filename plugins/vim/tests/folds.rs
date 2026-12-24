@@ -836,3 +836,45 @@ fn an_open_indent_fold_stays_open_as_its_first_line_changes() {
         assert!(open, "{keys}");
     }
 }
+
+type AfterEdit<'a> = (&'a str, &'a str, &'a [(u64, u64)]);
+
+/// A fold that was there keeps its state, however deep an edit puts it, and
+/// a new one inside an open fold is open. After `zR` all these closed, and
+/// the next `dd` took a whole fold.
+#[test]
+fn an_edit_closes_no_fold_that_is_open() {
+    let three = "a {{{\nb\nc }}}\nd {{{\ne\nf }}}\ng {{{\nh\ni }}}\nj\n";
+    let cases: &[AfterEdit<'_>] = &[
+        // Two folds sink one level into the first, and `u` lifts them.
+        ("zR", "3G0dd", &[]),
+        ("zR", "3G0ddu", &[]),
+        ("zR", "3G$x", &[]),
+        // One closed by hand stays closed, and the other open.
+        ("zR7Gzc", "3G0dd", &[(6, 8)]),
+        ("zMzo4Gzo", "3G0dd", &[(6, 8)]),
+        // New ones: in an open fold, around closed ones, on their own. One
+        // that is typed is open, one put follows the level.
+        ("zR", "4G0yyp", &[]),
+        ("zM", "Oq {{{<Esc>", &[(2, 4), (5, 7), (8, 10)]),
+        ("zR", "Oq {{{<Esc>", &[]),
+        ("zM", "yyP", &[(1, 3), (4, 6), (7, 9), (10, 12)]),
+    ];
+    for &(folds, edit, shut) in cases {
+        let mut vim = vim(three);
+        typed(&mut vim, folds);
+        typed(&mut vim, edit);
+        assert_eq!(visible(&vim), shut, "{folds} {edit}");
+    }
+    // A new fold in a new one, both over lines in sight.
+    let mut heads = vim("a {{{\nb\nc\nd\ne }}}\nf\n");
+    typed(&mut heads, "zMzo:2,3s/$/ {{{/<CR>");
+    assert_eq!(visible(&heads), []);
+    let nested = "a {{{\nb {{{\nc\nd }}}\ne }}}\nf {{{\ng\nh }}}\n";
+    let mut nested = vim(nested);
+    typed(&mut nested, "zR5yyGkp");
+    assert_eq!(visible(&nested), []);
+    let mut vim = vim(three);
+    typed(&mut vim, "zR3G0dddd");
+    assert_eq!(vim.text(), three.replace("c }}}\nd {{{\n", ""));
+}

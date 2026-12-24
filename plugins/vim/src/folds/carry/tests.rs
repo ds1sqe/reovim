@@ -116,7 +116,7 @@ fn changed(state: &mut State, text: &mut String, edits: &[Edit], by: &Values) {
     marks.index(text);
     let mut moved = Vec::new();
     for edit in edits {
-        moved.push(Moved::new(edit, marks.lines().0));
+        moved.push(Moved::new(edit, marks.lines()));
         let at = crate::counted(edit.at);
         text.replace_range(at..at + crate::counted(edit.len), &edit.text);
         marks.index(text);
@@ -253,4 +253,91 @@ fn a_kept_fold_gains_and_loses_the_lines_put_and_taken_in_it() {
             );
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Seen,
+    Hidden,
+    Put,
+}
+
+/// One change of whole lines or of a line's indent, and with it what each
+/// line was.
+fn line_edit(random: &mut Random, text: &str, was: &mut Vec<Line>) -> Edit {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let first = random.under(lines.len());
+    let at = lines[..first].concat().len();
+    match random.under(4) {
+        0 if first > 0 => {
+            let taken = 1 + random.under((lines.len() - first).min(3));
+            was.drain(first..first + taken);
+            let len = lines[first..first + taken].concat().len();
+            edited(at, len, String::new(), false)
+        }
+        1 => {
+            let count = 1 + random.under(3);
+            was.splice(first..first, (0..count).map(|_| Line::Put));
+            edited(at, 0, random.text(count), false)
+        }
+        2 if lines[first].starts_with('\t') => {
+            edited(at, 1, String::new(), false)
+        }
+        _ => edited(at, 0, "\t".into(), false),
+    }
+}
+
+fn lines_of(fold: &Candidate) -> core::ops::Range<usize> {
+    let from = crate::counted(fold.range.line);
+    from..from + crate::counted(fold.range.lines)
+}
+
+/// Some folds of `text` opened, and what each of its lines is then.
+fn some_opened(random: &mut Random, state: &mut State) -> Vec<Line> {
+    for fold in state.candidates.clone() {
+        if random.under(3) > 0 {
+            state.closed.retain(|v| v != &fold);
+        }
+    }
+    let hidden =
+        |line| state.closed.iter().any(|v| lines_of(v).contains(&line));
+    let line = |at| if hidden(at) { Line::Hidden } else { Line::Seen };
+    (0..9).map(line).collect()
+}
+
+/// A fold that is closed over a line in sight was closed before: it grew.
+#[test]
+fn no_edit_closes_a_fold_over_a_line_in_sight() {
+    let mut looked = 0;
+    over_seeds(|method, seed, mut random| {
+        let mut text = random.text(9);
+        let level = random.under(3) as u64;
+        let by = Values { foldlevel: level, ..options(method) };
+        let mut state = scanned(&text, method);
+        let mut was = some_opened(&mut random, &mut state);
+        let (before, mut now) = (text.clone(), text.clone());
+        let mut edits = Vec::new();
+        for _ in 0..=random.under(3) {
+            let edit = line_edit(&mut random, &now, &mut was);
+            let at = crate::counted(edit.at);
+            now.replace_range(at..at + crate::counted(edit.len), &edit.text);
+            edits.push(edit);
+        }
+        changed(&mut state, &mut text, &edits, &by);
+        if method == "syntax" {
+            let fresh = scanned(&text, method).candidates;
+            state.closed = state.retained(&fresh, level);
+        } else {
+            finished(&mut state, &text, &by);
+        }
+        for fold in &state.closed {
+            let lines = &was[lines_of(fold)];
+            assert!(
+                lines[0] == Line::Hidden || !lines.contains(&Line::Seen),
+                "{method} {seed}: {before:?} {edits:?} {was:?} {fold:?}"
+            );
+            looked += 1;
+        }
+    });
+    assert!(looked > 6_000, "{looked} folds were closed");
 }

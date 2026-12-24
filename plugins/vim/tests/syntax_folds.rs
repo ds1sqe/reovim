@@ -1,7 +1,7 @@
 //! Syntax candidates share window controls, fences and edit anchors.
 mod common;
 use common::{Vim, typed};
-use core::ops::Range;
+use core::{ops::Range, slice::from_ref};
 use reovim_kernel_interface::{Error, Rd};
 
 const TEXT: &str =
@@ -217,4 +217,18 @@ fn a_text_that_is_not_utf_8_names_its_own_reason() {
     supply(&mut vim, Err(Error::Invalid));
     let said = vim.saying();
     assert_eq!(said, "E: this text is not UTF-8 and is not folded");
+}
+
+/// What an edit leaves of an open fold is open, whatever node it is now.
+#[test]
+fn an_edit_closes_no_open_syntax_fold() {
+    let mut vim = scene("fn a() {\n  one();\n  two();\n}\ntail\n");
+    supply(&mut vim, Ok(from_ref(&(0..29))));
+    settle(&mut vim);
+    typed(&mut vim, "zMzodd");
+    assert_eq!(vim.text(), "  one();\n  two();\n}\ntail\n");
+    supply(&mut vim, Ok(from_ref(&(0..20))));
+    settle(&mut vim);
+    assert_eq!(vim.fold_candidates(Rd(1), 0, 20).unwrap().len(), 1);
+    assert_eq!(vim.window_folds(Rd(1)).unwrap().1, []);
 }

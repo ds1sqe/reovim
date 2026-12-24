@@ -16,6 +16,7 @@ impl State {
         if self.pending() {
             self.closed.clear();
             self.candidates.clear();
+            self.unseen = None;
             self.bump();
             return Ok(());
         }

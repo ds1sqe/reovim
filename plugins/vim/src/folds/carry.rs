@@ -8,6 +8,7 @@ use super::{Candidate, State};
 use crate::marks::line_of;
 use crate::{Edit, Place, Pos, Vim, WindowState, counted};
 use alloc::vec::Vec;
+use core::ops::Range;
 use reovim_kernel_interface::Rd;
 
 #[cfg(test)]
@@ -22,6 +23,10 @@ pub struct Moved<'a> {
     /// How many newlines it took and put.
     taken: usize,
     put: usize,
+    /// Whether it begins at the start of a line.
+    above: bool,
+    /// The lines it took, and those it put for them.
+    block: (Range<usize>, Range<usize>),
     /// Whether what it left of its last line is a line of its own.
     apart: bool,
     /// Where each line it rewrote ended, and ends now, when it left as
@@ -34,8 +39,8 @@ pub struct Moved<'a> {
 type Index<'a> = (&'a [usize], usize);
 
 impl<'a> Moved<'a> {
-    /// `starts` are the line starts before `edit`.
-    pub fn new(edit: &'a Edit, starts: &[usize]) -> Self {
+    /// `starts` are the line starts before `edit`, over `length` bytes.
+    pub fn new(edit: &'a Edit, (starts, length): Index<'_>) -> Self {
         let from = counted(edit.at);
         let to = from + counted(edit.len);
         let (first, end) = (line_of(starts, from), line_of(starts, to));
@@ -47,14 +52,64 @@ impl<'a> Moved<'a> {
         let put = edit.text.matches('\n').count();
         let taken = end - first;
         let lines = taken > 0 || starts[first] == from;
-        let ends = if lines && from < to && taken == put {
+        let rewrote = if lines && from < to && taken == put {
             let now = edit.text.match_indices('\n').map(|(at, _)| from + at);
             let was = starts[first + 1..=end].iter().map(|next| next - 1);
             was.zip(now).chain([(to, from + edit.text.len())]).collect()
         } else {
             Vec::new()
         };
-        Self { edit, first, taken, put, apart, ends }
+        let above = starts[first] == from;
+        let end_of =
+            |line: usize| starts.get(line + 1).map_or(length, |next| next - 1);
+        let below = (from, to) == (end_of(first), end_of(end))
+            && (edit.text.is_empty() || edit.text.starts_with('\n'));
+        let (skipped, more) = if above && apart && starts[end] == to {
+            (0, 0)
+        } else if below {
+            (1, 0)
+        } else {
+            (0, 1)
+        };
+        let block = first + skipped;
+        let block = (block..block + taken + more, block..block + put + more);
+        Self { edit, first, taken, put, above, block, apart, ends: rewrote }
+    }
+
+    /// The lines it put between or around those that were there, as
+    /// `from..to` after it: none where it wrote over text.
+    fn new_lines(&self) -> (usize, usize) {
+        let (was, now) = &self.block;
+        if self.edit.len > 0 {
+            return (now.start, now.start);
+        }
+        if was.is_empty() {
+            return (now.start, now.end);
+        }
+        // What was on the line is on the last one now, or on both.
+        (now.start + usize::from(!self.above), now.end - 1)
+    }
+
+    /// Where a run of lines that began at `line` begins now, and with
+    /// `end` where one that ended there ends. Lines it did not rewrite
+    /// one by one stay in the run only where the run held them all.
+    const fn edge(&self, line: usize, end: bool) -> usize {
+        let (was, now) = &self.block;
+        if line <= was.start {
+            line
+        } else if line >= was.end {
+            line - self.taken + self.put
+        } else if self.taken == self.put {
+            line
+        } else if end {
+            now.start
+        } else {
+            now.end
+        }
+    }
+
+    const fn run(&self, (from, to): (usize, usize)) -> (usize, usize) {
+        (self.edge(from, false), self.edge(to, true))
     }
 
     /// The byte `at` after the edit, or none if the edit took it. On a
@@ -162,6 +217,55 @@ impl<'a> Carried<'a> {
         }
         let (taken, put) = self.total(near).lines;
         line + put - taken
+    }
+
+    /// The lines `from..to` after every edit; none where all are gone.
+    pub(super) fn run(
+        &self,
+        (from, to): (usize, usize),
+    ) -> Option<(usize, usize)> {
+        let (from, to) = (self.edge(from, false), self.edge(to, true));
+        (from < to).then_some((from, to))
+    }
+
+    fn edge(&self, mut line: usize, end: bool) -> usize {
+        if self.totals.is_empty() {
+            let edits = self.edits.iter();
+            return edits.fold(line, |line, edit| edit.edge(line, end));
+        }
+        let mut near = self.edits.partition_point(|edit| edit.first >= line);
+        while let Some(edit) = self.edits.get(near)
+            && line <= edit.first + edit.taken + 1
+        {
+            line = edit.edge(line, end);
+            near += 1;
+        }
+        let (taken, put) = self.total(near).lines;
+        line + put - taken
+    }
+
+    /// The lines the edits put, none of them there before.
+    pub(super) fn new_lines(
+        &self,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let each = self.edits.iter().enumerate();
+        let each = each.map(|(at, edit)| (at + 1, edit.new_lines()));
+        each.filter(|(_, (from, to))| from < to)
+            .map(|(after, lines)| self.since(after, lines))
+    }
+
+    /// The lines `from..to` of the text that edit `after` found, now.
+    fn since(
+        &self,
+        after: usize,
+        (from, to): (usize, usize),
+    ) -> (usize, usize) {
+        if self.totals.is_empty() {
+            let later = self.edits[after..].iter();
+            return later.fold((from, to), |lines, edit| edit.run(lines));
+        }
+        let (taken, put) = self.total(after).lines;
+        (from + put - taken, to + put - taken)
     }
 
     fn total(&self, from: usize) -> Total {

@@ -1135,7 +1135,7 @@ fn refresh_buffer(
         moved_window(window, &state.marks, Some(buffer), source, &moves);
     }
     moved_window(&mut vim.window, &state.marks, Some(buffer), source, &moves);
-    let only = crate::folds::Moved::new(&edit, state.marks.lines().0);
+    let only = crate::folds::Moved::new(&edit, state.marks.lines());
     let folds = crate::folds::Carried::new(alloc::vec![only]);
     state.marks.moved(
         &moves,

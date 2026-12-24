@@ -88,7 +88,9 @@ from its first when it goes backwards.
 ## Levels
 
 Foldlevel changes recompute closed state. Explicit overrides of surviving
-candidates persist through edits; new candidates follow foldlevel. Prepared
+candidates persist through edits. An edit closes no open fold: a new candidate
+over a line that was in sight is open, and so is one inside a fold that stays
+open. Any other, such as lines put on their own, follows foldlevel. Prepared
 candidate snapshots include source nesting levels for the fold column. A
 validated column click toggles the exact displayed candidate and places the
 cursor on its header, including an inactive window, without changing another

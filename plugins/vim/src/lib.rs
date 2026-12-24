@@ -1016,8 +1016,8 @@ impl Vim {
             return;
         }
         let moved = if let Some(lines) = self.lines_moved(edits) {
-            let starts = self.buffer_state.marks.lines().0;
-            let each = |edit| folds::Moved::new(edit, starts);
+            let lines_of = self.buffer_state.marks.lines();
+            let each = |edit| folds::Moved::new(edit, lines_of);
             let moved = edits.iter().map(each).collect();
             self.move_places(&Moves::Lines(lines));
             moved
@@ -1029,8 +1029,7 @@ impl Vim {
 
     /// The marks and jumps moved past `edit`; the folds wait for the last.
     fn passed<'a>(&mut self, edit: &'a Edit) -> folds::Moved<'a> {
-        let starts = self.buffer_state.marks.lines().0;
-        let moved = folds::Moved::new(edit, starts);
+        let moved = folds::Moved::new(edit, self.buffer_state.marks.lines());
         self.move_places(&Moves::One(edit));
         moved
     }

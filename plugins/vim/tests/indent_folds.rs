@@ -460,3 +460,53 @@ fn passive_buffer_rebinding_restores_the_options_that_own_its_fold_cache() {
     assert_eq!(values.foldcolumn, 2);
     assert_eq!(vim.window_folds(Rd(2)).unwrap().1[0].line, 1);
 }
+
+/// `>j` begins a fold inside one that is open: its lines stay in sight, as
+/// in Neovim.
+#[test]
+fn a_new_fold_inside_an_open_one_is_open() {
+    let mut vim = scene("root\n  a\n  b\n  c\nend\n", 2, 8);
+    settle(&mut vim);
+    typed(&mut vim, "zMjzoj>j");
+    settle(&mut vim);
+    assert_eq!(vim.text(), "root\n  a\n    b\n    c\nend\n");
+    assert_eq!(visible(&vim), []);
+    typed(&mut vim, "zc");
+    assert_eq!(visible(&vim), [(3, 4)]);
+}
+
+/// What is left of an open fold, or grows out of single lines, is open:
+/// its lines were in sight, and the next `dd` takes one of them.
+#[test]
+fn an_edit_takes_no_line_out_of_sight() {
+    let four = "fn a\n\tone\n\ttwo\n\tthree\n\tfour\nend\n";
+    let single = "top\n\tone\nmid\n\ttwo\nend\n";
+    let nested = "root\n\ta\n\tb\n\tc\n\td\nend\n";
+    for (text, folds, edit, left) in [
+        (four, "zMjzo", "dd", "fn a\n\tthree\n\tfour\nend\n"),
+        (four, "zMjzoj", "0x", "fn a\n\tone\n\tthree\n\tfour\nend\n"),
+        (four, "zMjzo", "<lt><lt>", "fn a\n\ttwo\n\tthree\n\tfour\nend\n"),
+        (single, "zRjj", "dd", "top\n\tone\nend\n"),
+        // The outer of the two new folds is as new as the inner.
+        (nested, "zMjzoj", ">2jj>j", "root\n\ta\n\t\tb\n\t\t\td\nend\n"),
+    ] {
+        let mut vim = scene(text, 8, 8);
+        settle(&mut vim);
+        typed(&mut vim, folds);
+        typed(&mut vim, edit);
+        settle(&mut vim);
+        assert_eq!(visible(&vim), [], "{folds} {edit}");
+        typed(&mut vim, "dd");
+        assert_eq!(vim.text(), left, "{folds} {edit} dd");
+    }
+}
+
+/// The folds an edit puts are new, and follow the level.
+#[test]
+fn lines_put_beside_an_open_fold_are_folded_by_the_level() {
+    let mut vim = scene("top\n\tone\n\ttwo\nend\n", 8, 8);
+    settle(&mut vim);
+    typed(&mut vim, "zMjyyGp");
+    settle(&mut vim);
+    assert_eq!(visible(&vim), [(2, 3), (5, 6)]);
+}

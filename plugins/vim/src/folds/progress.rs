@@ -1,8 +1,7 @@
 //! Normal owner turns advance discovery; snapshot reads never do.
 
-use super::{Candidate, State, Vim, indent};
+use super::{State, Vim, indent};
 use crate::Edit;
-use alloc::vec::Vec;
 use reovim_client_api::chrome::view_options::Values;
 use reovim_kernel_interface::{Error, Rd};
 
@@ -59,6 +58,7 @@ impl State {
         self.index = None;
         self.resume = Resume::None;
         self.syntax = None;
+        self.unseen = None;
         self.prepared = false;
     }
 
@@ -71,6 +71,7 @@ impl State {
         self.work = None;
         self.resume = Resume::None;
         self.syntax = None;
+        self.unseen = None;
         self.prepared = false;
         self.fault = None;
         self.prepare(text, values);
@@ -146,50 +147,12 @@ impl State {
             return step;
         }
         let (index, candidates) = work.finish();
-        self.closed = retained(self, &candidates, values.foldlevel);
+        self.closed = self.retained(&candidates, values.foldlevel);
         self.candidates = candidates;
         self.index = Some(index);
         self.bump();
         step
     }
-}
-
-pub(super) fn retained(
-    state: &State,
-    candidates: &[Candidate],
-    level: u64,
-) -> Vec<Candidate> {
-    candidates
-        .iter()
-        .filter(|new| {
-            state.closed.iter().any(|old| identity(old, new, candidates))
-                || new.depth as u64 > level
-                    && !state
-                        .candidates
-                        .iter()
-                        .any(|old| identity(old, new, candidates))
-        })
-        .cloned()
-        .collect()
-}
-
-fn identity(
-    old: &Candidate,
-    new: &Candidate,
-    candidates: &[Candidate],
-) -> bool {
-    if old.range.from != new.range.from {
-        return false;
-    }
-    if old.range.to == new.range.to {
-        return true;
-    }
-    // Depth can name a different fold after levels shift at one header.
-    old.depth == new.depth
-        && !candidates.iter().any(|candidate| {
-            candidate.range.from == old.range.from
-                && candidate.range.to == old.range.to
-        })
 }
 
 impl Vim {

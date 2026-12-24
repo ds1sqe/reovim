@@ -1,11 +1,13 @@
 //! Marker discovery and window-owned closed state never alter Buffer bytes.
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use reovim_client_api::folds::Closed;
 use reovim_kernel_interface::{Error, Rd};
 
 use crate::{Effect, Vim};
 
+mod anew;
 mod carry;
 mod commands;
 mod drawn;
@@ -40,6 +42,8 @@ pub struct State {
     resume: progress::Resume,
     reported: bool,
     syntax: Option<syntax::Source>,
+    /// The lines nobody saw when an edit asked for the next scan.
+    unseen: Option<anew::Unseen>,
     /// A move that opens folds ended before this work did.
     reveal: bool,
 }
@@ -115,6 +119,7 @@ impl State {
         self.resume = state.resume;
         self.reported = state.reported;
         self.syntax = state.syntax;
+        self.unseen = state.unseen;
         self.bump();
     }
 
@@ -130,6 +135,7 @@ impl State {
         if !self.bump() {
             return;
         }
+        self.look_away(edits);
         match options.foldmethod.as_str() {
             "syntax" => self.start_syntax(text),
             // Several edits leave no single place to scan again.
@@ -155,22 +161,29 @@ impl State {
                 return;
             }
         };
-        let carried = |old: &[Candidate]| -> Vec<_> {
+        let carried = |old: &[Candidate]| -> BTreeSet<_> {
             let marker = |v: &Candidate| edits.marker(v.marker);
             old.iter().map(|v| (marker(v), v.depth)).collect()
         };
         let (closed, known) =
             (carried(&self.closed), carried(&self.candidates));
-        self.closed = candidates
-            .iter()
-            .filter(|new| {
-                let place = (Some(new.marker), new.depth);
-                closed.contains(&place)
-                    || new.depth as u64 > options.foldlevel
-                        && !known.contains(&place)
-            })
-            .cloned()
-            .collect();
+        // A marker is its fold, however deep an edit above has put it. One
+        // with a number can begin folds of several depths.
+        let place = |new: &Candidate| (Some(new.marker), new.depth);
+        let one = |old: &BTreeSet<_>, new: &Candidate| {
+            let marker = Some(new.marker);
+            old.range((marker, 0)..=(marker, MAX_FOLDS)).next().is_some()
+        };
+        let unseen = self.unseen.take();
+        self.closed = anew::closed(
+            &candidates,
+            (options.foldlevel, unseen),
+            |new| {
+                closed.contains(&place(new))
+                    || one(&closed, new) && !known.contains(&place(new))
+            },
+            |new| one(&known, new),
+        );
         self.candidates = candidates;
         self.prepared = true;
         self.fault = None;
@@ -544,7 +557,7 @@ mod tests {
         let edit = crate::edited(0, 0, "x".into(), false);
         state.edited(
             "x",
-            &Carried::new(alloc::vec![Moved::new(&edit, &[0])]),
+            &Carried::new(alloc::vec![Moved::new(&edit, (&[0], 0))]),
             (&[0], 1),
             &reovim_client_api::chrome::view_options::Values::default(),
         );

@@ -270,7 +270,7 @@ impl State {
             (work.dropped > 0 && !source.crossing).then_some(work.dropped);
         source.crossing |= work.dropped > 0;
         if self.fault.is_none() {
-            self.closed = progress::retained(self, &work.found, level);
+            self.closed = self.retained(&work.found, level);
             self.candidates = work.found;
         }
         self.bump();
