@@ -92,7 +92,7 @@ struct Kept {
     progress: Rd,
     source: Rd,
     handle: Handle,
-    /// The source length `open` measured.
+    /// The source length the last fill began with.
     total: u64,
     /// The number of fills the view had when the `seek` read it: a
     /// `seek` that lands while this one reads out of the Module
@@ -259,9 +259,9 @@ impl Search {
     }
 
     /// What a view keeps for a `seek`: its two cells, the source and
-    /// the handle opened on it, and the length `open` measured. All
-    /// of it stands as `open` left it, so a line growing a key at a
-    /// time opens and measures nothing again.
+    /// the handle opened on it, and the length the last fill
+    /// began with. While the source keeps that length, a line growing
+    /// a key at a time opens and measures nothing again.
     fn kept(&self, view: Rd) -> Result<Kept, Error> {
         let state = self.state.borrow();
         let Some(Node::View { matches, progress, .. }) = state.nodes.get(&view)
@@ -351,9 +351,10 @@ impl Search {
         pattern: Pattern,
     ) -> Result<(), Error> {
         let kept = self.kept(view)?;
-        let start = fill::line_start(ctx, kept.handle, from, kept.total)?;
+        let total = fill::still(ctx, kept.handle, kept.total)?;
+        let start = fill::line_start(ctx, kept.handle, from, total)?;
         let mut fill =
-            Fill::new(pattern, kept.source, kept.handle, start, kept.total);
+            Fill::new(pattern, kept.source, kept.handle, start, total);
         // One budgeted slice inside the call, as the fill `open`
         // makes runs one inside its own: a view a line seeks is not a
         // read behind the view the same line would have opened.

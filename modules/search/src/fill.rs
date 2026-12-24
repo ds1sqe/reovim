@@ -364,6 +364,14 @@ pub fn measured(ctx: &dyn Calls, h: Handle) -> Result<u64, Error> {
     Ok(hi)
 }
 
+/// The length of a source that had `total` bytes once: it may have been
+/// edited since. Two reads tell that it still ends there.
+pub fn still(ctx: &dyn Calls, h: Handle, total: u64) -> Result<u64, Error> {
+    let has = |at| ops::read(ctx, h, at, 1).map(|byte| !byte.is_empty());
+    let ends = !has(total)? && (total == 0 || has(total - 1)?);
+    if ends { Ok(total) } else { measured(ctx, h) }
+}
+
 /// The start of the line holding `from`, clamped to `total`: read
 /// back in chunks until a `\n` turns up, or there is nothing before.
 pub fn line_start(
