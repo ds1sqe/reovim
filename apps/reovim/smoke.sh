@@ -2521,10 +2521,11 @@ start_relay() {
     python3 -I "$ROOT/apps/reovim/smoke-relay.py" "$proxy" "$socket" \
         "$DIR/garble" "$name" &
     PROXY_PID=$!
-    for ((i = 0; i < 200; i++)); do
+    for ((i = 0; i < 2000; i++)); do
         [[ -S "$proxy" ]] && break
         sleep 0.01
     done
+    [[ -S "$proxy" ]] || fail "$name has no relay"
     sized "$name" "$DIR" 100 24 "$BIN $role --socket '$proxy' $target"
     shown "$name" '^unsaved-kept'
 }
@@ -2589,6 +2590,7 @@ shown undo '^changed-unsaved-kept'
 touch "$DIR/garble"
 keys undo u
 shown undo 'Reconnecting to the server. Ctrl-C twice leaves.' bottom
+touch "$DIR/garble-seen"
 shown undo '^unsaved-kept'
 shown undo 'Call: invalid server reply, reconnected' bottom
 keys undo ':messages' Enter
