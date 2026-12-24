@@ -776,8 +776,7 @@ impl Host {
             said
         };
         for (rd, kind) in said {
-            let told = Op::Changed { rd, kind };
-            let _ = self.wire.borrow_mut().request(told);
+            self.told(rd, kind);
         }
     }
 

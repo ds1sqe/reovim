@@ -24,6 +24,8 @@ const UNWRITTEN: &str = "not written: ";
 /// Why an ask that a person waited for is refused.
 pub const SILENT: &str = "the server does not answer";
 
+const UNFINISHED: &str = "The last save is still finishing";
+
 /// The longest file name the row shows whole, with its quotes.
 const NAME: usize = 26;
 
@@ -64,6 +66,8 @@ pub struct Unwritten {
     pub over: super::landed::Unread,
     /// The version on the disk that a row told of, by file.
     pub told: BTreeMap<Rd, u64>,
+    /// The directory and name of a new file that the server may have made.
+    pub made: Option<(Rd, String)>,
 }
 
 impl Editor {
@@ -197,7 +201,8 @@ impl Editor {
             self.unsure(ctx, &name);
         }
         self.not_written(ctx, name, text)?;
-        let busy = started == Err(Error::Busy);
+        let busy = matches!(started, Err(Error::Busy | Error::Cancelled))
+            || self.other_waits(path);
         if self.tell_silent(ctx, busy) { Ok(false) } else { started }
     }
 
@@ -217,12 +222,69 @@ impl Editor {
         true
     }
 
+    /// The server got the start of the save and says nothing. Nobody
+    /// knows its end until the word comes, and nothing waits for that.
+    pub(super) fn start_unheard(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let mut writing = self.writing.take().ok_or(Error::Closed)?;
+        let name = self.write_name(ctx, &writing);
+        let word =
+            format!("not known whether {name} was written: {SILENT} yet");
+        self.fails(&word);
+        (writing.let_go, writing.unheard) = (true, Some(word));
+        self.writing.replace(Some(writing));
+        self.drop_typed(ctx)?;
+        Ok(true)
+    }
+
+    /// Whether a save to another file, `path`, was refused for one that has
+    /// not ended.
+    fn other_waits(&self, path: &str) -> bool {
+        !path.is_empty() && self.message() == UNFINISHED
+    }
+
+    /// Say that the save landed. After a late word a message that came
+    /// since stays, as it is about something else.
+    pub(super) fn landed(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+        message: &str,
+    ) {
+        let said = self.message();
+        let old = ["", UNFINISHED].contains(&said.as_str());
+        if write.unheard.as_ref().is_some_and(|word| !old && said != *word) {
+            let _ = self.messages.borrow().push(ctx, 6, message);
+            return;
+        }
+        self.says(message);
+    }
+
     /// `:{range}w PATH` is no save and keeps no name. It is named here
     /// where the server does not answer.
-    pub(crate) fn tell_silent_lines(&self, ctx: &dyn Calls, path: &str) {
+    pub(crate) fn tell_silent_lines(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+    ) -> Result<(), Error> {
+        let name = match path {
+            "" => self.file_name(ctx, self.stay()?.draft),
+            path => quoted(Some(path)),
+        };
         let busy = self.vim.borrow().notice().2.ends_with(": Busy");
-        if busy && self.unanswered(ctx) {
-            self.fails(&unanswered(&quoted(Some(path))));
+        if (busy || self.other_waits(path)) && self.unanswered(ctx) {
+            self.fails(&unanswered(&name));
+        }
+        Ok(())
+    }
+
+    /// Why an ask failed, in the words of the row.
+    pub(crate) fn why_failed(&self, ctx: &dyn Calls, error: Error) -> String {
+        match error {
+            Error::Busy if self.unanswered(ctx) => String::from(SILENT),
+            Error::Cancelled if self.commanded.attached() => {
+                format!("{SILENT}, this may be done all the same")
+            }
+            error => format!("{error:?}"),
         }
     }
 
@@ -608,7 +670,7 @@ impl Editor {
     pub(crate) fn save_unfinished(&self) -> bool {
         let running = self.writing.borrow().is_some();
         if running {
-            self.fails("The last save is still finishing");
+            self.fails(UNFINISHED);
         }
         running
     }

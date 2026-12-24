@@ -4,8 +4,8 @@ use alloc::boxed::Box;
 use core::cell::OnceCell;
 
 use super::{
-    Answer, Cell, Client, Error, Fault, Handle, Host, Op, Out, ROOT, RefMut,
-    Rights, refused,
+    Answer, Cell, Client, Completion, Error, Fault, Handle, Host, Op, Out,
+    ROOT, RefMut, Rights, refused,
 };
 
 /// How long the server may say nothing to an ask, in nanoseconds.
@@ -189,13 +189,19 @@ impl Host {
         wire
     }
 
-    /// One op to the server. An ask that only reads is given up when the
-    /// server falls silent on it; its late answer is dropped.
+    /// One op to the server, given up when the server falls silent on it.
+    /// That is `Busy` where the op may be asked again. A call that changes
+    /// something is `Cancelled` then: it may be done there all the same,
+    /// and to ask it again on its handle is to ask for that answer.
     pub(super) fn sent(&self, op: Op) -> Answer {
         let mut wire = self.asked();
-        if self.gives_up(&wire) && self.reads(&op) {
+        if self.gives_up(&wire) {
             drop(wire);
-            return self.late(op).unwrap_or(Err(Error::Busy));
+            let lost = match &op {
+                Op::Call { .. } if !self.reads(&op) => Error::Cancelled,
+                _ => Error::Busy,
+            };
+            return self.late(op).unwrap_or(Err(lost));
         }
         wire.request(op).map_err(|f| refused(&f))
     }
@@ -203,6 +209,7 @@ impl Host {
     /// `h` closed at the server, now or once it speaks.
     pub(super) fn closed(&self, h: Handle) -> Answer {
         let op = Op::Close { h };
+        self.turns.borrow_mut().disowned(h);
         let mut wire = self.asked();
         if self.gives_up(&wire) {
             drop(wire);
@@ -228,25 +235,40 @@ impl Host {
     }
 
     /// The answer to `op`, or `None` where the server said nothing for too
-    /// long. The op is done there all the same.
+    /// long. The op is done there all the same, and a change that is asked
+    /// again gets the answer to the first.
     fn late(&self, op: Op) -> Option<Answer> {
-        let id = match self.wire.borrow_mut().submit_owned(op) {
+        let changes = matches!(op, Op::Write { .. } | Op::Call { .. });
+        let change = (changes && !self.reads(&op)).then(|| op.clone());
+        let owed =
+            change.as_ref().and_then(|op| self.turns.borrow_mut().owed(op));
+        let sent = || self.wire.borrow_mut().submit_owned(op);
+        let id = match owed.map_or_else(sent, Ok) {
             Ok(id) => id,
             Err(fault) => return Some(Err(refused(&fault))),
         };
-        let waits = || {
-            self.wait_turn();
-            self.answers() || self.may_wait()
-        };
-        let mut receipt = None;
-        while receipt.is_none() && waits() {
-            receipt = self.wire.borrow_mut().take_completion(id);
-        }
-        let Some(receipt) = receipt else {
-            self.turns.borrow_mut().dropped(id);
+        let take = || self.wire.borrow_mut().take_completion(id);
+        let Some(receipt) = self.awaited(take) else {
+            self.turns.borrow_mut().dropped(id, change);
             return None;
         };
         Some(receipt.result.map_err(|f| refused(&f)))
+    }
+
+    /// What `take` finds, or `None` where the server said nothing for too
+    /// long.
+    pub(crate) fn awaited(
+        &self,
+        take: impl Fn() -> Option<Completion>,
+    ) -> Option<Completion> {
+        let mut receipt = None;
+        while receipt.is_none() && {
+            self.wait_turn();
+            self.answers() || self.may_wait()
+        } {
+            receipt = take();
+        }
+        receipt
     }
 
     /// The link, once all requests on their way are answered or the server

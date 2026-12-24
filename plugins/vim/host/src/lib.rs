@@ -1785,10 +1785,7 @@ impl Editor {
         self.clear_inputs(ctx)?;
         self.vim.borrow_mut().unheld();
         self.reloaded(ctx)?;
-        let why = match error {
-            Error::Busy if self.unanswered(ctx) => String::from(saves::SILENT),
-            error => format!("{error:?}"),
-        };
+        let why = self.why_failed(ctx, error);
         self.fails(&format!("{operation}: {why}"));
         Ok(())
     }
@@ -3695,7 +3692,7 @@ mod macro_queue_tests {
     }
 
     /// The scene every case below stands on: `a` open, `b` beside it.
-    fn scene(
+    pub fn scene(
         name: &str,
     ) -> (
         reovim_rig::Rig,

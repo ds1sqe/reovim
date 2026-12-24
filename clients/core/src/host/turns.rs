@@ -1,11 +1,14 @@
 //! Frame event caches and replies retain their cursors under backpressure.
 
 use super::{
-    Answer, Error, Event, Fault, Host, Kind, ModuleId, Op, Out, ROOT, Rd,
-    Reply, RequestId, Token, Vec, VecDeque,
+    Answer, Error, Event, Fault, Handle, Host, Kind, ModuleId, Op, Out, ROOT,
+    Rd, Reply, RequestId, Token, Vec, VecDeque,
 };
 
 use super::waits::PATIENCE;
+
+/// How many changes without an answer are kept. Each holds a request.
+const CHANGES: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Turns {
@@ -16,6 +19,9 @@ pub(super) struct Turns {
     /// Whether something was refused while the server said nothing.
     pub(super) missed: bool,
     replies: Vec<RequestId>,
+    /// Changes without an answer yet, for whoever asks them again. Of the
+    /// writes of a handle only the last.
+    changes: Vec<(RequestId, Op)>,
     reply: Option<Op>,
     fault: Option<Fault>,
     sweep: Option<(u64, Rd)>,
@@ -51,10 +57,44 @@ impl Turns {
             || !self.serving.is_empty()
     }
 
-    /// Nobody waits for the answer to `id` any more.
-    pub(super) fn dropped(&mut self, id: RequestId) {
+    /// Nobody waits for the answer to `id` now. Only that of a `change`
+    /// is kept.
+    pub(super) fn dropped(&mut self, id: RequestId, change: Option<Op>) {
         self.missed = true;
-        self.replies.push(id);
+        match change {
+            Some(change) => self.changes.push((id, change)),
+            None => self.replies.push(id),
+        }
+        if self.changes.len() > CHANGES {
+            let (id, _) = self.changes.remove(0);
+            self.replies.push(id);
+        }
+    }
+
+    /// The request of `change`, where that was asked before. A write
+    /// behind another one of its handle is a new one.
+    pub(super) fn owed(&mut self, change: &Op) -> Option<RequestId> {
+        let at = self.changes.iter().position(|(_, had)| had == change);
+        let known = at.map(|at| self.changes.remove(at).0);
+        if let Op::Write { h, .. } = change {
+            self.forgotten(
+                |op| matches!(op, Op::Write { h: of, .. } if of == h),
+            );
+        }
+        known
+    }
+
+    /// `h` closes, and nobody asks for its changes again.
+    pub(super) fn disowned(&mut self, h: Handle) {
+        self.forgotten(|op| {
+            matches!(op, Op::Write { h: of, .. } | Op::Call { h: of, .. }
+                if *of == h)
+        });
+    }
+
+    fn forgotten(&mut self, gone: impl Fn(&Op) -> bool) {
+        let gone = self.changes.extract_if(.., |(_, op)| gone(op));
+        self.replies.extend(gone.map(|(id, _)| id));
     }
 }
 
@@ -371,10 +411,11 @@ impl Host {
             let outcome = self.served_op(&op);
             self.noted(&op, &outcome);
             let done = Op::Done { token, outcome };
-            let _ = self.wire.borrow_mut().request(done);
+            self.served(done);
             ran += 1;
-            next =
-                more().then(|| self.wire.borrow_mut().next_served()).flatten();
+            // One that has no room to go out is the next call's.
+            let room = self.turns.borrow().reply.is_none() && more();
+            next = room.then(|| self.wire.borrow_mut().next_served()).flatten();
         }
         self.announce();
         ran
@@ -395,6 +436,21 @@ impl Host {
                 true
             }
         }
+    }
+
+    /// Tell one change, once more rather than never.
+    pub(super) fn told(&self, rd: Rd, kind: Kind) {
+        if self.sent(Op::Changed { rd, kind }) == Err(Error::Busy) {
+            self.state.borrow_mut().unsaid.push((rd, kind));
+        }
+    }
+
+    fn served(&self, done: Op) {
+        if self.waits_bounded() {
+            self.send_reply(done);
+            return;
+        }
+        let _ = self.wire.borrow_mut().request(done);
     }
 
     fn send_reply(&self, reply: Op) {

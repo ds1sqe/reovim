@@ -7,23 +7,28 @@ use super::{
 };
 use crate::clock_now;
 use alloc::boxed::Box;
+use core::cell::Cell;
 use reovim_kernel_interface::Hash;
 use reovim_text_api::{SAVE_RETRY, publish};
 
-/// Asks for the job once. `Busy` means that nothing started.
+/// Asks for the job once. `Busy` means that nothing started. After
+/// `Cancelled` the server may have started it, and the next call asks for
+/// that answer.
 pub(super) type Start = Box<dyn Fn(&dyn Calls) -> Result<Begun, Error>>;
 
 /// A write without its job, and the clock before which nobody asks.
 pub(super) struct Later {
     start: Start,
     due: u64,
+    /// The server may have started it already.
+    pub sent: bool,
 }
 
 impl Later {
-    fn new(ctx: &dyn Calls, start: Start) -> Self {
+    fn new(ctx: &dyn Calls, start: Start, sent: bool) -> Self {
         // Without a clock every turn asks.
         let due = clock_now(ctx).map_or(0, |now| now + SAVE_RETRY);
-        Self { start, due }
+        Self { start, due, sent }
     }
 }
 
@@ -37,12 +42,22 @@ impl Begun {
     pub const NONE: Self = Self { job: Rd::NONE, held: Handle(0), copy: None };
 }
 
-fn watched(ctx: &dyn Calls, job: Rd) -> Result<Begun, Error> {
-    Ok(Begun { job, held: ops::watch(ctx, job)?, copy: None })
+/// The job that `ask` starts. Once it is known only its handle is asked for.
+fn watched(ask: impl Fn(&dyn Calls) -> Result<Rd, Error> + 'static) -> Start {
+    let known = Cell::new(None);
+    Box::new(move |ctx| {
+        let job = known.get().map_or_else(|| ask(ctx), Ok)?;
+        known.set(Some(job));
+        let held = ops::watch(ctx, job).map_err(|error| match error {
+            Error::Busy => Error::Cancelled,
+            error => error,
+        })?;
+        Ok(Begun { job, held, copy: None })
+    })
 }
 
 /// With `!` a change on the disk is written over at the version `told`.
-pub(super) fn start_source(
+pub fn start_source(
     mut ctx: &dyn Calls,
     h: Handle,
     apis: &[Hash],
@@ -59,25 +74,40 @@ pub(super) fn start_source(
     }
 }
 
+/// The refusal of an ask that does no harm if it was done and is asked
+/// for again.
+pub fn repeatable(error: Error) -> Error {
+    if error == Error::Cancelled { Error::Busy } else { error }
+}
+
 /// Lines that replace the file of the Buffer behind `h`, which is `Stale`
 /// where the file has changed past the version `told`.
 pub(super) fn partial(h: Handle, told: u64, bytes: Vec<u8>) -> Start {
-    Box::new(move |mut ctx| {
-        let request = write_guard::Partial { told, bytes: bytes.clone() };
-        match write_guard::Call(&mut ctx, h).write_partial(request)? {
-            Rd::NONE => Err(Error::Stale),
-            job => watched(ctx, job),
+    watched(move |mut ctx| {
+        let bytes = bytes.clone();
+        let request = write_guard::Partial { told, bytes };
+        match write_guard::Call(&mut ctx, h).write_partial(request) {
+            Ok(Rd::NONE) => Err(Error::Stale),
+            job => job,
         }
     })
 }
 
 /// Lines that replace another file.
 pub(super) fn whole(target: Rd, bytes: Vec<u8>) -> Start {
-    Box::new(move |mut ctx| {
-        let h = ctx.open(target, Rights::WRITE)?;
+    let asked = Cell::new(None);
+    watched(move |mut ctx| {
+        let before = asked.take();
+        let open = || ctx.open(target, Rights::WRITE);
+        let h = before.map_or_else(open, Ok)?;
         let job = store::Call(&mut ctx, h).start(bytes.clone());
-        let _ = ops::close(ctx, h);
-        watched(ctx, job?)
+        match job {
+            // The answer comes to this handle.
+            Err(Error::Cancelled) => asked.set(Some(h)),
+            Err(Error::Busy) if before.is_some() => asked.set(before),
+            _ => drop(ops::close(ctx, h)),
+        }
+        job
     })
 }
 
@@ -95,17 +125,25 @@ impl Editor {
             Ok(begun) => Ok(begun),
             Err(Error::Busy) if !self.unanswered(ctx) => {
                 self.draining.set(true);
-                Err(Later::new(ctx, start))
+                Err(Later::new(ctx, start, false))
             }
-            Err(Error::Stale) if matches!(content, Content::Partial) => {
+            Err(Error::Cancelled) => {
+                self.draining.set(true);
+                Err(Later::new(ctx, start, true))
+            }
+            Err(Error::Stale) if matches!(content, Content::Partial(_)) => {
                 let named = self.named(ctx, target, content);
                 let cause = reovim_text_api::SOURCE_CHANGED;
-                let _ = self.tells(ctx, self.stay()?.draft);
+                self.told_by(ctx, (target, content), cause);
                 return self.refused_with(ctx, file_error(&named, cause));
             }
             Err(error) => return self.refused_save(ctx, error),
         };
+        let lost = begun.as_ref().is_err_and(|later| later.sent);
         self.track(ctx, begun, content, target, made);
+        if lost && self.unanswered(ctx) {
+            return self.start_unheard(ctx);
+        }
         Ok(true)
     }
 
@@ -141,7 +179,7 @@ impl Editor {
             .borrow_mut()
             .as_mut()
             .and_then(|write| write.start.take());
-        let Some(Later { start, .. }) = later else { return Ok(true) };
+        let Some(Later { start, sent, .. }) = later else { return Ok(true) };
         let begun = start(ctx);
         let mut write = self.writing.take().ok_or(Error::Closed)?;
         match begun {
@@ -149,10 +187,16 @@ impl Editor {
                 (write.job, write.held, write.copy) = (job, held, copy);
             }
             Err(Error::Busy) => {
-                write.start = Some(Later::new(ctx, start));
+                write.start = Some(Later::new(ctx, start, sent));
             }
-            Err(Error::Stale) if matches!(write.content, Content::Partial) => {
+            Err(Error::Cancelled) => {
+                write.start = Some(Later::new(ctx, start, true));
+            }
+            Err(Error::Stale)
+                if matches!(write.content, Content::Partial(_)) =>
+            {
                 let cause = reovim_text_api::SOURCE_CHANGED;
+                self.told_by(ctx, (write.target, write.content), cause);
                 let error = file_error(&write.named, cause);
                 return self.failed_job(ctx, write, error).map(|()| false);
             }

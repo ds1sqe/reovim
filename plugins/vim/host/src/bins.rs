@@ -251,11 +251,12 @@ fn wrote(
     // the difference.
     if bang && path.is_empty() {
         editor.lines_over(ctx, bang, text)?;
+        editor.tell_silent_lines(ctx, path)?;
     } else if path.is_empty() {
         editor.fails(E140);
     } else if let Some(path) = editor.written_here(ctx, path) {
         editor.lines_to(ctx, &path, bang, text)?;
-        editor.tell_silent_lines(ctx, &path);
+        editor.tell_silent_lines(ctx, &path)?;
     }
     let said = editor.vim.borrow_mut().saying();
     Ok(said)

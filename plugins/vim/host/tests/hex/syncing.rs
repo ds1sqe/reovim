@@ -122,6 +122,24 @@ fn a_forced_write_refuses_a_change_made_while_its_copy_syncs() {
     }
 }
 
+/// The refusal of a range counts as told, as that of the whole text does.
+#[test]
+fn a_forced_range_refuses_a_change_once() {
+    for again in [":1,1w!<CR>", ":w!<CR>"] {
+        let mut scene = View::Text.open();
+        let (edit, mine) = View::Text.edit();
+        scene.go(edit);
+        let mut theirs = 0;
+        let told = during(&mut scene, (":1,1w!<CR>", "f"), |scene| {
+            theirs = Change::Renamed.make(scene);
+        });
+        assert_eq!((told.as_str(), first(&scene)), (REFUSED, theirs));
+        scene.go(again);
+        assert_eq!(scene.editor.message(), "written", "{again}");
+        assert_eq!(first(&scene), mine, "{again}");
+    }
+}
+
 #[test]
 fn a_file_removed_while_the_copy_syncs_is_written_again() {
     for view in VIEWS {

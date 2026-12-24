@@ -55,7 +55,7 @@ impl Editor {
     ) -> Named {
         let source = match (target, content) {
             (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
-            (None, Content::New(_) | Content::Partial) => None,
+            (None, Content::New(_) | Content::Partial(_)) => None,
             (None, Content::Buffer(rd)) => {
                 // A mounted view writes the file below it.
                 match self.mounted_file(rd) {

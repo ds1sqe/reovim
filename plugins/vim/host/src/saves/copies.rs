@@ -1,7 +1,7 @@
 //! Stage a named copy without flushing or publishing the shared Buffer.
 use super::{
     Begun, Calls, Content, Destination, Editor, Error, Handle, Named, Rd,
-    Rights, String, Vec, decode, ops, rooted, status, store,
+    Rights, String, Vec, decode, ops, repeatable, rooted, status, store,
 };
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -73,8 +73,8 @@ impl CopyJob {
         h: Handle,
     ) -> Result<bool, Error> {
         if self.at == self.image.len() {
-            store::staged::Call(&mut ctx, h).seal()?;
-            return Ok(true);
+            let sealed = store::staged::Call(&mut ctx, h).seal();
+            return sealed.map(|()| true).map_err(repeatable);
         }
         let chunk = self.image.chunk(ctx, self.at)?;
         let length = chunk.len();
@@ -232,6 +232,8 @@ impl Editor {
                 .begin_new(creation::File { name: name.into(), length }),
             None => reovim_fs_api::copy::Call(&mut ctx, h).begin(length),
         };
+        // A job that never got its bytes writes nothing.
+        let job = job.map_err(repeatable);
         let held = job.and_then(|rd| {
             let h =
                 ctx.open(rd, Rights::READ | Rights::WRITE | Rights::LINK)?;

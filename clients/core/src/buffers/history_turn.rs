@@ -328,7 +328,9 @@ impl Buffers {
                 .map_or_else(Reply::err, Reply::Pending);
         }
         if host.waits_bounded() {
-            return self.walk(ctx, rd, method, input);
+            return decode(input)
+                .and_then(|()| self.walk(ctx, rd, method))
+                .unwrap_or_else(Reply::err);
         }
         self.called(ctx, rd, history::hash(), method, input).into()
     }
@@ -402,31 +404,79 @@ impl Buffers {
         self.on(rd, |draft| draft.stepped(before))
     }
 
-    /// [`Self::walked`] where the server may fall silent once it has moved.
-    /// The text is then read in later turns: asked again, it moves twice.
+    /// [`Self::walked`] where the server may fall silent on the move, or
+    /// once it has moved. Later turns take the answer to the move and read
+    /// the text: asked again, it moves twice.
     fn walk(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         method: u16,
-        input: &[u8],
-    ) -> Reply<Vec<u8>> {
-        let moved =
-            decode(input).and_then(|()| self.moved(ctx, rd, method == 2));
-        let read = moved.and_then(|before| {
-            self.reread(ctx, rd, self.handle(rd)?)?;
-            self.on(rd, |draft| draft.stepped(before))
-        });
-        match read {
-            Err(Error::Busy) if moved.is_ok() => self
+    ) -> Result<Reply<Vec<u8>>, Error> {
+        let (step, before) = self.step_from(ctx, rd, method == 2)?;
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if !host.speaks() {
+            return Err(Error::Busy);
+        }
+        let id = host.draft_request(step)?;
+        let Some(receipt) = host.awaited(|| host.draft_completion(id)) else {
+            return self.follow(ctx, rd, method, id);
+        };
+        let moved = receipt.result.map_err(|f| crate::host::refused(&f));
+        self.on(rd, |d| d.mark_conflict(moved == Err(Error::Stale)))?;
+        moved?;
+        match self.reread(ctx, rd, self.handle(rd)?) {
+            Err(Error::Busy) => self
                 .command(ctx, rd, method, Stage::Baseline)
-                .map_or_else(Reply::err, Reply::Pending),
-            read => read.map(|()| encode(&())).into(),
+                .map(Reply::Pending),
+            read => {
+                read?;
+                self.on(rd, |draft| draft.stepped(before))?;
+                Ok(Reply::ok(encode(&())))
+            }
+        }
+    }
+
+    /// Later turns take the answer to the move that the server got as `id`.
+    fn follow(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        method: u16,
+        id: RequestId,
+    ) -> Result<Reply<Vec<u8>>, Error> {
+        let token = self
+            .command(ctx, rd, method, Stage::Move)
+            .inspect_err(|_| self.abandon(id))?;
+        let mut state = self.state.borrow_mut();
+        if let Some(command) = &mut drafted(&mut state, rd)?.command {
+            command.request = Some(id);
+        }
+        Ok(Reply::Pending(token))
+    }
+
+    fn abandon(&self, id: RequestId) {
+        if let Some(host) = self.host.upgrade() {
+            host.abandon_draft(id);
         }
     }
 
     /// The move alone; the head that the draft showed before it.
     fn moved(&self, ctx: &dyn Calls, rd: Rd, back: bool) -> Result<u64, Error> {
+        let (step, before) = self.step_from(ctx, rd, back)?;
+        let moved = ops::ready(ctx.submit(step));
+        self.on(rd, |d| d.mark_conflict(moved == Err(Error::Stale)))?;
+        moved.map(|_| before)
+    }
+
+    /// The request for a move from the head that the draft shows, and
+    /// that head.
+    fn step_from(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        back: bool,
+    ) -> Result<(Op, u64), Error> {
         if self.on(rd, |draft| draft.command.is_some())? {
             return Err(Error::Busy);
         }
@@ -435,10 +485,7 @@ impl Buffers {
         let h = self.handle(rd)?;
         let shown = self.on(rd, |d| d.revision().map(|at| (d.edits, at)))??;
         let before = self.on(rd, |draft| draft.base().map(|t| t.head))??;
-        let step = seen::step(h, shown.0, shown.1, back);
-        let moved = ops::ready(ctx.submit(step));
-        self.on(rd, |d| d.mark_conflict(moved == Err(Error::Stale)))?;
-        moved.map(|_| before)
+        Ok((seen::step(h, shown.0, shown.1, back), before))
     }
 
     pub(super) fn poll_history(&self, ctx: &dyn Calls, rd: Rd) -> bool {

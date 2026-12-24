@@ -1,6 +1,6 @@
 //! Shared snapshot allocations charge once while any frozen batch retains them.
 
-use super::{Draft, Error, Flush, Rc, Vec, charge};
+use super::{Draft, Error, Flush, Rc, Vec, history, text};
 use alloc::collections::BTreeMap;
 
 // Live working bytes are separate. One active oversize snapshot may proceed
@@ -101,4 +101,21 @@ fn unique<'a>(
     anchor: Option<&'a Rc<Vec<u8>>>,
 ) -> [Option<&'a Rc<Vec<u8>>>; 2] {
     [Some(bytes), anchor.filter(|anchor| !Rc::ptr_eq(bytes, anchor))]
+}
+
+pub(super) fn charge(draft: &Draft) -> Result<usize, Error> {
+    let mut bytes = core::mem::size_of::<Flush>() + 65_536;
+    if let Some(working) = &draft.working {
+        bytes = bytes.checked_add(working.credit()?).ok_or(Error::NoSpace)?;
+    }
+    for edit in &draft.pending {
+        let held = core::mem::size_of::<text::Edit>() + edit.text.len();
+        bytes = bytes.checked_add(held).ok_or(Error::NoSpace)?;
+    }
+    for node in &draft.base()?.nodes {
+        let held =
+            2 * (core::mem::size_of::<history::Node>() + node.label.len());
+        bytes = bytes.checked_add(held).ok_or(Error::NoSpace)?;
+    }
+    Ok(bytes)
 }

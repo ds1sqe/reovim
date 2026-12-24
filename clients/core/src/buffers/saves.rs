@@ -12,7 +12,7 @@ mod owned;
 const MAX_SAVES: usize = 64;
 
 /// The server's job, and a handle on it where the caller waited for one.
-type Job = (Rd, Option<Handle>);
+type Job = (Rd, Handle);
 
 /// Which changes on the disk stop a save.
 #[derive(Clone, Copy)]
@@ -122,23 +122,20 @@ impl Buffers {
         self.all_flushed(ctx, rd)?;
         // The number the Server gave, where an edit was pending.
         let revision = self.on(rd, |draft| draft.revision())??;
+        if host.waits_bounded() {
+            return self.capture_followed(ctx, (rd, target), revision, check);
+        }
         let job = self.save_job(ctx)?;
         let started = self.begin_save(ctx, job, rd, revision, target, check);
         let held = match started {
-            Ok(Some((remote, None))) => {
-                // The turns of the poll open the job. A handle given up
-                // here in a silence would end it at the server.
-                self.follow_save(job, (rd, target), revision, remote);
-                return Ok(job);
-            }
-            Ok(Some((remote, Some(held)))) => (remote, held),
+            Ok(Some(job)) => job,
             Ok(None) => {
                 ctx.unregister(job)?;
                 return Ok(Rd::NONE);
             }
             // The server has captured nothing yet. A turn of the poll
             // asks it again, and this call waits for nothing.
-            Err(Error::Busy) if host.speaks() => {
+            Err(Error::Busy) => {
                 let _ = ctx.unregister(job);
                 return self.start_owned_save(ctx, rd, target, check);
             }
@@ -202,11 +199,7 @@ impl Buffers {
         if remote == Rd::NONE {
             return Ok(None);
         }
-        let host = self.host.upgrade().ok_or(Error::Gone)?;
-        let opens = (!host.waits_bounded())
-            .then(|| ctx.open(remote, Rights::READ))
-            .transpose()?;
-        Ok(Some((remote, opens)))
+        Ok(Some((remote, ctx.open(remote, Rights::READ)?)))
     }
 
     pub(super) fn saved(

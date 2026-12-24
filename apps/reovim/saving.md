@@ -281,9 +281,9 @@ keys typed meanwhile then run once, in order. The row and Ctrl-C are the same.
 If the link itself breaks, the editor comes back to its server and nothing
 is lost. The server can take a moment to hear that the old link ended. Until
 then the editor asks again, for ten seconds at most, and the last row says
-`Reconnecting to the server. Ctrl-C twice leaves.` or, where the keys still
-work, `reconnecting; local edits kept`. If the server does not take it back
-in that time, the editor ends as above.
+`Reconnecting to the server. Ctrl-C twice leaves.` Where the keys still work,
+it says `reconnecting; local edits kept` first, for two seconds after a key. If
+the server does not take it back in that time, the editor ends as above.
 
 `reovim cli` and `reovim view` have no name by which the server could know
 them again. They ask for nothing twice and leave with code 1 when the link

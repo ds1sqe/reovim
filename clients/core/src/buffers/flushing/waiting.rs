@@ -1,10 +1,10 @@
 //! What is on its way, and a command that needs the answer to all of it.
 
-use reovim_kernel_interface::{Calls, Error, Handle, Hash, Rd};
+use reovim_kernel_interface::{Calls, Error, Handle, Hash, Kind, Rd};
 
 use super::{
-    Buffers, Completion, Delivery, Draft, Freeze, Host, Node, Stage, decode,
-    pollable, predicted, result, seen, text,
+    Buffers, Completion, Delivery, Draft, Freeze, Host, Node, Stage, State,
+    decode, freeze_as, pollable, predicted, result, seen, text,
 };
 
 impl Draft {
@@ -63,6 +63,20 @@ impl Buffers {
         sent
     }
 
+    /// Freeze edits that the server has already, or that found no room for
+    /// their request. They are kept also where others have the room for
+    /// frozen ones: one batch, as nothing is sent behind it.
+    fn freeze_batch(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let State { nodes, frozen_credit, .. } = &mut *state;
+        let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
+            return Err(Error::Invalid);
+        };
+        freeze_as(draft, frozen_credit, false)?;
+        drop(state);
+        ctx.changed(rd, Kind::Attrib)
+    }
+
     /// What the server answers to `many`. `None` where it fell silent on
     /// them: they are on their way then, as any flush of a frame.
     pub(in crate::buffers) fn answered(
@@ -72,36 +86,30 @@ impl Buffers {
         host: &Host,
         (api, h, many): (Hash, Handle, text::Many),
     ) -> Result<Option<Result<Option<u64>, Error>>, Error> {
+        // They go now, whether or not they waited for room.
+        self.on(rd, |draft| draft.freeze = Freeze::Idle)?;
         if !host.waits_bounded() {
             return Ok(Some(seen::sent(ctx, h, api, many)));
         }
         let id = match host.draft_request(seen::many(h, api, &many)) {
             // No room for the request now: a later turn sends it.
             Err(Error::Busy) => {
-                return self.freeze_owned(ctx, rd).map(|()| None);
+                return self.freeze_batch(ctx, rd).map(|()| None);
             }
             id => id?,
         };
-        let (mut receipt, mut left) = (None, false);
-        while receipt.is_none() && !left {
-            host.wait_turn();
-            receipt = host.draft_completion(id);
-            left = receipt.is_none()
-                && !host.answers()
-                && self.freeze_owned(ctx, rd).is_ok();
-        }
-        let Some(receipt) = receipt else {
+        let taken = host.awaited(|| host.draft_completion(id));
+        let Some(receipt) = taken else {
+            self.freeze_batch(ctx, rd)?;
             self.on(rd, |draft| draft.sent(Stage::Waiting(id), None))??;
             return Ok(None);
         };
         if receipt.delivery == Delivery::Uncertain {
-            self.freeze_owned(ctx, rd)?;
+            self.freeze_batch(ctx, rd)?;
             let unsure = Stage::Uncertain;
             self.on(rd, |draft| draft.sent(unsure, Some(receipt)))??;
             return Ok(None);
         }
-        // Room for a flush was asked for in vain meanwhile.
-        self.on(rd, |draft| draft.freeze = Freeze::Idle)?;
         Ok(Some(made(&receipt)))
     }
 

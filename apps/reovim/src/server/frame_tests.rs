@@ -1,6 +1,7 @@
 //! A held committed reply cannot stop local input or duplicate on reconnect.
 
 use super::*;
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -8,14 +9,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::tui::history_tests::{ARTIFACTS, CHILD, SOCKET, Session, launch};
-use reovim_client::{Calls, Clip, Host};
+use reovim_client::{Calls, Clip, Hash, Host};
 use reovim_client_api::draft;
 use reovim_client_tui::Tui;
 use reovim_host::term;
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_rig::{DISK_WAIT, Rig, opened, typed};
 use reovim_sdk::{decode, ops};
-use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, seen, write_guard};
+use reovim_text_api::{
+    SAVE_STATUS_BYTES, history, open, publish, seen, text, write_guard,
+};
 
 const TEST: &str = concat!(
     "server::frame_tests::",
@@ -355,6 +358,20 @@ const SPEAKS: u8 = 0;
 const SILENT: u8 = 1;
 /// It speaks up to its answer to an undo, a redo or a save, no further.
 const STEPS: u8 = 2;
+/// It has the request to start a save and falls silent before the answer.
+const GETS: u8 = 3;
+/// As [`GETS`], and somebody else writes the file meanwhile.
+const MEETS: u8 = 4;
+/// Another Client edits `other`, and the server speaks from then on.
+const PEERS: u8 = 5;
+/// As [`MEETS`], but a new file takes the place of the old one.
+const SWAPS: u8 = 6;
+/// As [`MEETS`], but the file is deleted.
+const REMOVES: u8 = 7;
+/// Another Client edits `other`. From then on the server answers as many
+/// asks as this state is above [`CUTS`], and falls silent at the next one.
+const PEER_CUTS: u8 = 64;
+const CUTS: u8 = 32;
 
 fn steps(links: &Links) -> bool {
     let Some(Inbound::Request { bytes, .. }) = &links.queued else {
@@ -363,7 +380,33 @@ fn steps(links: &Links) -> bool {
     matches!(wire::decode(bytes), Some((_, Message::Request(
         Op::Call { api, method, .. }
     ))) if (api, method) == (seen::hash(), 0)
-        || [publish::hash(), write_guard::hash()].contains(&api))
+        || starts_save(api))
+}
+
+/// Whether the next request is anything but one for events.
+fn asks(links: &Links) -> bool {
+    let Some(Inbound::Request { bytes, .. }) = &links.queued else {
+        return false;
+    };
+    matches!(wire::decode(bytes), Some((_, Message::Request(op)))
+        if !matches!(op, Op::Since { .. }))
+}
+
+/// The state after one more ask.
+const fn answers(state: u8) -> u8 {
+    if state == CUTS { SILENT } else { state - 1 }
+}
+
+fn starts_save(api: Hash) -> bool {
+    let creation = reovim_fs_api::creation::hash();
+    let make = reovim_fs_api::fs::hash();
+    [publish::hash(), write_guard::hash(), creation, make].contains(&api)
+}
+
+thread_local! {
+    /// What the server beside the editor of this thread does.
+    static SERVER: RefCell<Option<Arc<AtomicU8>>> =
+        const { RefCell::new(None) };
 }
 
 /// Run `work` on an editor of `file` beside a server that does as `work`
@@ -375,6 +418,8 @@ where
 {
     let rig = Rig::new(name);
     rig.file("file", bytes);
+    let link = rig.dir().join("link");
+    std::os::unix::fs::symlink("file", link).unwrap();
     let kernel =
         Rc::new(Kernel::new(clock::now, Heap::default, Limits::default()));
     for (name, booted) in [
@@ -399,15 +444,33 @@ where
         host.load("fipe", fipe.module, fipe.drivers).unwrap();
         let mut tui = editor(&host);
         host.bound_waits();
+        SERVER.set(Some(stops.clone()));
         work(&host, &mut tui, &stops)
     });
     let end = Instant::now() + 4 * DISK_WAIT;
     while !client.is_finished() {
         assert!(Instant::now() < end, "the editor waits for the server");
         let state = silent.load(Ordering::SeqCst);
+        if state == PEERS || state >= PEER_CUTS {
+            peer_edits(&kernel, "/module/fs/root/other");
+            let next = state.checked_sub(CUTS).unwrap_or(SPEAKS);
+            silent.store(next, Ordering::SeqCst);
+            continue;
+        }
         // A step of the links takes also what comes while it waits.
-        if state == SILENT || state == STEPS && !links.has_message() {
+        if state == SILENT || state != SPEAKS && !links.has_message() {
             thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        if state >= CUTS && asks(&links) {
+            silent.store(answers(state), Ordering::SeqCst);
+        }
+        if state == CUTS && silent.load(Ordering::SeqCst) == SILENT {
+            continue;
+        }
+        if (GETS..CUTS).contains(&state) && steps(&links) {
+            meanwhile(&rig, state);
+            silent.store(SILENT, Ordering::SeqCst);
             continue;
         }
         let stops = state == STEPS && steps(&links);
@@ -419,10 +482,52 @@ where
     (rig, client.join().unwrap())
 }
 
+/// What somebody else does to the file while the server is silent.
+fn meanwhile(rig: &Rig, state: u8) {
+    let file = rig.dir().join("file");
+    match state {
+        MEETS => std::fs::write(file, b"theirs\n").unwrap(),
+        SWAPS => {
+            rig.file("new", b"theirs\n");
+            std::fs::rename(rig.dir().join("new"), file).unwrap();
+        }
+        REMOVES => std::fs::remove_file(file).unwrap(),
+        _ => {}
+    }
+}
+
+fn peer_edits(kernel: &Rc<Kernel>, source: &str) {
+    let mut peer = crate::local::Local::client(kernel, None).unwrap();
+    let source = peer.resolve(source).unwrap();
+    let opener = peer.resolve("/module/text/open").unwrap();
+    let h = peer.open(opener, Rights::WRITE).unwrap();
+    let buffer = open::Call(peer.tree(), h).open(source).unwrap();
+    let h = peer.open(buffer, Rights::WRITE).unwrap();
+    let edit = text::Edit { at: 0, len: 0, text: "PEER ".into() };
+    text::Call(peer.tree(), h).replace(edit).unwrap();
+}
+
 fn turn(host: &Host, tui: &mut Tui) {
     host.poll_owned();
     host.serve();
     tui.tick().unwrap();
+}
+
+/// Turns enough for a server that speaks to answer. On a loaded machine
+/// only those count in which it was heard.
+fn turns(host: &Host, tui: &mut Tui) {
+    let server = SERVER.with_borrow(Clone::clone).unwrap();
+    let end = Instant::now() + DISK_WAIT;
+    let mut heard = 0;
+    while heard < 50 {
+        assert!(Instant::now() < end, "the server is not heard");
+        turn(host, tui);
+        thread::sleep(Duration::from_millis(1));
+        let state = server.load(Ordering::SeqCst);
+        let answers = host.unheard() < 5_000_000;
+        let edits = state == PEERS || state >= PEER_CUTS;
+        heard += u8::from(state == SILENT || answers && !edits);
+    }
 }
 
 #[test]
@@ -465,7 +570,7 @@ fn keys_go_on_while_the_server_says_nothing() {
 fn written(host: &Host, tui: &mut Tui) {
     let end = Instant::now() + 3 * DISK_WAIT;
     let mut shown = String::new();
-    while !shown.contains(" written") {
+    while !shown.contains(" written") || shown.contains("not known") {
         assert!(Instant::now() < end, "{shown}");
         turn(host, tui);
         shown = tui.frame(80, 24).unwrap().status;
@@ -499,9 +604,7 @@ fn late_as(
     let keys = String::from(keys);
     let (rig, ()) = beside_silence(name, file, move |host, tui, silent| {
         typed(tui, view);
-        for _ in 0..50 {
-            turn(host, tui);
-        }
+        turns(host, tui);
         silent.store(SILENT, Ordering::SeqCst);
         typed(tui, &keys);
         turn(host, tui);
@@ -568,18 +671,21 @@ fn keys_typed_without_room_for_a_request_are_kept() {
     assert_eq!(rig.disk("file"), b"cdef\n");
 }
 
-/// The undo is made, and the server falls silent before it says what the
-/// text is now: the undo is not asked for again, and the keys behind it
-/// change the text that it leaves.
+/// The server falls silent with the undo in hand, or once it has made it
+/// and before it says what the text is now: the undo is not asked for
+/// again, and the keys behind it change the text that it leaves.
 #[test]
 fn an_undo_that_a_silence_cuts_is_made_once() {
+    cut_undo("held-undo", GETS);
+    cut_undo("cut-undo", STEPS);
+}
+
+fn cut_undo(name: &str, cut: u8) {
     let file = b"abcdef\n";
-    let (rig, ()) = beside_silence("cut-undo", file, |host, tui, silent| {
+    let (rig, ()) = beside_silence(name, file, move |host, tui, silent| {
         typed(tui, "xxx");
-        for _ in 0..50 {
-            turn(host, tui);
-        }
-        silent.store(STEPS, Ordering::SeqCst);
+        turns(host, tui);
+        silent.store(cut, Ordering::SeqCst);
         typed(tui, "u");
         falls_silent(host, tui, silent);
         typed(tui, "$x");
@@ -597,7 +703,7 @@ fn an_undo_that_a_silence_cuts_is_made_once() {
         typed(tui, ":w<CR>");
         written(host, tui);
     });
-    assert_eq!(rig.disk("file"), b"cde\n");
+    assert_eq!(rig.disk("file"), b"cde\n", "{name}");
 }
 
 #[test]
@@ -612,9 +718,7 @@ fn a_repeat_typed_behind_a_late_refused_redo_runs() {
 fn a_save_that_a_silence_cuts_is_told_of_once_done() {
     let (rig, ()) = beside_silence("cut-save", b"ab\n", |host, tui, silent| {
         typed(tui, "x");
-        for _ in 0..50 {
-            turn(host, tui);
-        }
+        turns(host, tui);
         silent.store(STEPS, Ordering::SeqCst);
         typed(tui, ":w<CR>");
         falls_silent(host, tui, silent);
@@ -622,6 +726,170 @@ fn a_save_that_a_silence_cuts_is_told_of_once_done() {
         written(host, tui);
     });
     assert_eq!(rig.disk("file"), b"b\n");
+}
+
+/// The server has the save and answers too late. The row says that
+/// its end is not known, and says it once the answer has come.
+fn unheard(host: &Host, tui: &mut Tui, server: &AtomicU8, save: &str) {
+    server.store(GETS, Ordering::SeqCst);
+    unknown(host, tui, server, save);
+}
+
+fn unknown(host: &Host, tui: &mut Tui, server: &AtomicU8, save: &str) {
+    typed(tui, save);
+    let shown = tui.frame(80, 24).unwrap().status;
+    let word = "not known whether \"file\" was written: \
+                the server does not answer yet";
+    assert!(shown.contains(word), "{save} {shown}");
+    assert_eq!(server.load(Ordering::SeqCst), SILENT);
+    turns(host, tui);
+}
+
+#[test]
+fn a_save_without_an_answer_is_followed_to_its_end() {
+    let (rig, ()) = beside_silence("lost-save", b"abcd\n", |host, tui, at| {
+        for save in [":w<CR>", ":wq<CR>", ":wa<CR>", ":w!<CR>"] {
+            typed(tui, "x");
+            turns(host, tui);
+            unheard(host, tui, at, save);
+            at.store(SPEAKS, Ordering::SeqCst);
+            written(host, tui);
+            let shown = tui.frame(80, 24).unwrap().status;
+            assert!(!shown.contains("[+]"), "{save} {shown}");
+        }
+    });
+    assert_eq!(rig.disk("file"), b"\n");
+}
+
+/// The person types on and saves again before the first save has ended.
+#[test]
+fn a_save_behind_one_without_an_answer_is_not_a_stranger_to_it() {
+    let (rig, ()) = beside_silence("two-saves", b"abc\n", |host, tui, at| {
+        typed(tui, "x");
+        turns(host, tui);
+        unheard(host, tui, at, ":w<CR>");
+        typed(tui, "<Esc>x:w<CR>");
+        let word = "The last save is still finishing";
+        assert!(tui.frame(80, 24).unwrap().lines.join("").contains(word));
+        at.store(SPEAKS, Ordering::SeqCst);
+        // The word on the first save comes first, and `x` stays a change.
+        written(host, tui);
+        typed(tui, "<Esc>:w<CR>");
+        let end = Instant::now() + DISK_WAIT;
+        while tui.frame(80, 24).unwrap().status.contains("[+]") {
+            assert!(Instant::now() < end, "the second save never ended");
+            turn(host, tui);
+        }
+    });
+    assert_eq!(rig.disk("file"), b"c\n");
+}
+
+/// What is typed behind the save is not in the file, and stays a change.
+#[test]
+fn a_late_word_is_about_the_text_that_was_saved() {
+    let (rig, ()) = beside_silence("lost-text", b"abc\n", |host, tui, at| {
+        typed(tui, "x");
+        turns(host, tui);
+        unheard(host, tui, at, ":w<CR>");
+        typed(tui, "<Esc>x");
+        typed(tui, ":w other<CR>");
+        let shown = tui.frame(80, 24).unwrap().status;
+        let word = "not written: \"other\": the server does not answer";
+        assert!(shown.contains(word), "{shown}");
+        typed(tui, "<Esc>:<Esc>");
+        at.store(SPEAKS, Ordering::SeqCst);
+        turns(host, tui);
+        let shown = tui.frame(80, 24).unwrap();
+        assert!(shown.status.contains("[+]"), "{}", shown.status);
+        assert_eq!(shown.lines[0].trim(), "c");
+        assert!(!shown.status.contains("still finishing"));
+    });
+    assert_eq!(rig.disk("file"), b"bc\n");
+}
+
+/// The word on the save may never come.
+#[test]
+fn a_forced_quit_leaves_a_save_without_an_answer() {
+    beside_silence("lost-quit", b"abc\n", |host, tui, at| {
+        typed(tui, "x");
+        turns(host, tui);
+        unheard(host, tui, at, ":w<CR>");
+        typed(tui, ":w<CR>");
+        let shown = tui.frame(80, 24).unwrap().status;
+        assert!(shown.contains("still finishing"), "{shown}");
+        let begun = Instant::now();
+        let step = typed(tui, "<Esc>:q!<CR>");
+        assert_eq!(step, reovim_client_tui::Step::Quit(0));
+        assert!(begun.elapsed() < Duration::from_secs(1), "the quit waited");
+    });
+}
+
+#[test]
+fn a_late_word_leaves_a_newer_message_where_it_is() {
+    let (rig, ()) = beside_silence("lost-row", b"abc\n", |host, tui, at| {
+        typed(tui, "x");
+        turns(host, tui);
+        unheard(host, tui, at, ":w<CR>");
+        typed(tui, "<Esc>:nosuch<CR>");
+        at.store(SPEAKS, Ordering::SeqCst);
+        let end = Instant::now() + DISK_WAIT;
+        while tui.frame(80, 24).unwrap().status.contains("[+]") {
+            assert!(Instant::now() < end, "still changed");
+            turn(host, tui);
+        }
+        turns(host, tui);
+        let shown = tui.frame(80, 24).unwrap().lines.join("");
+        assert!(shown.contains("nosuch"), "{shown}");
+    });
+    assert_eq!(rig.disk("file"), b"bc\n");
+}
+
+#[test]
+fn lines_without_an_answer_are_followed_to_their_end() {
+    let (rig, ()) = beside_silence("lost-lines", b"a\nb\n", |host, tui, at| {
+        unheard(host, tui, at, ":1,1w!<CR>");
+        at.store(SPEAKS, Ordering::SeqCst);
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("file"), b"a\n");
+}
+
+/// The server makes the empty file later. It is this editor's own.
+#[test]
+fn a_new_file_without_an_answer_is_no_strangers() {
+    let (rig, ()) = beside_silence("lost-new", b"a\n", |host, tui, at| {
+        typed(tui, ":e fresh<CR>ihe<Esc>");
+        turns(host, tui);
+        at.store(GETS, Ordering::SeqCst);
+        typed(tui, ":w<CR>");
+        let shown = tui.frame(80, 24).unwrap().status;
+        let word = "not written: \"fresh\": the server does not answer";
+        assert!(shown.contains(word), "{shown}");
+        at.store(SPEAKS, Ordering::SeqCst);
+        turns(host, tui);
+        typed(tui, "<Esc>:w<CR>");
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("fresh"), b"he\n");
+}
+
+/// A copy gets its bytes only after the answer, so it is not written.
+#[test]
+fn a_copy_whose_start_has_no_answer_is_not_written() {
+    let (rig, ()) = beside_silence("lost-copy", b"abc\n", |host, tui, gets| {
+        typed(tui, "x");
+        gets.store(GETS, Ordering::SeqCst);
+        typed(tui, ":w other<CR>");
+        let shown = tui.frame(80, 24).unwrap().status;
+        let word = "not written: \"other\": the server does not answer";
+        assert!(shown.contains(word), "{shown}");
+        gets.store(SPEAKS, Ordering::SeqCst);
+        typed(tui, "<Esc>");
+        turns(host, tui);
+        typed(tui, ":w other<CR>");
+        written(host, tui);
+    });
+    assert_eq!(rig.disk("other"), b"bc\n");
 }
 
 /// The server is heard and falls silent at once, and speaks again only
@@ -655,3 +923,68 @@ fn a_copy_waits_for_the_edit_that_is_on_its_way() {
         late_as("silent-copy", b"xa\nb\nc\n", ":mount hex<CR>10l", "r6", save);
     assert_eq!(disk, b"ha\nb\nc\n");
 }
+
+/// A window on `other`, which is behind an edit of another Client and has
+/// one of its own. `file` is changed too.
+fn behind(host: &Host, tui: &mut Tui, server: &AtomicU8) {
+    typed(tui, ":w other<CR>");
+    written(host, tui);
+    typed(tui, "x:e other<CR>");
+    turns(host, tui);
+    server.store(SILENT, Ordering::SeqCst);
+    typed(tui, "rB");
+    server.store(PEERS, Ordering::SeqCst);
+    turns(host, tui);
+    let shown = tui.frame(80, 24).unwrap().status;
+    assert!(shown.contains("W12"), "{shown}");
+}
+
+/// No save of the window behind starts while another has no answer. The
+/// forced one asks for nothing then, and later goes over the edit that W12
+/// has told of.
+#[test]
+fn a_window_behind_saves_nothing_while_another_save_waits() {
+    let (rig, ()) = beside_silence("behind-save", b"abc\n", |host, tui, at| {
+        behind(host, tui, at);
+        unheard(host, tui, at, ":wa<CR>");
+        let waits = "The last save is still finishing";
+        for (save, word) in [
+            (":w", waits),
+            (":w!", waits),
+            (":wa", waits),
+            (":wa!", waits),
+            (":wq", waits),
+            (":wq!", waits),
+            (":q", "E37: No write since last change"),
+        ] {
+            let step = typed(tui, &format!("<Esc>{save}<CR>"));
+            assert_ne!(step, reovim_client_tui::Step::Quit(0), "{save}");
+            let shown = tui.frame(80, 24).unwrap();
+            assert!(shown.status.contains(word), "{save} {}", shown.status);
+            assert_eq!(shown.lines[0].trim(), "Bbc", "{save}");
+        }
+        at.store(SPEAKS, Ordering::SeqCst);
+        turns(host, tui);
+        let over = "written over edits elsewhere: u shows them";
+        for (keys, word, line) in [
+            ("", "W12: ", "Bbc"),
+            (":w<CR>", "W12: ", "Bbc"),
+            (":w!<CR>", over, "Bbc"),
+            ("u", "", "PEER abc"),
+        ] {
+            typed(tui, keys);
+            turns(host, tui);
+            let shown = tui.frame(80, 24).unwrap();
+            assert!(shown.status.contains(word), "{keys} {}", shown.status);
+            assert_eq!(shown.lines[0].trim(), line, "{keys}");
+        }
+    });
+    assert_eq!(rig.disk("file"), b"bc\n");
+    assert_eq!(rig.disk("other"), b"Bbc\n");
+}
+
+#[path = "forced_tests.rs"]
+mod forced;
+
+#[path = "upstream_tests.rs"]
+mod upstream;

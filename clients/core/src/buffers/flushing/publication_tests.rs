@@ -262,3 +262,27 @@ fn failed_newline_retirement_reaches_draft_status() {
     assert_eq!(draft.flush_status().error, "no space");
     assert_eq!(draft.bytes.as_slice(), b"a\n");
 }
+
+/// Another draft has all the room, and the server has these edits already.
+#[test]
+fn edits_on_their_way_are_kept_without_room_for_them() {
+    let draft = || {
+        super::super::history_turn::tests::candidate(history::Tree {
+            nodes: alloc::vec![],
+            head: 0,
+            published: 0,
+        })
+    };
+    let mut other = draft();
+    other.bytes = Rc::new(Vec::with_capacity(65 << 20));
+    let mut credit = Credit::default();
+    credit.retain(&Flush::new(&mut other).unwrap());
+    let mut sent = draft();
+    sent.bytes = Rc::new(b"ab".to_vec());
+    sent.pending.push(text::Edit { at: 0, len: 1, text: String::new() });
+    assert_eq!(freeze_draft(&mut sent, &mut credit), Err(Error::NoSpace));
+    freeze_as(&mut sent, &mut credit, false).unwrap();
+    assert_eq!(sent.pending.len(), 0);
+    let kept = sent.flush.unwrap();
+    assert_eq!((kept.edits.len(), kept.bytes.as_slice()), (1, &b"ab"[..]));
+}

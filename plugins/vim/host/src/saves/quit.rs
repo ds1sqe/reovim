@@ -111,7 +111,7 @@ impl Editor {
         Ok(())
     }
 
-    fn quit_after(&self, how: Quit) -> Result<(), Error> {
+    pub(super) fn quit_after(&self, how: Quit) -> Result<(), Error> {
         self.writing.borrow_mut().as_mut().ok_or(Error::Closed)?.quit =
             Some(how);
         Ok(())
@@ -127,6 +127,10 @@ impl Editor {
         }
         if self.save_awaited() {
             return self.quit_after(Quit::WriteAll(bang));
+        }
+        if self.writing.borrow().is_some() {
+            // Nobody knows yet whether that one is written.
+            return Ok(());
         }
         if self.guard_end(ctx, Quit::WriteAll(bang))? {
             return Ok(());
@@ -193,6 +197,11 @@ impl Editor {
         let name = self.write_name(ctx, &write);
         if !write.let_go && write.cancel(ctx) == Ok(true) {
             self.failed(ctx, &write, format!("{E212}: {SAVE_CANCELLED}"));
+            return self.take_failed(ctx);
+        }
+        if write.unheard.is_some() && self.unanswered(ctx) {
+            // That word may never come.
+            self.unwritten.borrow_mut().unsure.push(name);
             return self.take_failed(ctx);
         }
         let look = || status(ctx, write.held, write.content);
@@ -378,8 +387,8 @@ impl Writing {
 
     /// Whether the write is stopped with the original file kept whole.
     pub(super) fn cancel(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.start.is_some() {
-            return Ok(true);
+        if let Some(later) = &self.start {
+            return Ok(!later.sent);
         }
         // Named copies are fed and sealed here. Only the Buffer knows
         // whether its own stream has reached the seal.

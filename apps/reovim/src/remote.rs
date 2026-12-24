@@ -24,7 +24,7 @@ pub const SILENT: &str = "The server does not answer. Ctrl-C twice leaves.";
 /// The row while the Server waits for the editor that has the answer.
 const PENDING: &str = "Waiting for another editor. Ctrl-C twice leaves.";
 /// The row while the Server has not heard that the last link ended.
-const REJOINING: &str = "Reconnecting to the server. Ctrl-C twice leaves.";
+pub const REJOINING: &str = "Reconnecting to the server. Ctrl-C twice leaves.";
 
 /// Whether Ctrl-C ended a wait for an answer.
 static LEFT: AtomicBool = AtomicBool::new(false);

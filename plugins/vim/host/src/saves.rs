@@ -22,6 +22,7 @@ use landed::Others;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
+pub use starting::repeatable;
 use starting::{Begun, Later, start_source};
 pub use stop::{SILENT, Unwritten};
 
@@ -83,7 +84,8 @@ const CHANGED: &str = concat!(
 #[derive(Clone, Copy)]
 pub enum Content {
     Buffer(Rd),
-    Partial,
+    /// Lines over the file of this draft.
+    Partial(Rd),
     Bytes(Rd),
     New(bool),
 }
@@ -108,6 +110,8 @@ pub struct Writing {
     pub(super) global: bool,
     /// Ctrl-C ended the wait. Only the result is still to come.
     let_go: bool,
+    /// What the row said when the server had it and did not answer.
+    unheard: Option<String>,
     /// A forced quit gave up the changes after this write, up to here.
     /// They go once it has ended.
     given: Option<u64>,
@@ -263,9 +267,8 @@ impl Editor {
         {
             return self.finish_quit(ctx, Quit::Write);
         }
-        if self.save(ctx, path, bang)? {
-            self.writing.borrow_mut().as_mut().ok_or(Error::Closed)?.quit =
-                Some(Quit::Write);
+        if self.save(ctx, path, bang)? && self.save_awaited() {
+            self.quit_after(Quit::Write)?;
         }
         Ok(())
     }
@@ -398,7 +401,7 @@ impl Editor {
             return self.begin(
                 ctx,
                 start,
-                Content::Partial,
+                Content::Partial(stay.draft),
                 Some(target),
                 None,
             );
@@ -478,13 +481,18 @@ impl Editor {
                 return Err(error);
             }
         };
+        let mut unheard = false;
         if matches!(content, Content::Buffer(_)) {
             let captured: publish::Status =
                 decode(&ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?)?;
-            self.draining.set(self.draining.get() || captured.revision == 0);
+            unheard = captured.revision == 0;
+            self.draining.set(self.draining.get() || unheard);
         }
         let begun = Begun { job, held, copy: None };
         self.track(ctx, Ok(begun), content, target, made);
+        if unheard && self.unanswered(ctx) {
+            return self.start_unheard(ctx);
+        }
         Ok(true)
     }
 
@@ -517,6 +525,7 @@ impl Editor {
             quit: None,
             global: false,
             let_go: false,
+            unheard: None,
             given: None,
             others,
         }));
@@ -680,7 +689,7 @@ impl Editor {
         self.kept_landed(&write);
         let row = self.over_row(ctx, &mut write);
         let made = write.made.as_deref().unwrap_or(&directory);
-        self.written(row, made, &partial);
+        self.written(ctx, &write, row, made, &partial);
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
@@ -957,7 +966,7 @@ fn status(
     let bytes = bytes?;
     match content {
         Content::Bytes(_) | Content::New(_) => decode(&bytes),
-        Content::Buffer(_) | Content::Partial => {
+        Content::Buffer(_) | Content::Partial(_) => {
             let status: publish::Status = decode(&bytes)?;
             Ok(store::Status {
                 done: status.done,

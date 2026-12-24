@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reovim_client::Fault;
 
-use crate::remote::{LONG, SILENT, leave};
+use crate::remote::{LONG, REJOINING, SILENT, leave};
 
 use super::{Editor, Fail, Frame, Host, Serve, input::stops, term, wake};
 
@@ -154,8 +154,11 @@ impl Said {
         if !self.told {
             self.stops = 0;
         }
-        let word = || (silent && read).then(|| SILENT.into());
-        let word = fault.map(fault_text).or_else(word);
+        let word = match fault {
+            Some(Fault::Carrier) if self.told => Some(REJOINING.into()),
+            Some(fault) => Some(fault_text(fault)),
+            None => (silent && read).then(|| SILENT.into()),
+        };
         let changed = word != self.word;
         self.word = word;
         changed

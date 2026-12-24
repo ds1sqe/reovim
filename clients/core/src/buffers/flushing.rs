@@ -20,6 +20,7 @@ mod carry;
 mod compose;
 mod credit;
 pub(super) use credit::Credit;
+use credit::charge;
 #[cfg(test)]
 #[path = "flushing/publication_tests.rs"]
 mod publication_tests;
@@ -890,6 +891,16 @@ fn freeze_draft(draft: &mut Draft, credit: &mut Credit) -> Result<bool, Error> {
         draft.freeze = Freeze::Waiting;
         return Err(Error::NoSpace);
     };
+    freeze_as(draft, credit, late)?;
+    Ok(true)
+}
+
+/// The batch of all edits not frozen yet, `late` without a text.
+fn freeze_as(
+    draft: &mut Draft,
+    credit: &mut Credit,
+    late: bool,
+) -> Result<(), Error> {
     let mut flush = Box::new(Flush::new(draft)?);
     if late {
         flush.bytes = Rc::default();
@@ -903,24 +914,7 @@ fn freeze_draft(draft: &mut Draft, credit: &mut Credit) -> Result<bool, Error> {
     }
     draft.freeze = Freeze::Idle;
     draft.flush_error = None;
-    Ok(true)
-}
-
-fn charge(draft: &Draft) -> Result<usize, Error> {
-    let mut bytes = core::mem::size_of::<Flush>() + 65_536;
-    if let Some(working) = &draft.working {
-        bytes = bytes.checked_add(working.credit()?).ok_or(Error::NoSpace)?;
-    }
-    for edit in &draft.pending {
-        let held = core::mem::size_of::<text::Edit>() + edit.text.len();
-        bytes = bytes.checked_add(held).ok_or(Error::NoSpace)?;
-    }
-    for node in &draft.base()?.nodes {
-        let held =
-            2 * (core::mem::size_of::<history::Node>() + node.label.len());
-        bytes = bytes.checked_add(held).ok_or(Error::NoSpace)?;
-    }
-    Ok(bytes)
+    Ok(())
 }
 
 fn ready(

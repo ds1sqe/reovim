@@ -3,6 +3,7 @@ use super::{
     Calls, E13, E212, Editor, Error, Flags, Rd, Rights, as_given, ops,
 };
 use crate::climbing::refusal;
+use crate::saves::repeatable;
 use alloc::{format, string::String, vec::Vec};
 use reovim_fs_api::entry;
 use reovim_sdk::{cell, decode, encode, walk::ROOT};
@@ -110,8 +111,17 @@ impl Editor {
             .inspect_err(|line| self.fails(line))
             .ok()?;
         let mut result = made(ctx, parent.dir, "create", name);
-        if result == Err(Error::Stale) && bang {
-            result = ops::lookup(ctx, parent.dir, name);
+        if result == Err(Error::Cancelled) {
+            let made = Some((parent.dir, String::from(name)));
+            self.unwritten.borrow_mut().made = made;
+            // The text was not sent, so it is not written.
+            result = Err(Error::Busy);
+        }
+        if result == Err(Error::Stale)
+            && let Ok(rd) = ops::lookup(ctx, parent.dir, name)
+            && (bang || self.made_empty(ctx, rd))
+        {
+            result = Ok(rd);
         }
         match result {
             Ok(rd) => return Some((rd, parent.first)),
@@ -153,6 +163,17 @@ impl Editor {
         }
     }
 
+    /// Whether `rd` is the empty file that an earlier `:w` of this editor
+    /// made without an answer. One that has text is another one's by now.
+    fn made_empty(&self, ctx: &dyn Calls, rd: Rd) -> bool {
+        let Some(made) = self.unwritten.borrow().made.clone() else {
+            return false;
+        };
+        let name = ops::info(ctx, rd).ok().and_then(|info| info.name);
+        let at = ops::parent(ctx, rd).ok().zip(name);
+        at == Some(made) && ops::bytes(ctx, rd).is_ok_and(|b| b.is_empty())
+    }
+
     fn destination(
         &self,
         ctx: &dyn Calls,
@@ -183,7 +204,8 @@ impl Editor {
             return Ok(None);
         }
         let dest = match target {
-            Some(target) => bang.then_some(Destination::Existing(target.rd)),
+            Some(Target { rd, .. }) => (bang || self.made_empty(ctx, rd))
+                .then_some(Destination::Existing(rd)),
             None => Some(Destination::Missing(bang)),
         };
         if dest.is_none() {
@@ -372,7 +394,8 @@ impl Parent {
         let path =
             if parent.is_empty() { path } else { format!("/{parent}{path}") };
         self.dir = made(ctx, self.dir, "mkdir", name).map_err(|error| {
-            let cause = match error {
+            let cause = match repeatable(error) {
+                Error::Busy => return write_error(Error::Busy),
                 Error::Denied => reovim_fs_api::MKDIR_DENIED,
                 Error::Stale => reovim_fs_api::MKDIR_TAKEN,
                 _ => reovim_fs_api::MKDIR_FAILED,

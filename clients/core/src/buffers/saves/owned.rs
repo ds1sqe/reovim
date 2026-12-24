@@ -154,30 +154,44 @@ impl Buffers {
         save.turn = Some(Box::new(turn));
     }
 
-    /// Go on with the server's job `remote`, which has no handle yet.
-    pub(super) fn follow_save(
+    /// Ask the server for the job now. A server that says nothing for too
+    /// long has the request, and the turns of the poll take its answer.
+    pub(super) fn capture_followed(
         &self,
-        job: Rd,
+        ctx: &dyn Calls,
         (draft, target): (Rd, Option<Rd>),
         revision: u64,
-        remote: Rd,
-    ) {
-        let mut turn = Turn::new(0, Check::No);
-        turn.revision = revision;
-        turn.remote = Some(remote);
-        turn.stage = Stage::Open;
-        let status = running(revision);
-        self.state.borrow_mut().nodes.insert(
-            job,
-            Node::Save(Save {
-                draft,
-                target,
-                held: None,
-                status,
-                turn: Some(Box::new(turn)),
-                closed: false,
-            }),
-        );
+        check: Check,
+    ) -> Result<Rd, Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if !host.speaks() {
+            return Err(Error::Busy);
+        }
+        let generation = self.on(draft, |draft| draft.generation)?;
+        let mut turn = Box::new(Turn::new(generation, check));
+        (turn.revision, turn.stage) = (revision, Stage::Capture);
+        let op = self.save_operation(draft, target, &turn)?;
+        let id = match host.draft_request(op) {
+            Err(Error::Busy) => {
+                return self.start_owned_save(ctx, draft, target, check);
+            }
+            asked => asked?,
+        };
+        let job = self.owned_job(ctx, draft, target)?;
+        let mut taken = Ok(());
+        match host.awaited(|| host.draft_completion(id)) {
+            Some(receipt) => {
+                taken = self.accept_save_reply(ctx, job, &mut turn, receipt);
+            }
+            None => turn.request = Some(id),
+        }
+        if taken.is_err() || matches!(turn.stage, Stage::Done) {
+            self.state.borrow_mut().nodes.remove(&job);
+            ctx.unregister(job)?;
+            return taken.map(|()| Rd::NONE);
+        }
+        self.return_save_turn(ctx, job, turn, false);
+        Ok(job)
     }
 
     pub(super) fn start_owned_save(
@@ -189,23 +203,28 @@ impl Buffers {
     ) -> Result<Rd, Error> {
         self.freeze_owned(ctx, draft)?;
         let generation = self.on(draft, |draft| draft.generation)?;
+        let job = self.owned_job(ctx, draft, target)?;
+        let turn = Box::new(Turn::new(generation, check));
+        self.return_save_turn(ctx, job, turn, false);
+        Ok(job)
+    }
+
+    /// A save that the server has not captured yet.
+    fn owned_job(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        target: Option<Rd>,
+    ) -> Result<Rd, Error> {
         let job = self.save_job(ctx)?;
         if let Err(error) = ctx.report(job, Flags::READ, &[]) {
             let _ = ctx.unregister(job);
             return Err(error);
         }
-        let status = running(0);
-        self.state.borrow_mut().nodes.insert(
-            job,
-            Node::Save(Save {
-                draft,
-                target,
-                held: None,
-                status,
-                turn: Some(Box::new(Turn::new(generation, check))),
-                closed: false,
-            }),
-        );
+        let (status, turn) = (running(0), None);
+        let save =
+            Save { draft, target, held: None, status, turn, closed: false };
+        self.state.borrow_mut().nodes.insert(job, Node::Save(save));
         Ok(job)
     }
 

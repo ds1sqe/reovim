@@ -9,6 +9,7 @@ mod bound;
 mod numbers;
 mod older;
 mod refused;
+mod room;
 mod step;
 
 fn check(it: &Drafts, draft: Draft, head: u64, published: u64) {

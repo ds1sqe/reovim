@@ -1,3 +1,8 @@
+use reovim_kernel_interface::{
+    Decl, DriverId, Error, Flags, Handle, Hash, Kind, Op, Out, Outcome, Rd,
+    Reply, Rights, Token,
+};
+
 #[test]
 fn pinned_save_names_the_attribute_and_how_to_save_the_edit() {
     use reovim_fs_api::{KEEP_GROUP, KEEP_MODE, KEEP_OWNER};
@@ -109,4 +114,111 @@ fn what_a_write_goes_over_is_asked_again() {
         };
         assert_eq!(editor.found(&host.own(), ask), Ok(found), "{first:?}");
     }
+    for error in [super::Error::Busy, super::Error::Cancelled] {
+        let ask = || Err::<Option<u64>, _>(error);
+        let found = editor.found(&host.own(), ask);
+        assert_eq!(found, Err(super::Error::Busy), "the server speaks again");
+    }
+}
+
+/// Calls that give up `left` asks of one method, and then answer.
+struct GivesUp<'a> {
+    calls: &'a dyn super::Calls,
+    ask: (Hash, u16),
+    left: core::cell::Cell<u8>,
+}
+
+impl super::Calls for GivesUp<'_> {
+    fn register(
+        &self,
+        driver: DriverId,
+        parent: Rd,
+        name: Option<&str>,
+    ) -> Result<Rd, Error> {
+        self.calls.register(driver, parent, name)
+    }
+    fn name(&self, rd: Rd, name: Option<&str>) -> Result<(), Error> {
+        self.calls.name(rd, name)
+    }
+    fn report(&self, rd: Rd, flags: Flags, apis: &[Decl]) -> Result<(), Error> {
+        self.calls.report(rd, flags, apis)
+    }
+    fn unregister(&self, rd: Rd) -> Result<(), Error> {
+        self.calls.unregister(rd)
+    }
+    fn changed(&self, rd: Rd, kind: Kind) -> Result<(), Error> {
+        self.calls.changed(rd, kind)
+    }
+    fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
+        self.calls.done(token, outcome)
+    }
+    fn open(&self, rd: Rd, rights: Rights) -> Result<Handle, Error> {
+        self.calls.open(rd, rights)
+    }
+    fn submit(&self, op: Op) -> Reply<Out> {
+        if let Op::Call { api, method, .. } = &op
+            && (*api, *method) == self.ask
+            && let Some(left) = self.left.get().checked_sub(1)
+        {
+            self.left.set(left);
+            return Reply::err(Error::Cancelled);
+        }
+        self.calls.submit(op)
+    }
+}
+
+/// The asks `ask` are given up and the server answers from then on. No
+/// write goes over what `change` made, and the next one tells of it.
+fn asked_in_vain(
+    name: &str,
+    asks: &[((Hash, u16), u8, Error)],
+    change: impl Fn(&reovim_rig::Rig),
+    row: &str,
+) {
+    let (rig, editor, host, mut tui) = crate::macro_queue_tests::scene(name);
+    reovim_rig::typed(&mut tui, "rZ");
+    change(&rig);
+    let theirs = rig.disk("a");
+    let ctx = host.own();
+    for &(ask, left, error) in asks {
+        let calls = GivesUp { calls: &ctx, ask, left: left.into() };
+        assert_eq!(editor.save(&calls, "", true), Err(error));
+        assert_eq!(calls.left.get(), 0, "each ask was given up");
+        assert!(editor.writing.borrow().is_none(), "a save began");
+        assert_eq!(rig.disk("a"), theirs);
+    }
+    assert_eq!(editor.save(&ctx, "", true), Ok(false));
+    assert!(editor.message().contains(row), "{}", editor.message());
+    assert_eq!(rig.disk("a"), theirs);
+    reovim_rig::typed(&mut tui, ":w!<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(rig.disk("a"), b"Zbc\n", "{row} was told");
+}
+
+#[test]
+fn a_change_on_the_disk_asked_for_in_vain_is_not_written_over() {
+    let asks = [((reovim_client_api::outside::hash(), 0), 2, Error::Busy)];
+    let change = |rig: &reovim_rig::Rig| rig.file("a", b"theirs\n");
+    asked_in_vain("vain-disk", &asks, change, "changed since reading it");
+}
+
+/// The last ask is for the advice of W12, which then is on no row.
+#[test]
+fn an_edit_elsewhere_asked_for_in_vain_is_not_written_over() {
+    use reovim_text_api::{history, open, text};
+    let asks = [
+        ((history::hash(), 4), 2, Error::Busy),
+        ((reovim_client_api::outside::hash(), 5), 1, Error::Cancelled),
+    ];
+    let change = |rig: &reovim_rig::Rig| {
+        let mut peer = rig.client();
+        let source = peer.resolve("/module/fs/root/a").unwrap();
+        let opener = peer.resolve("/module/text/open").unwrap();
+        let h = peer.open(opener, Rights::WRITE).unwrap();
+        let buffer = open::Call(peer.tree(), h).open(source).unwrap();
+        let h = peer.open(buffer, Rights::WRITE).unwrap();
+        let edit = text::Edit { at: 0, len: 0, text: "PEER ".into() };
+        text::Call(peer.tree(), h).replace(edit).unwrap();
+    };
+    asked_in_vain("vain-edit", &asks, change, "W12: ");
 }

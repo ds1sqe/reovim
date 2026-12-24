@@ -7,7 +7,7 @@ use std::rc::Rc;
 use reovim_client::{Calls, Carrier, Client, Fault, Host, ROOT};
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_kernel_interface::{
-    Error, Handle, Kind, Op, Out, Rd, Reply, Rights, Token,
+    Error, Handle, Hash, Kind, Op, Out, Rd, Reply, Rights, Token,
 };
 use reovim_sdk::{cell, ops};
 
@@ -35,6 +35,7 @@ struct Server {
     /// When another Client answers what the server passes on to it.
     passed: Cell<u64>,
     asks: Cell<u64>,
+    calls: Cell<usize>,
 }
 
 struct Link {
@@ -72,6 +73,10 @@ impl Link {
             Op::Lookup { name, .. } if name == "self" => Out::Rd(Rd(5)),
             Op::Lookup { rd: SYS, name } if name == "log" => Out::Rd(LOG),
             Op::Open { .. } => Out::Handle(Handle(9)),
+            Op::Call { .. } => {
+                self.server.calls.set(self.server.calls.get() + 1);
+                Out::Bytes(vec![7])
+            }
             Op::Write { bytes, .. } => {
                 let len = u32::try_from(bytes.len()).unwrap();
                 self.server.log.borrow_mut().push(bytes);
@@ -131,6 +136,12 @@ fn editor() -> (Host, Rc<Server>) {
     let host = Host::over(client, now);
     host.bound_waits();
     (host, server)
+}
+
+fn turns(host: &Host) {
+    for _ in 0..20 {
+        host.poll_owned();
+    }
 }
 
 fn put(host: &Host, line: &str) -> Result<(), Error> {
@@ -319,4 +330,49 @@ fn many_slow_asks_in_one_turn_leave_the_silence_noticed() {
     assert_eq!(refused, Err(Error::Busy));
     assert!((50..=60).contains(&took), "{took}");
     assert!(answers.iter().all(|a| *a == Err(Error::Gone)), "{answers:?}");
+}
+
+/// Nobody may ask it again, as it is done there once it arrives.
+#[test]
+fn a_change_a_silent_server_got_is_given_up_and_not_called_busy() {
+    let (host, server) = editor();
+    let h = host.own().open(SYS, Rights::WRITE).unwrap();
+    server.silent.set(true);
+    let call = Op::Call { h, api: Hash(1), method: 0, input: vec![] };
+    let (lost, took) = timed(|| host.own().submit(call.clone()));
+    assert_eq!(lost, Reply::Ready(Err(Error::Cancelled)));
+    assert!((50..=60).contains(&took), "{took}");
+    // Now it is known to be silent, and nothing is sent.
+    let (refused, _) = timed(|| host.own().submit(call));
+    assert_eq!(refused, Reply::Ready(Err(Error::Busy)));
+    server.silent.set(false);
+    turns(&host);
+    assert_eq!(server.calls.get(), 1);
+}
+
+#[test]
+fn a_write_asked_again_gets_the_answer_to_the_first() {
+    let (host, server) = editor();
+    let h = host.own().open(SYS, Rights::WRITE).unwrap();
+    let write = |at, bytes: &[u8]| {
+        host.own().submit(Op::Write { h, at, bytes: bytes.into() })
+    };
+    server.silent.set(true);
+    assert_eq!(write(0, b"ab"), Reply::Ready(Err(Error::Busy)));
+    assert_eq!(write(0, b"ab"), Reply::Ready(Err(Error::Busy)));
+    server.silent.set(false);
+    turns(&host);
+    assert_eq!(write(0, b"ab"), Reply::Ready(Ok(Out::Len(2))));
+    assert_eq!(server.log.borrow().len(), 1);
+    assert_eq!(write(2, b"ab"), Reply::Ready(Ok(Out::Len(2))));
+    assert_eq!(server.log.borrow().len(), 2);
+
+    // Behind another write the same one is a new one.
+    server.silent.set(true);
+    assert_eq!(write(0, b"ab"), Reply::Ready(Err(Error::Busy)));
+    server.silent.set(false);
+    turns(&host);
+    assert_eq!(write(0, b"cd"), Reply::Ready(Ok(Out::Len(2))));
+    assert_eq!(write(0, b"ab"), Reply::Ready(Ok(Out::Len(2))));
+    assert_eq!(server.log.borrow()[2..], [b"ab", b"cd", b"ab"]);
 }

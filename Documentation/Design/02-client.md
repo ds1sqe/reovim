@@ -170,14 +170,17 @@ the domain owner supplies readback; cancellation promises no rollback.
 
 An attached editor does not wait long for its Server. It asks for events in
 the background, and while nothing at all has come back for 60 ms every other
-ask answers `Busy` at once; one that only reads and is on its way then is given
-up, and an edit or a log line goes on without its answer. Any other ask that
-changes something there is waited for. Keys and frames go on with what is
-known: the draft, names found before, the decorations drawn last. Edits, log
-lines and closed handles are kept and sent when the Server speaks again; the
-Client then gets one `Overflow`, so what was drawn without is read and drawn
-again. A save says that its file is not written and that the Server does not
-answer, and the editor stays.
+ask answers `Busy` at once. One that is on its way then is given up, and an
+edit or a log line goes on without its answer. `Busy` says that the ask may be
+made again. A call that changes something may be done at the Server, so it
+answers `Cancelled` and is not sent twice: asked again on its handle it gets the
+answer to the first. Keys and frames go on with what is known: the draft, names
+found before, the decorations drawn last. Edits, log lines and closed handles
+are kept and sent when the Server speaks again; the Client then gets one
+`Overflow`, so what was drawn without is read and drawn again. A save says that its file is not written and that the Server does not
+answer, and the editor stays. Where the Server got the save and did not answer,
+it says that this is not known yet. The save goes on when the word comes, and
+its end is told then.
 
 A command that a person asked for, such as `:w`, `:e` or a picker's choice,
 waits up to two seconds for the Server before it is refused and has to be typed

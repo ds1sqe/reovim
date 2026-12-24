@@ -204,12 +204,14 @@ impl Editor {
             let path = path.unwrap_or_default();
             report.record((&path, item.draft), &checked, place);
         }
+        // Without its words on the row nothing was told.
+        let listing = listing?;
         if let Some(draft) = report.told {
             let _ = self.tells(ctx, draft);
             self.told_now(ctx, draft);
         }
         let message = report.warning.unwrap_or(report.message);
-        match listing? {
+        match listing {
             Some(error) if message.is_empty() => Ok(error),
             Some(error) => Ok(format!("{error}; {message}")),
             None => Ok(message),
@@ -251,7 +253,6 @@ impl Editor {
         if self.greeting.borrow().is_some() {
             return Ok(());
         }
-        self.told_behind(ctx, rd);
         // `:e!` typed now would be for another file.
         let elsewhere = self.passing.get() || matches!(place, Place::Other);
         let warning = if elsewhere {
@@ -265,6 +266,7 @@ impl Editor {
             self.publish_notice(ctx, 3, &warning)?;
         }
         self.greeting.replace(Some(warning));
+        self.told_behind(ctx, rd);
         Ok(())
     }
 
@@ -338,7 +340,6 @@ impl Editor {
         if self.lost(ctx, draft)? {
             return self.lost_line(ctx, draft, here);
         }
-        self.told_behind(ctx, draft);
         let advice = match self.mounted_file(draft) {
             // An edit of the view's own cannot be kept, and is not lost
             // without a word.
@@ -358,6 +359,8 @@ impl Editor {
         } else {
             format!(": {}", self.file_name(ctx, draft))
         };
+        // Last: a warning that failed told of nothing.
+        self.told_behind(ctx, draft);
         Ok(format!("W12: changed in another Client{disk}. {advice}{name}"))
     }
 

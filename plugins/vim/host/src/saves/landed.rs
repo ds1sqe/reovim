@@ -45,6 +45,19 @@ impl Others {
     }
 }
 
+/// The draft whose own file a write of `content` goes to.
+pub(super) const fn draft_of(
+    target: Option<Rd>,
+    content: Content,
+) -> Option<Rd> {
+    match (target, content) {
+        (None, Content::Buffer(draft)) | (_, Content::Partial(draft)) => {
+            Some(draft)
+        }
+        _ => None,
+    }
+}
+
 impl Editor {
     /// What a write of `content` that begins now does with them. One to
     /// another `target` leaves the text in the file.
@@ -54,12 +67,7 @@ impl Editor {
         content: Content,
         target: Option<Rd>,
     ) -> Others {
-        let draft = match (target, content) {
-            (None, Content::Buffer(draft)) => Some(draft),
-            // Some lines in place of the whole file.
-            (_, Content::Partial) => self.stay().ok().map(|stay| stay.draft),
-            _ => None,
-        };
+        let draft = draft_of(target, content);
         let kept = &self.unwritten.borrow().kept;
         let edit = draft.and_then(|draft| Some((draft, *kept.get(&draft)?)));
         edit.map_or_else(
@@ -151,7 +159,14 @@ impl Editor {
         "written"
     }
 
-    pub(super) fn written(&self, row: &str, directory: &str, partial: &str) {
+    pub(super) fn written(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+        row: &str,
+        directory: &str,
+        partial: &str,
+    ) {
         // A later ordinary write in :wa must not hide the directory.
         let mut state = self.save_state.borrow_mut();
         let path = if directory.is_empty() {
@@ -164,7 +179,7 @@ impl Editor {
         }
         drop(state);
         if path.is_empty() && partial.is_empty() {
-            self.says(row);
+            self.landed(ctx, write, row);
             return;
         }
         let mut message = String::from(row);
@@ -177,6 +192,6 @@ impl Editor {
                 " (could not remove an earlier partial copy {partial})"
             );
         }
-        self.says(&one_line(&message));
+        self.landed(ctx, write, &one_line(&message));
     }
 }

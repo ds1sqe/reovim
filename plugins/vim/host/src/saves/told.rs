@@ -7,7 +7,8 @@ use reovim_client_api::outside;
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::{ops, store::version};
 
-use super::{Content, Overwrite, file_error, landed::Others};
+use super::landed::{Others, draft_of};
+use super::{Content, Overwrite, file_error};
 use crate::reload::Place;
 use crate::{Editor, Handle, Stay, changes, draft_source, peers::over, theirs};
 
@@ -49,9 +50,10 @@ fn changed(
 }
 
 impl Editor {
-    /// What `ask` finds, and nothing where it cannot be known. But where
-    /// the server does not answer there may be something to tell, so no
-    /// write goes over it unasked: that is `Busy`.
+    /// What `ask` finds, and nothing where it cannot be read. An ask that
+    /// was given up twice found nothing out, also where the server speaks
+    /// again by now. There may be something to tell, so no write goes over
+    /// it unasked: that is `Busy`.
     pub(super) fn found<T>(
         &self,
         ctx: &dyn Calls,
@@ -64,7 +66,7 @@ impl Editor {
         if given_up(&found) && !self.unanswered(ctx) {
             found = ask();
         }
-        if given_up(&found) && self.unanswered(ctx) {
+        if given_up(&found) {
             return Err(Error::Busy);
         }
         Ok(found.ok().flatten())
@@ -273,7 +275,7 @@ impl Editor {
         cause: &str,
     ) {
         if cause == reovim_text_api::SOURCE_CHANGED
-            && let (None, Content::Buffer(draft)) = (target, content)
+            && let Some(draft) = draft_of(target, content)
         {
             // Not told where the server is silent: `!` asks once more.
             let _ = self.tells(ctx, draft);
