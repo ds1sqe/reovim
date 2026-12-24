@@ -2512,7 +2512,9 @@ for ((i = 0; i < 200; i++)); do
     [[ -S "$socket" ]] && break
     sleep 0.01
 done
-# Corrupt a blocking reply after startup, by smoke-relay.py.
+# Corrupt a reply after startup, by smoke-relay.py. An editor at rest asks
+# for no Info and no undo, so a scene presses keys for one after `garble` is
+# there: `:e` asks for an Info. A viewer asks all the time.
 start_relay() {
     local name="$1" proxy="$DIR/run/$1.sock" i
     local role="${2:-tui}" target="${3:-$1}"
@@ -2536,6 +2538,7 @@ finish_relay() {
 start_relay recovery
 check_kind_preset "$socket"
 touch "$DIR/garble"
+keys recovery ':e' Enter
 notice='Info: invalid server reply, reconnected'
 shown recovery "$notice" bottom
 errors="$("$BIN" cli --socket "$socket" dmesg -l err)"
@@ -2611,6 +2614,7 @@ finish_relay
 
 start_relay twice
 touch "$DIR/garble"
+keys twice ':e' Enter
 ended twice
 [[ "$ENDED" == 1 ]] || fail "bad reconnect exited $ENDED"
 shown twice 'Info: invalid server reply, link gone'
