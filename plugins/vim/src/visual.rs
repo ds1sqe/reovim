@@ -608,6 +608,10 @@ impl Vim {
         remember: bool,
         n: usize,
     ) -> Effect {
+        if !self.room(register.size(n, kind), n) {
+            self.take_visual();
+            return Effect::Moved;
+        }
         let register = register.times(n, kind);
         if kind == Visual::Block {
             return self.paste_over_block(register, remember, n);

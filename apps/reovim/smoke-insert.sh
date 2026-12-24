@@ -21,13 +21,13 @@ printf '    abc\nnext\n' > "$DIR/replace.txt"
 printf -v LONG 'q%.0s' {1..260}
 start replace "$DIR" "$BIN replace.txt"
 editing replace replace.txt
-keys replace "\$400R$LONG" Enter Escape
-shown replace 'E: Replace count exceeds replay budget' bottom
+keys replace "\$9999999999R$LONG" Enter Escape
+shown replace 'E: count too large: the change is over 15 MiB' bottom
 keys replace ':wq' Enter
 ended_saving replace
-[[ "$ENDED" == 0 ]] || fail "a Replace over the budget ended the editor"
+[[ "$ENDED" == 0 ]] || fail "a Replace over the limit ended the editor"
 printf '    ab%s\n\nnext\n' "$LONG" | cmp - "$DIR/replace.txt" \
-    || fail "a Replace over the budget wrote text that was not shown"
+    || fail "a Replace over the limit wrote text that was not shown"
 
 # A macro over whole lines runs on each of them, one step of undo.
 printf 'one\ntwo\nthree\nfour\n' > "$DIR/lines.txt"
@@ -45,3 +45,22 @@ ended lines
 [[ "$ENDED" == 0 ]] || fail "a macro over lines ended the editor"
 printf 'e!!\nwo!\nhree!\nour!\n' | cmp - "$DIR/lines.txt" \
     || fail "a macro over lines changed the text wrongly"
+
+# A count that asks for more than one change may hold is refused: the
+# editor stays, and so does what was typed before it.
+printf 'one\ntwo\n' > "$DIR/repeated.txt"
+start repeated "$DIR" "$BIN repeated.txt"
+editing repeated repeated.txt
+keys repeated i kept Escape y y 9999999999p
+shown repeated 'E: count too large: the change is over 15 MiB' bottom
+keys repeated v
+shown repeated 'VISUAL' bottom
+keys repeated 9999999999p
+shown repeated 'E: count too large: the change is over 15 MiB' bottom
+keys repeated 0 2 p ':w' Enter
+saved repeated
+keys repeated ':q' Enter
+ended repeated
+[[ "$ENDED" == 0 ]] || fail "a huge count ended the editor"
+printf 'keptone\nkeptone\nkeptone\ntwo\n' | cmp - "$DIR/repeated.txt" \
+    || fail "a huge count changed the text"

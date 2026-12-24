@@ -110,6 +110,26 @@ fn more_lines_than_a_call_takes_change_across_a_large_file() {
     lands("substitute-many", &old, ":%s/^one/three/<CR>", &new);
 }
 
+/// Larger than one edit of a call, and still one change.
+#[test]
+fn a_shift_and_a_put_of_a_whole_file_land_whole() {
+    let old = "a line of some words\n".repeat(70_000);
+    lands("whole-shift", &old, "gg>G", &old.replace("a line", "\ta line"));
+    let (first, rest) = old.split_at(21);
+    let new = format!("{first}{old}{rest}");
+    lands("whole-put", &old, "yGp", &new);
+}
+
+/// The most a count puts in is one step with the text typed before it.
+#[test]
+fn the_largest_counted_insert_is_undone_in_one_step() {
+    let lines = "abc\n".repeat(CHANGE / 4);
+    let keys = format!("{}iabc<CR><Esc>", CHANGE / 4);
+    lands("count-most", "one\n", &keys, &format!("{lines}one\n"));
+    let keys = format!("{}oabc<Esc>", CHANGE / 4);
+    lands("lines-most", "one\n", &keys, &format!("one\n{lines}"));
+}
+
 /// `keys` make `new` of `old`: on the screen, in the file, and through
 /// undo and redo, with no state between the two.
 fn lands(name: &str, old: &str, keys: &str, new: &str) {

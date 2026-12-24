@@ -54,6 +54,22 @@ pub struct Trial {
     last: Option<Vec<Key>>,
     /// The block insert that ends with this change.
     pub block: Option<BlockInsert>,
+    /// A count asked for the text it puts in.
+    counted: bool,
+    /// The bytes a counted insert put in before this change, which is of
+    /// the same undo step.
+    pub held: usize,
+    /// It would be over `CHANGE`, and was not made.
+    over: bool,
+}
+
+/// Where a change under way stood, for what follows to be taken back.
+#[derive(Clone, Copy, Debug)]
+pub struct Stood {
+    swapped: usize,
+    pub cursor: usize,
+    indent: usize,
+    joining: bool,
 }
 
 /// What stood before a block insert, given back when its last part, the
@@ -72,6 +88,11 @@ pub struct Before {
 impl Trial {
     pub fn takes(&mut self, name: Option<char>, taken: Register, took: Took) {
         self.taken.push((name, taken, took));
+    }
+
+    /// The bytes the change under way put in.
+    pub fn put(&self) -> usize {
+        self.swapped.iter().map(|(_, len, _)| len).sum()
     }
 }
 
@@ -104,6 +125,12 @@ pub fn cuts(edits: &[Edit]) -> Option<Vec<usize>> {
     (size <= CHANGE).then_some(cuts)
 }
 
+/// Why a change over the limit is refused, `counted` or not.
+pub fn too_large(counted: bool) -> String {
+    let count = if counted { "count too large: " } else { "" };
+    alloc::format!("E: {count}the change is over {} MiB", CHANGE >> 20)
+}
+
 impl Vim {
     /// `text` in place of the `len` bytes at `at`: the one door a change
     /// reaches the text through, so that it can be taken back.
@@ -113,7 +140,53 @@ impl Vim {
         }
         let old = String::from(&self.buffer_state.text[at..at + len]);
         self.trial.swapped.push((at, text.len(), old));
+        self.repeating.put += text.len();
         self.buffer_state.text.replace_range(at..at + len, text);
+    }
+
+    /// Whether a change may put in `size` bytes, `n` being the count
+    /// before it: asked before they are made, for a count can ask for more
+    /// than there is memory. One that may not is refused as a whole, and
+    /// the command returns with nothing more done.
+    pub(crate) const fn room(&mut self, size: usize, n: usize) -> bool {
+        self.counted_by(n);
+        self.trial.over |= size > CHANGE;
+        size <= CHANGE
+    }
+
+    /// The count of the change under way, for what a refusal of it says.
+    pub(crate) const fn counted_by(&mut self, n: usize) {
+        self.trial.counted |= n > 1;
+    }
+
+    pub(crate) const fn stood(&self) -> Stood {
+        Stood {
+            swapped: self.trial.swapped.len(),
+            cursor: self.window.cursor,
+            indent: self.indent,
+            joining: self.joining,
+        }
+    }
+
+    /// The text as it `stood`, and the cursor in it.
+    pub(crate) fn back_to(&mut self, stood: Stood) {
+        for (at, len, old) in self.trial.swapped.drain(stood.swapped..).rev() {
+            self.buffer_state.text.replace_range(at..at + len, &old);
+        }
+        self.window.cursor = stood.cursor;
+        self.indent = stood.indent;
+        self.joining = stood.joining;
+    }
+
+    /// What was at `at` before all that was put in since it `stood`, `now`
+    /// being what is there and holding all of that.
+    pub(crate) fn before(&self, stood: Stood, at: usize, now: &str) -> String {
+        let mut text = String::from(now);
+        for (from, len, old) in self.trial.swapped[stood.swapped..].iter().rev()
+        {
+            text.replace_range(from - at..from - at + len, old);
+        }
+        text
     }
 
     /// The change under way is what `.` repeats, unless it is refused.
@@ -126,12 +199,12 @@ impl Vim {
         self.trial.last.get_or_insert(last);
     }
 
-    /// Whether the draft takes `edits` as one change.
-    fn fits(&self, edits: &[Edit]) -> bool {
-        if self.is_batch(edits) {
-            return cuts(edits).is_some();
-        }
-        edits.iter().map(|edit| edit.text.len()).sum::<usize>() <= CHANGE
+    /// Whether the draft takes `edits` as one change, with the `held`
+    /// bytes put in before them.
+    fn fits(&self, edits: &[Edit], held: usize) -> bool {
+        let put: usize = edits.iter().map(|edit| edit.text.len()).sum();
+        put.saturating_add(held) <= CHANGE
+            && (!self.is_batch(edits) || cuts(edits).is_some())
     }
 
     /// What a block insert that begins now changes; `takes` when it is a
@@ -154,7 +227,7 @@ impl Vim {
     /// the same, and the registers keep what was taken.
     fn uninserted(&mut self, before: Before) -> Effect {
         let back = self.rows_back(&before.text);
-        let fits = !before.own && self.fits(&back);
+        let fits = !before.own && self.fits(&back, 0);
         if (before.own || fits)
             && let Some((unnamed, named)) = before.registers
         {
@@ -218,14 +291,13 @@ impl Vim {
     ) -> bool {
         let trial = core::mem::take(&mut self.trial);
         let edits = effect_edits(effect);
-        let why = if !self.is_utf8() && !edits.is_empty() {
+        let why = if !self.is_utf8() && (trial.over || !edits.is_empty()) {
             Cow::Borrowed(NOT_UTF8)
-        } else if self.fits(edits) {
+        } else if !trial.over && self.fits(edits, trial.held) {
             trial.taken.into_iter().for_each(|taken| self.filed(taken));
             return false;
         } else {
-            let most = CHANGE >> 20;
-            alloc::format!("E: the change is over {most} MiB").into()
+            too_large(trial.counted).into()
         };
         for (at, len, old) in trial.swapped.into_iter().rev() {
             self.buffer_state.text.replace_range(at..at + len, &old);

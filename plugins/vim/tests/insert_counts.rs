@@ -3,9 +3,11 @@ mod common;
 
 use common::{Vim, edits, typed};
 use reovim_client_api::pairs::PairDecision;
-use reovim_plugin_vim::{BUDGET, Effect, Mode};
+use reovim_plugin_vim::{BUDGET, CHANGE, Edit, Effect, Mode};
 
 const TEXT: &str = "ab cd ef\nij kl\nmn\n";
+
+const LARGE: &str = "E: count too large: the change is over 15 MiB";
 
 /// The keys, what they leave of the text, and where the cursor is.
 type Row = (&'static str, &'static str, (usize, usize));
@@ -139,21 +141,42 @@ fn a_counted_insert_of_a_block_is_one_batch() {
 }
 
 #[test]
-fn a_count_past_the_budget_leaves_the_text_typed_once() {
+fn a_count_past_the_limit_leaves_the_text_typed_once() {
     for (count, text) in [
-        (BUDGET, "x".repeat(BUDGET) + TEXT),
-        (BUDGET + 1, String::from("x") + TEXT),
+        (BUDGET + 1, "x".repeat(BUDGET + 1) + TEXT),
+        (CHANGE, "x".repeat(CHANGE) + TEXT),
+        (CHANGE + 1, String::from("x") + TEXT),
         (usize::MAX, String::from("x") + TEXT),
     ] {
         let mut vim = Vim::default();
         vim.loaded(TEXT.as_bytes());
         typed(&mut vim, &format!("{count}ix<Esc>"));
         assert!(vim.text() == text, "{count}");
-        assert_eq!(
-            vim.notice().2.contains("exceeds replay budget"),
-            count > BUDGET
-        );
+        let said = if count > CHANGE { LARGE } else { "" };
+        assert_eq!(vim.notice().2, said, "{count}");
         assert_eq!(vim.mode(), Mode::Normal);
+    }
+}
+
+/// One undo takes back what was typed and what the count adds, so both
+/// are measured, and so are the line `o` opens and a block's other rows.
+#[test]
+fn the_text_typed_is_measured_with_its_count() {
+    for (keys, end, each) in [
+        ("", "iabc<CR><Esc>", 4),
+        ("", "oabc<Esc>", 4),
+        ("", "Oé<Esc>", 3),
+        ("<C-v>2j", "Ix<Esc>", 3),
+    ] {
+        let most = CHANGE / each;
+        for (count, said) in [(most, ""), (most + 1, LARGE)] {
+            let mut vim = Vim::default();
+            vim.loaded(TEXT.as_bytes());
+            typed(&mut vim, &format!("{keys}{count}{end}"));
+            assert_eq!(vim.notice().2, said, "{keys}{count}{end}");
+            let grew = vim.text().len() > CHANGE - 8;
+            assert_eq!(grew, said.is_empty(), "{keys}{count}{end}");
+        }
     }
 }
 
@@ -163,16 +186,16 @@ fn a_count_past_the_budget_leaves_the_text_typed_once() {
 fn a_refused_count_hands_over_every_edit() {
     let text = "    abc def\n    next one\n    last\n";
     for (keys, row) in [
-        ("60000oab<CR><Esc>", "ab\n\n    next one"),
-        ("60000oab<CR><Esc>j.", "next one\n    ab\n\n    last"),
-        ("60000Oab<CR><Esc>", "    ab\n\n    abc"),
-        ("60000Aab<CR><Esc>", "defab\n\n    next"),
-        ("60000o<Tab><CR><Esc>", "def\n    \t\n\n    next"),
-        ("100001o<Esc>", "def\n\n    next"),
-        ("60000iab<Esc>", "ab    abc"),
-        ("$60000Rxy<CR><Esc>", "dexy\n\n    next"),
-        ("<C-v>jj60000Iab<Esc>", "ab    last"),
-        ("<C-v>jj60000Aab<Esc>", " ab   last"),
+        ("9999999999oab<CR><Esc>", "ab\n\n    next one"),
+        ("9999999999oab<CR><Esc>j.", "next one\n    ab\n\n    last"),
+        ("9999999999Oab<CR><Esc>", "    ab\n\n    abc"),
+        ("9999999999Aab<CR><Esc>", "defab\n\n    next"),
+        ("9999999999o<Tab><CR><Esc>", "def\n    \t\n\n    next"),
+        ("9999999999o<Esc>", "def\n\n    next"),
+        ("9999999999iab<Esc>", "ab    abc"),
+        ("$9999999999Rxy<CR><Esc>", "dexy\n\n    next"),
+        ("<C-v>jj9999999999Iab<Esc>", "ab    last"),
+        ("<C-v>jj9999999999Aab<Esc>", " ab   last"),
     ] {
         let mut vim = Vim::default();
         vim.loaded(text.as_bytes());
@@ -184,9 +207,98 @@ fn a_refused_count_hands_over_every_edit() {
         }
         assert_eq!(vim.text(), buffer, "{keys}");
         assert!(buffer.contains(row), "{keys} {buffer:?}");
-        let what = if keys.contains("0R") { "Replace" } else { "Insert" };
-        let said = format!("E: {what} count exceeds replay budget");
-        assert_eq!(vim.status(), said, "{keys}");
+        assert_eq!(vim.status(), LARGE, "{keys}");
+    }
+}
+
+/// The count makes one text of the keys, however many rows take it.
+#[test]
+fn a_large_count_before_a_block_insert_reaches_every_row() {
+    let text = "abc\n".repeat(500);
+    for (count, fits) in [(30_000, true), (40_000, false)] {
+        let mut vim = Vim::default();
+        vim.loaded(text.as_bytes());
+        let keys = format!("<C-v>499j{count}Ix<Esc>");
+        let end = typed(&mut vim, &keys);
+        if fits {
+            let row = format!("{}abc\n", "x".repeat(count));
+            assert!(vim.text() == row.repeat(500), "{count} on every row");
+        } else {
+            assert_eq!((end, vim.notice().2), (Effect::Undo, LARGE));
+        }
+    }
+}
+
+/// Keys that take more than they put in are typed one by one, and those
+/// that put in more each time are measured as they are.
+#[test]
+fn a_count_whose_times_differ_ends_too() {
+    let text = "x".repeat(BUDGET + 9) + "\n";
+    let mut vim = Vim::default();
+    vim.loaded(text.as_bytes());
+    typed(&mut vim, "9999999999Ry<Esc>");
+    let said = "E: count too large: the keys are over 100000";
+    assert_eq!(vim.notice().2, said);
+    assert!(vim.text() == format!("y{}", &text[1..]), "typed once");
+    let mut vim = Vim::default();
+    vim.loaded(TEXT.as_bytes());
+    typed(&mut vim, "9999999999o<Tab>x<Esc>");
+    assert_eq!(vim.notice().2, LARGE);
+    assert_eq!(vim.text(), "ab cd ef\n\tx\nij kl\nmn\n");
+}
+
+/// `text` with `edits` made in it.
+fn edited(text: &str, edits: &[Edit]) -> String {
+    let mut text = text.to_string();
+    for edit in edits {
+        let at = usize::try_from(edit.at).unwrap();
+        let end = at + usize::try_from(edit.len).unwrap();
+        text.replace_range(at..end, &edit.text);
+    }
+    text
+}
+
+/// The times after two that were alike are not typed: what they leave is
+/// what typing them all does.
+#[test]
+fn a_count_leaves_what_typing_it_all_leaves() {
+    const KEYS: [&str; 9] =
+        ["x", "é", " ", "<Tab>", "<CR>", "<CR>", "<BS>", "<BS>", "ab"];
+    let texts = ["", "ab cd\n  ef gh\n", "\t\n\t\n\t", "é界é\n", "  x"];
+    for seed in (0..5 * 8 * 729_usize).step_by(7) {
+        let mut rest = seed;
+        let mut next = |n: usize| {
+            let at = rest % n;
+            rest /= n;
+            at
+        };
+        let text = texts[next(texts.len())];
+        let enter = ["i", "a", "A", "I", "R", "jlR", "ji", "jA"][next(8)];
+        let (go, key) = enter.split_at(enter.len() - 1);
+        let line = [0; 3].map(|_| KEYS[next(9)]);
+        let depth = line.iter().try_fold(0, |depth: usize, key| match *key {
+            "<BS>" => depth.checked_sub(1),
+            "ab" => Some(depth + 2),
+            _ => Some(depth + 1),
+        });
+        let back = key == "R" && line.contains(&"<BS>");
+        if depth.is_none() || back && line.contains(&"<CR>") {
+            // A Backspace that may take nothing is not typed again.
+            continue;
+        }
+        let line = line.concat();
+        let mut left = [6, 1].map(|count| {
+            let mut vim = Vim::default();
+            vim.loaded(text.as_bytes());
+            let keys = format!("{go}{count}{key}{}", line.repeat(6 / count));
+            let made = edits(&mut vim, &format!("{keys}<Esc>"));
+            let buffer = edited(text, &made);
+            assert_eq!(buffer, vim.text(), "{keys} {text:?}");
+            (buffer, vim.position(), keys)
+        });
+        let keys = core::mem::take(&mut left[0].2);
+        left[1].2.clear();
+        assert_eq!(left[0], left[1], "{keys} {text:?}");
     }
 }
 

@@ -134,12 +134,22 @@ impl Vim {
             (insert, typed)
         };
         let mut cursor = insert.cursor.unwrap_or_else(|| self.stepped_back());
-        let mut edits: Vec<_> = self
+        let places: Vec<_> = self
             .block_rows(insert.block)
             .skip(1)
             .filter_map(|row| row.block_column(&insert))
-            .map(|edge| {
-                let (at, gap, tail) = self.insertion(edge);
+            .map(|edge| self.insertion(edge))
+            .collect();
+        let size = places.iter().fold(0, |size: usize, (_, gap, tail)| {
+            size.saturating_add(gap + typed.len() + tail)
+        });
+        if !self.room(size, 1) {
+            self.trial.block = Some(insert);
+            return Some(Effect::Moved);
+        }
+        let mut edits: Vec<_> = places
+            .into_iter()
+            .map(|(at, gap, tail)| {
                 let len = usize::from(tail != 0);
                 edited(at, len, padded(gap, &typed, tail), true)
             })

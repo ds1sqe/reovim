@@ -8,9 +8,11 @@ use alloc::vec::Vec;
 use reovim_client_api::Key;
 use reovim_client_api::resolver::Outcome;
 
+use crate::limit::{Stood, too_large};
 use crate::macros::BUDGET;
 use crate::{
     CHANGE, Edit, Effect, Mode, Vim, collect, counted, edited, effect_edits,
+    minimal_edit,
 };
 
 /// What a count types again, and how often.
@@ -20,6 +22,8 @@ pub struct Repeating {
     /// `o` or `O`: each time on a line of its own.
     opened: bool,
     typed: Vec<Typed>,
+    /// The bytes put in so far, which one undo takes back with the rest.
+    pub put: usize,
 }
 
 /// One thing typed.
@@ -37,6 +41,22 @@ pub enum Typed {
         text: String,
         step: usize,
     },
+}
+
+/// What typing the keys once more did, by where it was from the cursor.
+/// Two times alike read the same text before the cursor and left it to the
+/// next one, so all that follow are alike too.
+#[derive(Debug, PartialEq, Eq)]
+struct Once {
+    /// How far before the cursor it began, and what then stood there.
+    back: usize,
+    put: String,
+    /// The part of that which is new, and how far before the cursor.
+    before: usize,
+    text: String,
+    /// How far into the new text the cursor went, and the indent pending.
+    step: usize,
+    indent: usize,
 }
 
 impl Vim {
@@ -57,7 +77,9 @@ impl Vim {
         let Key::Char(c) = key else { return };
         if matches!(c, 'i' | 'I' | 'a' | 'A' | 'o' | 'O' | 'R') {
             let opened = matches!(c, 'o' | 'O');
-            self.repeating = Repeating { count, opened, typed: Vec::new() };
+            let put = self.trial.put();
+            self.repeating =
+                Repeating { count, opened, typed: Vec::new(), put };
         }
     }
 
@@ -150,38 +172,104 @@ impl Vim {
     /// Esc: what was typed typed again, as often as the count has left,
     /// then back to Normal mode.
     pub(super) fn leave_typing(&mut self) -> Effect {
-        let Repeating { count, opened, typed } =
+        let Repeating { count, opened, typed, put } =
             core::mem::take(&mut self.repeating);
-        let what =
-            if self.mode == Mode::Replace { "Replace" } else { "Insert" };
         let keys = typed.len() + usize::from(opened);
-        let pasted = typed.iter().map(|typed| match typed {
-            Typed::Pasted(text) => text.len(),
-            _ => 0,
-        });
-        // More than one change takes would only be made and taken back.
-        let refused = keys.saturating_mul(count) > BUDGET
-            || pasted.sum::<usize>().saturating_mul(count) > CHANGE;
-        let again = if refused || keys == 0 { 0 } else { count.max(1) - 1 };
+        let times = if keys == 0 { 0 } else { count.max(1) - 1 };
+        self.counted_by(count);
+        self.trial.held = if times > 0 { put } else { 0 };
         // What the provider answered is kept: it is not asked again.
         let pairing = core::mem::take(&mut self.pairing);
         let line = opened.then_some(Typed::Key(Outcome::Newline));
-        let once = || line.iter().chain(&typed).cloned();
-        let mut edits = Vec::new();
-        for typed in core::iter::repeat_n((), again).flat_map(|()| once()) {
-            let effect = self.type_again(typed);
-            collect(&mut edits, effect);
+        let line: Vec<_> = line.into_iter().chain(typed).collect();
+        let stood = self.stood();
+        let again = self.type_times(&line, times);
+        if again.is_err() {
+            self.back_to(stood);
         }
         self.pairing = pairing;
-        let mut edits = self.as_one(&edits);
+        let refused = again.as_ref().err().cloned();
+        let mut edits = self.as_one(&again.unwrap_or_default());
         self.replacing.clear();
         let ended = self.leave_insert();
         put_below(&mut edits, effect_edits(&ended));
-        if refused {
-            let what = alloc::format!("E: {what} count exceeds replay budget");
-            self.error(&what);
+        if let Some(why) = refused {
+            self.error(&why);
         }
         if edits.is_empty() { Effect::Moved } else { Effect::Edits(edits) }
+    }
+
+    /// `line` typed `times` more, or why not. The keys are typed one by one
+    /// until two times are alike; the rest of them are then one text.
+    fn type_times(
+        &mut self,
+        line: &[Typed],
+        times: usize,
+    ) -> Result<Vec<Edit>, String> {
+        let (mut edits, mut last) = (Vec::new(), None);
+        let mut put = self.trial.held;
+        let (mut done, mut alike) = (0, false);
+        while done < times && !alike {
+            done += 1;
+            within(line.len().saturating_mul(done), 0)?;
+            let stood = self.stood();
+            let made = self.type_line(line);
+            put += made.iter().map(|edit| edit.text.len()).sum::<usize>();
+            within(0, put)?;
+            let again = self.once_more(&made, stood);
+            edits.extend(made);
+            alike = again.is_some() && again == last;
+            last = again;
+        }
+        if let Some(again) = last.filter(|_| alike) {
+            let left = times - done;
+            let rest = again.text.len().saturating_mul(left);
+            within(0, put.saturating_add(rest))?;
+            edits.push(self.all_again(&again, left));
+        }
+        Ok(edits)
+    }
+
+    fn type_line(&mut self, line: &[Typed]) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        for typed in line {
+            let effect = self.type_again(typed.clone());
+            collect(&mut edits, effect);
+        }
+        edits
+    }
+
+    /// What `edits` did since the text `stood`; `None` where they took
+    /// something or read what is after the cursor, and so may differ from
+    /// the next.
+    fn once_more(&self, edits: &[Edit], stood: Stood) -> Option<Once> {
+        let nothing = || edited(stood.cursor, 0, String::new(), true);
+        let whole = self.as_one(edits).pop().unwrap_or_else(nothing);
+        let at = counted(whole.at);
+        let old = self.before(stood, at, &whole.text);
+        let back = stood.cursor.checked_sub(at)?;
+        let new = minimal_edit(at, &old, &whole.text, true);
+        let step = self.window.cursor.checked_sub(stood.cursor)?;
+        let grows = new.len == 0 && new.text.is_char_boundary(step);
+        (grows && old.len() <= back).then(|| Once {
+            back,
+            put: whole.text,
+            before: stood.cursor - counted(new.at),
+            text: new.text,
+            step,
+            indent: self.indent,
+        })
+    }
+
+    /// `again`, `times` over, as one edit.
+    fn all_again(&mut self, again: &Once, times: usize) -> Edit {
+        let at = self.window.cursor - again.before;
+        let (left, right) = again.text.split_at(again.step);
+        let text =
+            alloc::format!("{}{}", left.repeat(times), right.repeat(times));
+        self.swap(at, 0, &text);
+        self.window.cursor += left.len() * times;
+        edited(at, 0, text, true)
     }
 
     /// `edits`, already made one after the other, as the one edit they
@@ -201,6 +289,16 @@ impl Vim {
         let text = String::from(&self.buffer_state.text[at..at + new]);
         alloc::vec![edited(at, old, text, first.join)]
     }
+}
+
+/// Whether a count may type so many keys one by one, and put in `size`
+/// bytes with them.
+fn within(keys: usize, size: usize) -> Result<(), String> {
+    if keys > BUDGET {
+        let why = "E: count too large: the keys are over";
+        return Err(alloc::format!("{why} {BUDGET}"));
+    }
+    if size > CHANGE { Err(too_large(true)) } else { Ok(()) }
 }
 
 /// Adds `more`, made after `edits`. A block's other rows are all below

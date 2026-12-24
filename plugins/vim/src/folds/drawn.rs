@@ -109,6 +109,9 @@ impl Vim {
             (true, false) => end + 1,
             (true, true) => end,
         };
+        if !self.room((text.len() + 1).saturating_mul(n), n) {
+            return Effect::Moved;
+        }
         // Move only the separator. Any trailing blanks belong to the copy.
         let put = if after && last {
             alloc::format!("\n{text}").repeat(n)

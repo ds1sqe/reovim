@@ -5,6 +5,7 @@
 //! the list Vim holds leaves as [`Effect::Search`] and comes back
 //! through [`Vim::matched`], which runs the same motion again.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
@@ -158,9 +159,18 @@ impl Found {
         text[..from].rfind('\n').map_or(0, |i| i + 1)
     }
 
-    /// Every entry read, in the text's own order.
-    fn ordered(&self) -> impl Iterator<Item = usize> + '_ {
-        self.before.iter().chain(&self.after).map(|(at, _)| *at)
+    /// How many entries `passed` holds for, from the first of the text
+    /// on. Nothing is walked: both runs ascend.
+    fn upto(&self, passed: impl Fn(usize) -> bool) -> usize {
+        let upto =
+            |run: &[(usize, usize)]| run.partition_point(|(at, _)| passed(*at));
+        upto(&self.before) + upto(&self.after)
+    }
+
+    /// The entry at `index` in the text's own order.
+    fn entry(&self, index: usize) -> Option<usize> {
+        let after = || self.after.get(index - self.before.len());
+        self.before.get(index).or_else(after).map(|(at, _)| *at)
     }
 
     /// The `n`th entry from `cursor` in `forward`'s direction, as
@@ -174,14 +184,21 @@ impl Found {
     ) -> Looked {
         let start = self.start(text);
         let whole = self.filled == Filled::Whole;
-        let mut at = cursor;
-        for _ in 0..n.max(1) {
-            match self.step(at, forward, whole, start, text) {
-                Looked::At(next) => at = next,
+        let (mut at, last) = (cursor, n.max(1) - 1);
+        let (mut been, mut again) = (Vec::new(), None);
+        let mut steps = BTreeMap::new();
+        while been.len() <= last && again.is_none() {
+            at = match self.step(at, forward, whole, start, text) {
+                Looked::At(next) => next,
                 other => return other,
-            }
+            };
+            again = steps.insert(at, been.len());
+            been.push(at);
         }
-        Looked::At(at)
+        let Some(first) = again else { return Looked::At(at) };
+        // It goes round from there on, however large the count is.
+        let round = been.len() - 1 - first;
+        Looked::At(been[first + (last - first) % round])
     }
 
     /// One step, in `forward`'s direction.
@@ -210,7 +227,7 @@ impl Found {
         start: usize,
         text: &str,
     ) -> Looked {
-        let next = self.ordered().find(|e| key_of(*e, text) > at);
+        let next = self.entry(self.upto(|e| key_of(e, text) <= at));
         if let Some(entry) = next
             && (entry >= start) == (at >= start)
         {
@@ -220,7 +237,7 @@ impl Found {
             return Looked::Unknown;
         }
         // Nothing after it: around to the top again.
-        next.or_else(|| self.ordered().next()).map_or(Looked::None, Looked::At)
+        next.or_else(|| self.entry(0)).map_or(Looked::None, Looked::At)
     }
 
     /// Which match the cursor is on and of how many, as nvim's
@@ -230,15 +247,12 @@ impl Found {
     ///
     /// `None` until the list is whole: a rank is the entries before
     /// it, and the ones before `from`'s own line come in after the
-    /// wrap. Nothing is walked — both runs ascend.
+    /// wrap.
     fn rank(&self, cursor: usize) -> Option<(usize, usize)> {
         if self.filled != Filled::Whole {
             return None;
         }
-        let upto = |run: &[(usize, usize)]| {
-            run.partition_point(|(at, _)| *at <= cursor)
-        };
-        let current = upto(&self.before) + upto(&self.after);
+        let current = self.upto(|at| at <= cursor);
         let total = self.before.len() + self.after.len();
         Some((current, total))
     }
@@ -249,8 +263,9 @@ impl Found {
         if !whole {
             return Looked::Unknown;
         }
-        let before = self.ordered().filter(|e| *e < at).last();
-        let found = before.or_else(|| self.ordered().last());
+        let before = self.upto(|e| e < at).checked_sub(1);
+        let last = || (self.before.len() + self.after.len()).checked_sub(1);
+        let found = before.or_else(last).and_then(|at| self.entry(at));
         found.map_or(Looked::None, Looked::At)
     }
 }

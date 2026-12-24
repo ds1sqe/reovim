@@ -145,8 +145,10 @@ impl Vim {
         if text.is_empty() {
             return Effect::Nothing;
         }
-        // One more than fits says so without making them all.
-        let put = text.repeat(count.min(CHANGE / text.len() + 1));
+        if !self.room(text.len().saturating_mul(count), count) {
+            return Effect::Moved;
+        }
+        let put = text.repeat(count);
         self.joining = false;
         self.pasted_at(self.append_at(), &put)
     }

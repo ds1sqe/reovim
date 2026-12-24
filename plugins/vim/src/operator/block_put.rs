@@ -100,6 +100,9 @@ impl Vim {
         let first = if after { self.append_at() } else { self.window.cursor };
         let start = self.line_start(first);
         let cell = self.block_cells(&self.buffer_state.text[start..first]);
+        if !self.room(self.block_size((start, cell), text, width, n), n) {
+            return Effect::Moved;
+        }
         let mut next = Some(start);
         let mut edits = Vec::new();
         for (i, piece) in text.split('\n').enumerate() {
@@ -113,6 +116,34 @@ impl Vim {
         self.clamp();
         self.joining = false;
         Effect::Edits(edits)
+    }
+
+    /// The bytes a block put at `cell` of the line `start` puts in.
+    fn block_size(
+        &self,
+        (start, cell): (usize, usize),
+        text: &str,
+        width: usize,
+        n: usize,
+    ) -> usize {
+        let mut next = Some(start);
+        let mut size = 0_usize;
+        for piece in text.split('\n') {
+            let fill = width.saturating_sub(self.piece_cells(piece));
+            let place = next.map(|start| self.block_insertion(start, cell));
+            let blanks = place.map_or(cell, |(_, gap, tail)| gap + tail);
+            let after = place.and_then(|(at, ..)| self.char_at(at));
+            let more = after.is_some_and(|c| c != '\n');
+            let copies = piece.len().saturating_mul(n);
+            let fills = fill.saturating_mul(n - usize::from(!more));
+            size = size
+                .saturating_add(blanks)
+                .saturating_add(copies)
+                .saturating_add(fills);
+            let end = next.map(|start| self.line_end(start));
+            next = end.filter(|&end| end < self.bound()).map(|end| end + 1);
+        }
+        size
     }
 
     fn block_piece(

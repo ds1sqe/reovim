@@ -16,10 +16,13 @@ use crate::{
 mod block_put;
 mod case;
 mod delete;
+mod indent;
 mod join;
 mod register;
 
 pub use case::recase;
+pub use indent::{blanks, whitespace};
+use indent::{shift, shifted_size};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operator {
@@ -694,9 +697,9 @@ impl Vim {
     /// rather than crossing it, as Vim's does.
     fn words_for_operator(&mut self, n: usize, big: bool) -> Effect {
         let from = self.window.cursor;
-        for _ in 1..n {
-            self.word_forward(big);
-        }
+        // With no word left, the rest of a large count goes nowhere.
+        let goes = |_: &usize| self.word_forward(big) == Effect::Moved;
+        let _ = (1..n).take_while(goes).count();
         self.word_forward_op(big);
         moved(self.window.cursor != from)
     }
@@ -854,11 +857,18 @@ impl Vim {
         let end = self.line_end(to);
         self.window.cursor = start;
         self.open_fold();
-        let tabstop = self.tabstop();
-        let shiftwidth = self.shiftwidth();
-        let block = self.buffer_state.text[start..end]
-            .split('\n')
-            .map(|line| repeated_shift(line, right, times, tabstop, shiftwidth))
+        let stop = self.tabstop();
+        let by = self.shiftwidth().saturating_mul(times);
+        let lines = || self.buffer_state.text[start..end].split('\n');
+        let size = lines()
+            .map(|line| shifted_size(line, right, stop, by))
+            .fold(0, |size: usize, line| size.saturating_add(line + 1));
+        if !self.room(size - 1, times) {
+            return Effect::Moved;
+        }
+        let lines = self.buffer_state.text[start..end].split('\n');
+        let block = lines
+            .map(|line| shift(line, right, stop, by))
             .collect::<Vec<_>>()
             .join("\n");
         let effect = self.replace(start, end - start, block);
@@ -1041,6 +1051,9 @@ impl Vim {
     }
 
     fn paste_chars(&mut self, after: bool, n: usize, text: &str) -> Effect {
+        if !self.room(text.len().saturating_mul(n), n) {
+            return Effect::Moved;
+        }
         let put = text.repeat(n);
         let at = if after { self.append_at() } else { self.window.cursor };
         let lines = put.contains('\n');
@@ -1058,50 +1071,6 @@ fn effect_len(effect: &Effect) -> usize {
         Effect::Edits(edits) => edits.iter().map(|e| e.text.len()).sum(),
         _ => 0,
     }
-}
-
-fn repeated_shift(
-    line: &str,
-    right: bool,
-    times: usize,
-    tabstop: usize,
-    width: usize,
-) -> String {
-    (0..times)
-        .fold(String::from(line), |line, _| shift(&line, right, tabstop, width))
-}
-
-/// `line` with its indent moved by `shiftwidth` to the right or
-/// left, tabs first; an empty line stays.
-fn shift(line: &str, right: bool, tabstop: usize, step: usize) -> String {
-    if line.is_empty() {
-        return String::new();
-    }
-    let rest = line.trim_start_matches([' ', '\t']);
-    let columns =
-        line[..line.len() - rest.len()].chars().fold(0usize, |col, c| {
-            if c == '\t' { col / tabstop * tabstop + tabstop } else { col + 1 }
-        });
-    let columns =
-        if right { columns + step } else { columns.saturating_sub(step) };
-    let mut out = whitespace(0, columns, tabstop);
-    out.push_str(rest);
-    out
-}
-
-/// Whitespace from screen cell `from` to `to`: tabs while a stop
-/// fits, spaces after, as `noexpandtab` writes it.
-pub fn whitespace(from: usize, to: usize, tabstop: usize) -> String {
-    let stops =
-        (from / tabstop * tabstop + tabstop..=to).step_by(tabstop).count();
-    let mut out = "\t".repeat(stops);
-    let reached = if stops == 0 {
-        from
-    } else {
-        from / tabstop * tabstop + tabstop * stops
-    };
-    out.push_str(&" ".repeat(to - reached));
-    out
 }
 
 #[cfg(test)]

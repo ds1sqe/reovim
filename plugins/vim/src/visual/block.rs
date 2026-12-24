@@ -459,13 +459,7 @@ impl Vim {
         let Register { text, kind } = register;
         let start = first.left.at + first.left.before;
         if kind == Kind::Char {
-            let effect = self.replace_block(&rows, block.left, &text);
-            self.window.cursor = block_put_cursor(start, &text);
-            self.clamp();
-            let ends = [start, self.window.cursor].map(|at| self.pos_at(at));
-            self.put_spans(ends.into());
-            self.joining = false;
-            return effect;
+            return self.put_on_rows(&rows, block.left, &text, (start, n));
         }
         let removed = self.replace_block(&rows, block.left, "");
         self.window.cursor = start;
@@ -477,6 +471,28 @@ impl Vim {
         let put = self.paste_lines(remember || below, 1, &text);
         self.put_ended(&put);
         one_change(removed, put)
+    }
+
+    /// `text`, which a count `n` made, in place of the block on every row;
+    /// the first of them is at `start`.
+    fn put_on_rows(
+        &mut self,
+        rows: &[Row],
+        left: usize,
+        text: &str,
+        (start, n): (usize, usize),
+    ) -> Effect {
+        let copies = rows.iter().filter(|row| row.left.cell == left).count();
+        if !self.room(text.len().saturating_mul(copies), n) {
+            return Effect::Moved;
+        }
+        let effect = self.replace_block(rows, left, text);
+        self.window.cursor = block_put_cursor(start, text);
+        self.clamp();
+        let ends = [start, self.window.cursor].map(|at| self.pos_at(at));
+        self.put_spans(ends.into());
+        self.joining = false;
+        effect
     }
 
     /// A block put `n` times at the cursor, where `removed` made room.

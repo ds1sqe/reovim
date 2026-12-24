@@ -709,14 +709,19 @@ fn a_large_paste_is_one_step() {
 /// What a count makes of a paste is bounded as any one change is.
 #[test]
 fn a_count_too_large_for_the_paste_is_refused() {
-    let text = "x".repeat(1 << 20);
-    let mut scene = Scene::new("pasted-count", "\n");
-    typed(&mut scene.tui, "9999i");
-    scene.paste(&text);
-    typed(&mut scene.tui, "<Esc>");
-    assert_eq!(scene.editor.text().len(), text.len() + 1, "once");
-    let said = lines(&mut scene.tui).join("\n");
-    assert!(said.contains("Insert count exceeds replay budget"), "{said}");
+    for (size, count) in [(1 << 20, "9999i"), (8 << 20, "2i")] {
+        let text = "x".repeat(size);
+        let mut scene = Scene::new("pasted-count", "\n");
+        typed(&mut scene.tui, count);
+        scene.paste(&text);
+        typed(&mut scene.tui, "<Esc>");
+        assert_eq!(scene.editor.text().len(), text.len() + 1, "once");
+        let said = lines(&mut scene.tui).join("\n");
+        let why = "E: count too large: the change is over 15 MiB";
+        assert!(said.contains(why), "{said}");
+        typed(&mut scene.tui, "u");
+        assert_eq!(scene.editor.text(), "\n", "{count}");
+    }
 }
 
 /// A save that is refused drops what was typed before anybody saw that,

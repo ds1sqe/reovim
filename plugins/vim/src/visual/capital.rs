@@ -157,14 +157,29 @@ fn literal(text: &str) -> String {
 }
 
 impl Register {
-    /// Put `n` times over a selection. A block is repeated where it is
-    /// put, each row to its width, but over whole lines it is lines.
-    pub(super) fn times(mut self, n: usize, over: Visual) -> Self {
-        if matches!(self.kind, Kind::Block(_)) && over != Visual::Line {
-            return self;
+    /// What is between two copies put over a selection. A block is
+    /// repeated where it is put, each row to its width, but over whole
+    /// lines it is lines.
+    fn between(&self, over: Visual) -> Option<&'static str> {
+        match self.kind {
+            _ if over == Visual::Line => Some("\n"),
+            Kind::Block(_) => None,
+            Kind::Line => Some("\n"),
+            Kind::Char => Some(""),
         }
-        let chars = self.kind == Kind::Char && over != Visual::Line;
-        let between = if chars { "" } else { "\n" };
+    }
+
+    /// The bytes of `n` copies.
+    pub(super) fn size(&self, n: usize, over: Visual) -> usize {
+        self.between(over).map_or(0, |between| {
+            let more = (between.len() + self.text.len()).saturating_mul(n - 1);
+            more.saturating_add(self.text.len())
+        })
+    }
+
+    /// Put `n` times over a selection.
+    pub(super) fn times(mut self, n: usize, over: Visual) -> Self {
+        let Some(between) = self.between(over) else { return self };
         let more = alloc::format!("{between}{}", self.text).repeat(n - 1);
         self.text.push_str(&more);
         self
