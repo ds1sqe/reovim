@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
-use reovim_client_api::windows::windows;
+use reovim_client_api::{Key, windows::windows};
 use reovim_client_tui::Tui;
 use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_plugin_vim::notation::keys;
@@ -525,11 +525,12 @@ impl Scene {
         result
     }
 
-    /// `before`, a paste and `after`, all there before the first is run.
-    fn at_once(&mut self, before: &str, paste: &str, after: &str) {
-        let mut typed = keys(before).unwrap();
-        typed.push(self.editor.keep_paste(paste));
-        typed.extend(keys(after).unwrap());
+    /// `typed`, a paste for each `*`, all there before the first is run.
+    fn at_once(&mut self, typed: &str, paste: &str) {
+        let mut typed = keys(typed).unwrap();
+        for key in typed.iter_mut().filter(|key| **key == Key::Char('*')) {
+            *key = self.editor.keep_paste(paste);
+        }
         let codes = typed.iter().flat_map(|key| key.code().to_le_bytes());
         let ctx = self.host.own();
         let keyboard = "/self/dev/input/keyboard";
@@ -591,6 +592,31 @@ fn a_paste_behind_half_a_command_waits_for_its_end() {
     }
 }
 
+/// A macro has run before the paste goes in, wherever among its two keys
+/// that came: `*` is a paste. The texts are as Neovim leaves them.
+#[test]
+fn a_paste_goes_in_behind_the_keys_of_a_macro() {
+    for (keys, wanted) in [
+        ("@*a", "cdef!!XY\n"),
+        ("@a*", "cdef!!XY\n"),
+        ("@**a", "cdef!!XYXY\n"),
+        ("@*a*", "cdef!!XYXY\n"),
+        ("@*ax", "cdef!!X\n"),
+        ("2@*a", "cdef!!XY\n"),
+    ] {
+        let mut scene = Scene::new("pasted-fed", "abcdef\n");
+        typed(&mut scene.tui, "qaxA!<Esc>q0");
+        for key in keys.split_inclusive(|_| true) {
+            scene.at_once(key, "XY");
+        }
+        assert_eq!(scene.editor.text(), wanted, "{keys}");
+        let mut scene = Scene::new("pasted-fed-at-once", "abcdef\n");
+        typed(&mut scene.tui, "qaxA!<Esc>q0");
+        scene.at_once(keys, "XY");
+        assert_eq!(scene.editor.text(), wanted, "{keys}, once");
+    }
+}
+
 /// A key that ends in another window or tab is run once, and the paste goes
 /// in there. The keys that follow show the cursor and that none waits.
 #[test]
@@ -617,7 +643,7 @@ fn a_paste_behind_a_window_or_tab_command_goes_in_where_it_ends() {
         assert_eq!(scene.editor.text(), wanted, "{first} {half} {end}");
         let mut scene = Scene::new("pasted-window-at-once", "ab\n");
         typed(&mut scene.tui, first);
-        scene.at_once(half, "XY", &after);
+        scene.at_once(&format!("{half}*{after}"), "XY");
         assert_eq!(scene.editor.text(), wanted, "{first} {half} {end}, once");
     }
 }
@@ -638,7 +664,7 @@ fn a_paste_goes_to_the_line_of_the_cli_buffer() {
     assert_eq!(prompts(&mut scene), ["/module/fs/root > help"]);
     // All typed before the buffer is there.
     let mut scene = Scene::new("pasted-cli-ahead", "ab\n");
-    scene.at_once(":cli<CR>", "help", "x");
+    scene.at_once(":cli<CR>*x", "help");
     assert_eq!(prompts(&mut scene), ["/module/fs/root > helpx"]);
 }
 

@@ -25,7 +25,8 @@ impl Editor {
     }
 
     /// The next input to run. A paste typed behind half a command is laid
-    /// aside until the command has ended, in whichever window that is.
+    /// aside until the command has ended, in whichever window that is, and
+    /// the keys it fed, as a macro does, have run.
     ///
     /// The window counts the keys taken from the front of what it has, and
     /// gives the rest to the next one: each is counted as it is taken.
@@ -33,9 +34,13 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
     ) -> Result<Option<Input>, Error> {
+        let fed = |input: &Input| input.origin != TYPED;
+        let feeding = self.queue.borrow().front().is_some_and(fed);
         if self.vim.borrow().awaits_key() {
             self.lay_aside(ctx)?;
-        } else if let Some(input) = self.aside.borrow_mut().pop_front() {
+        } else if !feeding
+            && let Some(input) = self.aside.borrow_mut().pop_front()
+        {
             return Ok(Some(input));
         }
         let next = self.queue.borrow_mut().pop_front();
