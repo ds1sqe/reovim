@@ -108,17 +108,17 @@ EOF
 esac
 
 # A pane running `command` in `dir`, sized `cols`x`rows`; its exit code
-# lands in `$DIR/exit-$name`.
+# lands in `$DIR/exit-$name`, where an earlier pane may have left one.
 sized() {
     local name="$1" dir="$2" cols="$3" rows="$4" command="$5"
+    rm -f "$DIR/exit-$name"
     # tmux runs the pane's command under the login shell, which may
     # not read `$?` as sh does; bash runs it the same way everywhere.
     "${TMUX[@]}" new-session -d -s "$name" -x "$cols" -y "$rows" -c "$dir" \
         bash -c "$command; echo \$? > '$DIR/exit-$name'; sleep 30"
 }
 
-# A pane running `command` in `dir`, at 80x24; its exit code lands in
-# `$DIR/exit-$name`.
+# As `sized`, at 80x24.
 start() {
     sized "$1" "$2" 80 24 "$3"
 }
