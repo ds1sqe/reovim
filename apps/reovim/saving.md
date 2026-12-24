@@ -66,10 +66,23 @@ takes some milliseconds for a small file and seconds for a large one on a
 busy disk. Then `:w` looks at the file again and puts the copy in place
 at once. A change made before that look refuses the save, also when the
 file is new and another program has made it. A file removed by then is
-written again. What is left is the moment between the look and the
-rename: a program that writes just then loses its change. A file written
-in place, because of its hard links, its owner or its directory, has no
-rename: a program that writes while the bytes go in mixes with them.
+written again. Linux swaps the names of the copy and the file in one
+step, and the editor then looks at the file that came out. If it is not
+the one you opened, the names are swapped back and the save is refused.
+What another program saves by a rename is never lost so. One that has the
+file open and writes into it in the moment of the swap can still lose
+those bytes. Where the editor sees them, they stay in
+`NAME.PID.NUMBER~`. If the names cannot be swapped back, as in a
+directory that was made read-only just then, the save says an error, NAME
+has your text and `NAME.PID.NUMBER~` the other program's file.
+
+A file system that cannot swap names (some network ones) gets a plain
+rename: a program that writes between the look and the rename loses its
+change. `:w!` renames too and asks nobody. A file written in place,
+because of its hard links, its owner or its directory, has no rename: a
+program that writes while the bytes go in mixes with them. A mode set
+while the copy is stored is kept. One set in the moment the names are
+swapped can be lost.
 
 ## A file that is not UTF-8
 
@@ -195,6 +208,12 @@ new text. Look beside the file for the complete copy named
 a new number. The editor skips occupied names and the destination itself.
 Only the NAME part of a temporary may be shortened, at a UTF-8 boundary,
 to keep the name within 255 bytes.
+
+A kill between the swap of the names and the end of the save leaves the
+file that was there under such a name, and your text in the file itself.
+That is the older file, or the newer one of a program that saved at that
+moment: compare the two before you remove one. Both are always whole, and
+nobody removes that copy but you.
 
 Before installing or removing a temporary the editor checks that the
 name still refers to the file it created. If another program renames

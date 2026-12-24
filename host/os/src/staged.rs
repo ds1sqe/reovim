@@ -242,7 +242,7 @@ impl Goal<'_> {
     /// call it when nothing else is left to wait for.
     fn unchanged(&self) -> Result<(), StageError> {
         #[cfg(feature = "test-hold")]
-        crate::fs::hold::pause(self.path);
+        crate::fs::hold::pause(self.path, false);
         if self.over == Expected::Any {
             return Ok(());
         }
@@ -366,6 +366,18 @@ fn restore_mode(file: &File, old: &Metadata) -> bool {
         && file.metadata().is_ok_and(|m| m.mode() == old.mode())
 }
 
+/// A mode set during the sync: the copy took the one before it.
+fn keep_mode(file: &File, path: &str) -> Result<(), StageError> {
+    let Ok(now) = fs::symlink_metadata(path) else { return Ok(()) };
+    if !now.is_file() || file.metadata()?.mode() == now.mode() {
+        return Ok(());
+    }
+    if !restore_mode(file, &now) {
+        return Err(StageError::Mode);
+    }
+    Ok(file.sync_all()?)
+}
+
 fn write_in_place(
     goal: &Goal,
     copy: Option<&str>,
@@ -446,7 +458,16 @@ fn install_temporary(
     temporary.file.sync_all()?;
     observe(ReplaceStep::Synced)?;
     goal.unchanged()?;
-    temporary.install(goal.path, exclusive).map_err(replace_error)?;
+    if !exclusive {
+        keep_mode(&temporary.file, goal.path)?;
+    }
+    if exclusive || goal.over == Expected::Any {
+        temporary.install(goal.path, exclusive).map_err(replace_error)?;
+    } else {
+        #[cfg(feature = "test-hold")]
+        crate::fs::hold::pause(goal.path, true);
+        temporary.install_over(goal.path, goal.over, &mut observe)?;
+    }
     observe(ReplaceStep::Installed)?;
     temporary.directory.sync_all()?;
     Ok(installed)

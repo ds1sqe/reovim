@@ -276,7 +276,7 @@ pub mod fs {
     #[cfg(feature = "test-hold")]
     pub(crate) mod hold;
     #[cfg(feature = "test-hold")]
-    pub use hold::{HeldSave, hold_save};
+    pub use hold::{HeldSave, hold_save, hold_swap};
 
     /// A bounded staged replacement; see [`start_staged`].
     pub struct Staged(backend::Staged);

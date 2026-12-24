@@ -198,12 +198,15 @@ pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
         .map_err(Into::into)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ReplaceStep {
     CopySynced,
     DirectorySynced,
     Written,
     Synced,
+    Looked,
+    Swapped,
+    Returning,
     Installed,
 }
 

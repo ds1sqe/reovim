@@ -1,4 +1,4 @@
-//! Lets a test act while a save waits between its sync and its look.
+//! Lets a test act while a save waits before or after its last look.
 
 use alloc::vec::Vec;
 use std::path::{Path, PathBuf};
@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 struct Held {
     path: PathBuf,
+    looked: bool,
     reached: Sender<()>,
     released: Receiver<()>,
 }
@@ -43,11 +44,43 @@ pub struct HeldSave {
 /// If the directory of `path` is not there.
 #[must_use]
 pub fn hold_save(path: &str) -> HeldSave {
+    hold(path, false)
+}
+
+/// Hold the next save of `path` that may be refused, after its last look
+/// at the file and before it puts the copy there.
+///
+/// ```
+/// # let dir = std::env::temp_dir();
+/// # let path = dir.join(format!("reovim-swap-{}", std::process::id()));
+/// # let path = path.to_str().unwrap();
+/// use reovim_host::fs::{self, Expected, StageError};
+/// let held = fs::hold_swap(path);
+/// let mut save =
+///     fs::start_replace(path, b"mine".to_vec(), Expected::Missing, None)?;
+/// while !held.reached() {}
+/// fs::write(path, 0, b"theirs")?;
+/// drop(held);
+/// while save.poll().is_none() {}
+/// assert_eq!(save.poll_written(), Some(Err(StageError::Changed)));
+/// assert_eq!(fs::read_all(path)?, b"theirs");
+/// # fs::remove(path)?;
+/// # Ok::<(), reovim_host::Error>(())
+/// ```
+///
+/// # Panics
+/// If the directory of `path` is not there.
+#[must_use]
+pub fn hold_swap(path: &str) -> HeldSave {
+    hold(path, true)
+}
+
+fn hold(path: &str, looked: bool) -> HeldSave {
     let (reached, news) = channel();
     let (release, released) = channel();
     let path = real(path).unwrap();
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    held.push(Held { path, reached, released });
+    held.push(Held { path, looked, reached, released });
     drop(held);
     HeldSave { reached: news, _release: release }
 }
@@ -67,10 +100,12 @@ fn real(path: &str) -> Option<PathBuf> {
     Some(dir.join(path.file_name()?))
 }
 
-pub fn pause(path: &str) {
+pub fn pause(path: &str, looked: bool) {
     let path = real(path);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    let at = held.iter().position(|one| Some(&one.path) == path.as_ref());
+    let at = held.iter().position(|one| {
+        one.looked == looked && Some(&one.path) == path.as_ref()
+    });
     let one = at.map(|at| held.swap_remove(at));
     drop(held);
     if let Some(one) = one {

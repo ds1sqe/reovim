@@ -3,7 +3,7 @@
 use super::{
     Change, Editor, REFUSED, Scene, View, completed, first, one, opened,
 };
-use reovim_host::fs::hold_save;
+use reovim_host::fs::{HeldSave, hold_save, hold_swap};
 use reovim_rig::{save_state, typed};
 use std::time::{Duration, Instant};
 
@@ -21,8 +21,17 @@ fn during(
     (write, name): (&str, &str),
     act: impl FnOnce(&Scene),
 ) -> String {
-    let sequence = save_state(&scene.host).unwrap().sequence;
     let held = hold_save(scene.rig.dir().join(name).to_str().unwrap());
+    while_held(scene, held, write, act)
+}
+
+fn while_held(
+    scene: &mut Scene,
+    held: HeldSave,
+    write: &str,
+    act: impl FnOnce(&Scene),
+) -> String {
+    let sequence = save_state(&scene.host).unwrap().sequence;
     typed(&mut scene.tui, write);
     let deadline = Instant::now() + Duration::from_secs(60);
     while !held.reached() {
@@ -60,6 +69,38 @@ fn a_write_refuses_a_change_made_while_its_copy_syncs() {
         scene.go(":w!<CR>");
         assert_eq!(scene.editor.message(), "written", "{case}");
         assert_eq!(first(&scene), mine, "{case}");
+    }
+}
+
+#[test]
+fn a_write_gives_back_a_file_put_there_after_its_last_look() {
+    for (view, change) in
+        VIEWS.iter().flat_map(|view| DURING.map(|change| (*view, change)))
+    {
+        let case = format!("{view:?} {change:?}");
+        let mut scene = view.open();
+        let (edit, mine) = view.edit();
+        scene.go(edit);
+        let mut theirs = 0;
+        let file = scene.rig.dir().join("f");
+        let held = hold_swap(file.to_str().unwrap());
+        let told = while_held(&mut scene, held, ":w<CR>", |scene| {
+            theirs = change.make(scene);
+        });
+        assert_eq!(told, REFUSED, "{case}");
+        assert_eq!(first(&scene), theirs, "{case}");
+        assert!(view.shows(&scene, mine), "{case}");
+        let names = std::fs::read_dir(scene.rig.dir()).unwrap();
+        let left = names
+            .filter(|name| {
+                name.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .ends_with(b"~")
+            })
+            .count();
+        assert_eq!(left, 0, "{case}");
     }
 }
 

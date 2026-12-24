@@ -8,6 +8,8 @@ use std::time::Instant;
 
 #[path = "interrupted_copy_tests.rs"]
 mod interrupted;
+#[path = "swap_tests.rs"]
+mod swaps;
 
 fn path(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir()

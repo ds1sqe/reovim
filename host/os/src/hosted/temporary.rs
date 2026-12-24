@@ -3,15 +3,21 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rustix::fs::{
-    AtFlags, Mode, OFlags, fstat, linkat, openat, renameat, statat, unlinkat,
+    AtFlags, Mode, OFlags, fstat, openat, renameat, statat, unlinkat,
 };
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+
+#[path = "swap.rs"]
+mod swap;
+#[cfg(test)]
+pub(super) use swap::PLAIN;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 const NAME_BYTES: usize = 255;
@@ -21,6 +27,9 @@ pub(super) struct Temporary {
     pub(super) file: File,
     pub(super) directory: File,
     name: String,
+    /// Another program wrote into what has the name of the copy now, while
+    /// that was the file. It stays, as those bytes are nowhere else.
+    kept: AtomicBool,
 }
 
 fn directory(path: &Path) -> &Path {
@@ -63,7 +72,7 @@ impl Temporary {
         let directory = File::open(directory(path))?;
         let mode = Mode::from_raw_mode(if private { 0o600 } else { 0o666 });
         let (file, name) = create_sibling(&directory, base, mode, &NEXT)?;
-        Ok(Self { file, directory, name })
+        Ok(Self { file, directory, name, kept: AtomicBool::new(false) })
     }
 
     pub(super) fn path(&self, path: &str) -> String {
@@ -101,11 +110,8 @@ impl Temporary {
         Ok(())
     }
 
-    pub(super) fn install(
-        &self,
-        path: &str,
-        exclusive: bool,
-    ) -> io::Result<()> {
+    /// The last part of `path`, if the copy still stands beside it.
+    fn beside<'a>(&self, path: &'a str) -> io::Result<&'a OsStr> {
         let path = Path::new(path);
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let here = directory(path).metadata()?;
@@ -115,15 +121,20 @@ impl Temporary {
         {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let dir = &self.directory;
+        Ok(name)
+    }
+
+    pub(super) fn install(
+        &self,
+        path: &str,
+        exclusive: bool,
+    ) -> io::Result<()> {
+        let name = self.beside(path)?;
         if exclusive {
-            // A competing creation wins intact.
-            linkat(dir, &self.name, dir, name, AtFlags::empty())?;
-            self.remove()?;
-        } else {
-            renameat(dir, &self.name, dir, name)?;
+            return self.put_new(name);
         }
-        Ok(())
+        let dir = &self.directory;
+        Ok(renameat(dir, &self.name, dir, name)?)
     }
 
     fn remains(&self) -> bool {
@@ -132,7 +143,7 @@ impl Temporary {
 
     pub(super) fn discard(self, destination: &Path) {
         recheck();
-        if self.remains() {
+        if !self.kept.load(Ordering::Relaxed) && self.remains() {
             let partial =
                 Partial { destination: destination.into(), temp: self };
             // Drop displaced handles outside the lock.
