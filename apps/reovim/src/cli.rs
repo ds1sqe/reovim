@@ -32,9 +32,23 @@ const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
 /// is asked; when the link learns to push, this wait becomes a wake.
 const TICK: u64 = 50;
 
+/// What is known of a line whose answer did not come. The server cannot
+/// know this Client again, so nobody asks for that answer once more.
+const UNANSWERED: &str = "\
+link gone, the answer is lost; the command may have taken effect";
+
 /// Run `line`, or an interactive session when it is empty.
 pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     let host = linked(socket)?;
+    asked(&host, line, color).map_err(|fail| match fail {
+        Fail::Pipe | Fail::Signal | Fail::Typed(1, _) => fail,
+        _ if !host.wire().server_lost() => fail,
+        _ if term::stopped() => Fail::Signal,
+        _ => Fault::Carrier.into(),
+    })
+}
+
+fn asked(host: &Rc<Host>, line: &[String], color: bool) -> Result<(), Fail> {
     let service = reovim_plugin_fipe::boot();
     host.load("fipe", service.module, service.drivers)?;
     let surface = reovim_sdk::env::surface();
@@ -45,12 +59,12 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
             [flag, text] if flag == "-c" => text.clone(),
             _ => directory_grep(&ctx, line)?.unwrap_or_else(|| argv(line)),
         };
-        return once(&ctx, &host, &text, color, Mode::Cooked);
+        return once(&ctx, host, &text, color, Mode::Cooked);
     }
     if term::is_tty() {
-        terminal(&ctx, &host, color)
+        terminal(&ctx, host, color)
     } else {
-        piped(&ctx, &host, color)
+        piped(&ctx, host, color)
     }
 }
 
@@ -117,10 +131,14 @@ fn typed_stream(
 /// Every op a remote asked of this Client's tree, run and answered.
 /// The cli's own loop makes no `Since`, so the list rides the one made
 /// here: on each tick of a run that follows or of a wait for a piped
-/// line, and before each wait for a key.
-fn serve(host: &Host) {
+/// line, and before each wait for a key. It fails once the server is lost.
+fn serve(host: &Host) -> Result<(), Fail> {
     let _ = ops::since(&host.own(), 0);
     host.serve();
+    if host.wire().server_lost() {
+        return Err(Fault::Carrier.into());
+    }
+    Ok(())
 }
 
 /// The terminal's columns, which a listing lays its names out across; 0
@@ -198,12 +216,18 @@ fn once(
             }),
         )?;
     }
-    typed(ctx, host, text, mode, color).map_err(|fail| match fail {
-        fail @ Fail::Pipe => fail,
-        _ if term::stopped() => Fail::Typed(1, Fail::Signal.to_string()),
-        fail @ Fail::Typed(..) => fail,
-        fail => Fail::Typed(2, fail.to_string()),
-    })
+    match typed(ctx, host, text, mode, color) {
+        Err(Fail::Pipe) => Err(Fail::Pipe),
+        Err(_) if term::stopped() => {
+            Err(Fail::Typed(1, Fail::Signal.to_string()))
+        }
+        _ if host.wire().server_lost() => {
+            Err(Fail::Typed(1, UNANSWERED.into()))
+        }
+        Err(fail @ Fail::Typed(..)) => Err(fail),
+        Err(fail) => Err(Fail::Typed(2, fail.to_string())),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// Join argv as Fipe; a standalone `|` keeps its pipeline meaning. The
@@ -282,7 +306,7 @@ fn follow(
     while mode.wait().inspect_err(|_| {
         let _ = open.close(ctx);
     })? {
-        serve(host);
+        serve(host)?;
         let (bytes, ended) = open.more(ctx)?;
         if ended {
             return mode.show(&bytes, color);
@@ -331,7 +355,7 @@ fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
         let line = match lines.recv_timeout(Duration::from_millis(TICK)) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => {
-                serve(host);
+                serve(host)?;
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
@@ -346,7 +370,7 @@ fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
                 return Err(Fail::Cli(format!("read error: {error}")));
             }
         };
-        if matches!(last, Err(Fail::Pipe)) {
+        if matches!(last, Err(Fail::Pipe)) || host.wire().server_lost() {
             return last;
         }
         if let Err(fail) = &last {
@@ -379,7 +403,7 @@ fn edit(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
         if term::stopped() {
             return Err(Fail::Signal);
         }
-        serve(host);
+        serve(host)?;
         let key = match term::poll(1000)? {
             Some(term::Event::Key(key)) => key,
             // One row, which the terminal lays out again by itself. What
@@ -429,6 +453,9 @@ fn submit(
         return Ok(());
     }
     if let Err(fail) = once(ctx, host, text, color, Mode::Raw) {
+        if host.wire().server_lost() {
+            return Err(fail);
+        }
         let said = plain::lines(&fail.to_string());
         raw(format!("reovim: {said}\n").as_bytes())?;
     }

@@ -188,23 +188,34 @@ const READS: [Op; 3] = [
     Op::Close { h: Handle(7) },
 ];
 
+/// A Client whose next `lost` replies do not come, or come garbled.
+fn linked(
+    name: &[u8],
+    lost: u32,
+    garbled: bool,
+) -> (Client, Rc<RefCell<State>>) {
+    let state = State { lost, broken: garbled, ..State::default() };
+    let state = Rc::new(RefCell::new(state));
+    let link = Link { state: state.clone(), reply: None };
+    let client =
+        Client::connect(Box::new(link), name.to_vec(), None, now).unwrap();
+    (client, state)
+}
+
 /// Three requests in the queue, the reply to the first `lost` times
-/// broken, and how the queue ends.
+/// lost, and how the queue ends.
 fn broken(
     name: &[u8],
     lost: u32,
+    garbled: bool,
 ) -> (Client, Rc<RefCell<State>>, Vec<Completion>) {
-    let state =
-        Rc::new(RefCell::new(State { lost, broken: true, ..State::default() }));
-    let link = Link { state: state.clone(), reply: None };
-    let mut client =
-        Client::connect(Box::new(link), name.to_vec(), None, now).unwrap();
+    let (mut client, state) = linked(name, lost, garbled);
     let ids = READS.map(|op| client.submit_owned(op).unwrap());
     let mut turns = 0;
     while client.owned_waiting() && turns < 100 {
         client.poll_owned();
         let returned = !state.borrow().connects.is_empty();
-        if !returned {
+        if !returned && !client.server_lost() {
             assert_eq!(client.take_broken_reply(), None, "not back yet");
         }
         turns += 1;
@@ -215,7 +226,7 @@ fn broken(
 
 #[test]
 fn a_broken_reply_in_the_queue_costs_only_its_link() {
-    let (mut client, state, done) = broken(b"me", 1);
+    let (mut client, state, done) = broken(b"me", 1, true);
     for receipt in done {
         assert_eq!(receipt.result, Ok(Out::Bytes(b"once".to_vec())));
         assert_eq!(receipt.delivery, Delivery::Delivered);
@@ -236,7 +247,7 @@ fn a_broken_reply_in_the_queue_costs_only_its_link() {
 
 #[test]
 fn a_reply_broken_twice_ends_the_link_and_says_so() {
-    let (mut client, state, done) = broken(b"me", 2);
+    let (mut client, state, done) = broken(b"me", 2, true);
     assert!(client.server_lost());
     assert_eq!(state.borrow().requests.len(), 2);
     for receipt in &done {
@@ -247,13 +258,28 @@ fn a_reply_broken_twice_ends_the_link_and_says_so() {
     assert_eq!(client.take_broken_reply(), Some("Read"));
 }
 
-/// The server would take it for a new caller and know nothing of it.
+/// The server would take it for a new caller, and the request could take
+/// effect twice.
 #[test]
-fn a_client_without_a_name_does_not_come_back_from_a_broken_reply() {
-    let (client, state, done) = broken(b"", 1);
-    assert_eq!(done[0].result, Err(Fault::Wire));
-    assert_eq!(done[0].delivery, Delivery::Uncertain);
-    assert!(!client.server_lost());
-    assert_eq!(state.borrow().requests.len(), 1);
-    assert_eq!(state.borrow().connects.len(), 0);
+fn a_client_without_a_name_loses_its_server_with_the_link() {
+    for garbled in [false, true] {
+        let (mut client, state, done) = broken(b"", 1, garbled);
+        for receipt in &done {
+            assert_eq!(receipt.result, Err(Fault::Carrier), "{garbled}");
+        }
+        let uncertain = done.iter().map(|r| r.delivery == Delivery::Uncertain);
+        assert_eq!(uncertain.collect::<Vec<_>>(), [true, false, false]);
+        assert!(client.server_lost());
+        assert_eq!(client.take_broken_reply(), garbled.then_some("Read"));
+
+        let (mut waiting, asked) = linked(b"", 1, garbled);
+        assert_eq!(waiting.read(Handle(7), 0, 8), Err(Fault::Carrier));
+        assert!(waiting.server_lost());
+        assert_eq!(waiting.take_broken_reply(), garbled.then_some("Read"));
+        assert_eq!(waiting.read(Handle(7), 0, 8), Err(Fault::Carrier));
+        for state in [state, asked] {
+            assert_eq!(state.borrow().requests.len(), 1, "{garbled}");
+            assert_eq!(state.borrow().connects.len(), 0, "{garbled}");
+        }
+    }
 }

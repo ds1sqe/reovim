@@ -252,6 +252,12 @@ then the editor asks again, for ten seconds at most, and the last row says
 work, `reconnecting; local edits kept`. If the server does not take it back
 in that time, the editor ends as above.
 
+`reovim cli` and `reovim view` have no name by which the server could know
+them again. They ask for nothing twice and leave with code 1 when the link
+breaks: `link gone`. If a line of `cli` was running, the message says that
+its answer is lost and that the command may have taken effect. Look at the
+result before you run it again.
+
 A command can also ask for the state of another editor on the server, such
 as `:cat /session/2/client/2/self/vim/mode`. If that editor has stopped, the
 row says `Waiting for another editor. Ctrl-C twice leaves.` The keys work as

@@ -2,7 +2,7 @@
 
 Passes whole frames on, and closes the old link before it takes the next,
 but for `undo`: there the Server hears of the end 1.8 seconds late, and
-for `held`: there only when the relay ends.
+for `held` and `viewer`: there only when the relay ends.
 """
 import os, socket, sys, threading
 
@@ -14,6 +14,8 @@ def frame(sock):
     return size + sock.recv(count, socket.MSG_WAITALL)
 
 def target(request):
+    if name == "viewer":
+        return True
     # Skip the size and sequence. An undo is `seen.step`: method 0, 9 bytes.
     if name in ("undo", "held", "oversized"):
         return request[12:14] + request[30:36] == b'\x01\x04\0\0\x09\0\0\0'
@@ -30,7 +32,7 @@ with socket.socket(socket.AF_UNIX) as listener:
         client, _ = listener.accept()
         with client, socket.socket(socket.AF_UNIX) as upstream:
             upstream.connect(server)
-            if name in ("undo", "held") and attempt == 0:
+            if name in ("undo", "held", "viewer") and attempt == 0:
                 # The Server hears late that this link ended.
                 kept = upstream.dup()
                 late = lambda: kept.shutdown(socket.SHUT_RDWR)
@@ -40,6 +42,8 @@ with socket.socket(socket.AF_UNIX) as listener:
                 answer = frame(upstream)
                 if not broken and target(request) and os.path.exists(trigger):
                     broken = True
+                    if name == "viewer":
+                        break  # Its reply does not come at all.
                     if name == "undo":
                         late.start()
                     answer = b'\x01\0\0\0\xff'

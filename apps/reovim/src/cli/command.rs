@@ -57,7 +57,7 @@ fn drive(
     let mut ended = [false; 2];
     let mut line_start = true;
     loop {
-        super::serve(host);
+        super::serve(host)?;
         let output = read(ctx, h, Stream::Out, &mut ended[0])?;
         let errors = read(ctx, h, Stream::Err, &mut ended[1])?;
         if !output.is_empty() || !errors.is_empty() {

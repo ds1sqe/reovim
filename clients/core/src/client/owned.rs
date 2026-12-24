@@ -430,7 +430,7 @@ impl Owned {
                 active.flight = Flight::Reconnect;
                 self.active = Some(active);
             }
-            Err(fault) if active.returning() => {
+            Err(fault) if active.ends(tree, &fault) => {
                 let broken = active.broken_by(&fault).or(active.broken);
                 tree.broken_reply = broken.or(tree.broken_reply);
                 // As where the Client waits: there is no second way back.
@@ -532,20 +532,22 @@ fn finish_lost(record: &mut Record, fault: &Fault) {
     record.finish(Err(fault.clone()), delivery);
 }
 
+const fn breaks(link: &Fault) -> bool {
+    matches!(link, Fault::Carrier | Fault::Wire)
+}
+
 impl Active {
     /// Whether the request goes out again on a fresh link. Nothing more is
-    /// read from one that returned bytes nobody can read. The Session
-    /// answers the same request once more, but only to a caller it knows
-    /// by name.
+    /// read from one that returned bytes nobody can read.
     fn recovers(&self, tree: &Tree, fault: &Fault) -> bool {
-        let named = !tree.credential.is_empty();
-        self.flight == Flight::Receive
-            && (*fault == Fault::Carrier || (named && *fault == Fault::Wire))
+        tree.named() && self.flight == Flight::Receive && breaks(fault)
     }
 
-    /// Whether the link was lost under the request.
-    fn returning(&self) -> bool {
-        self.admitted && self.flight != Flight::Receive
+    /// Whether the server is lost: on the way back to it, or at once for
+    /// a caller it would not know again.
+    fn ends(&self, tree: &Tree, fault: &Fault) -> bool {
+        let returning = self.admitted && self.flight != Flight::Receive;
+        returning || (!tree.named() && breaks(fault))
     }
 
     fn broken_by(&self, fault: &Fault) -> Option<&'static str> {

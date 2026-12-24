@@ -2515,6 +2515,7 @@ done
 # Corrupt a blocking reply after startup, by smoke-relay.py.
 start_relay() {
     local name="$1" proxy="$DIR/run/$1.sock" i
+    local role="${2:-tui}" target="${3:-$1}"
     python3 -I "$ROOT/apps/reovim/smoke-relay.py" "$proxy" "$socket" \
         "$DIR/garble" "$name" &
     PROXY_PID=$!
@@ -2522,7 +2523,7 @@ start_relay() {
         [[ -S "$proxy" ]] && break
         sleep 0.01
     done
-    sized "$name" "$DIR" 100 24 "$BIN tui --socket '$proxy' $name"
+    sized "$name" "$DIR" 100 24 "$BIN $role --socket '$proxy' $target"
     shown "$name" '^unsaved-kept'
 }
 
@@ -2614,6 +2615,27 @@ ended twice
 [[ "$ENDED" == 1 ]] || fail "bad reconnect exited $ENDED"
 shown twice 'Info: invalid server reply, link gone'
 finish_relay
+
+# The server cannot know a viewer again, which has no name.
+start source "$DIR" "$BIN tui --socket '$socket' twice"
+shown source '^unsaved-kept'
+# The editors that lost their link still have Sessions; this one's is the
+# last but the cli's own.
+at="$("$BIN" cli --socket "$socket" ls /session | sort -n | tail -n 2)"
+home="/session/${at%%$'\n'*}/client"
+home+="/$("$BIN" cli --socket "$socket" ls "$home")"
+start_relay viewer view "$home/self/dev/display/0"
+touch "$DIR/garble"
+ended viewer
+[[ "$ENDED" == 1 ]] || fail "a viewer without its server exited $ENDED"
+shown viewer '^reovim: link gone$'
+[[ -e "$DIR/garble" ]] || fail "a viewer came back as another client"
+rm "$DIR/garble"
+kill "$PROXY_PID"
+wait "$PROXY_PID" || true
+unset PROXY_PID
+keys source ':qa!' Enter
+ended source
 
 # An abandoned flush leaves the author's text available for a copy.
 printf 'plan\n' > "$DIR/refusals/plan.md"

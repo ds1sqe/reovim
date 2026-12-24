@@ -450,6 +450,9 @@ impl Tree {
     /// again in order. A second failure is terminal, but for `Busy`:
     /// the server is then yet to hear that the old link ended.
     fn recover(&mut self, seq: u64) -> Result<Reply<Out>, Fault> {
+        if !self.named() {
+            return Err(Fault::Carrier);
+        }
         self.carrier.reconnect()?;
         let since = (self.clock)();
         while !self.rejoined(since)? {
@@ -471,6 +474,13 @@ impl Tree {
             Some(Reply::Ready(Err(Error::Busy))) if waits => Ok(false),
             _ => Err(Fault::Carrier),
         }
+    }
+
+    /// Whether the server can know this caller again on a fresh link. To
+    /// it one without a name is new there, and a request put once more
+    /// could take effect twice.
+    const fn named(&self) -> bool {
+        !self.credential.is_empty()
     }
 
     fn resume(&self) -> Message {
