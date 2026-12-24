@@ -2527,9 +2527,9 @@ def frame(sock):
     return size + sock.recv(count, socket.MSG_WAITALL)
 
 def target(request):
-    # Skip the size and sequence. The undo is the method 2 Call after u.
+    # Skip the size and sequence. An undo is `seen.step`: method 0, 9 bytes.
     if name in ("undo", "oversized"):
-        return request[12:14] == b'\x01\x04' and request[30:32] == b'\x02\0'
+        return request[12:14] + request[30:36] == b'\x01\x04\0\0\x09\0\0\0'
     return request[12:14] == b'\x01\x0a'  # Request, Info
 
 path, server, trigger, name = sys.argv[1:]
