@@ -46,6 +46,7 @@ mod scrolling;
 mod search;
 mod shared;
 mod slices;
+mod text;
 pub use references::heading_line;
 pub mod options;
 pub mod tab_command;
@@ -596,7 +597,7 @@ struct WindowState {
 
 #[derive(Debug, Default)]
 struct BufferState {
-    text: String,
+    text: text::Text,
     paging: Option<Paging>,
     /// The bytes, where they are not UTF-8 and so not `text`.
     raw: Option<Vec<u8>>,
@@ -1725,7 +1726,7 @@ impl Vim {
         let (text, raw) = raw::shown(bytes);
         self.buffer_state.raw = raw;
         let walking = self.buffer_state.undone.walking.take();
-        if text == self.buffer_state.text {
+        if text == *self.buffer_state.text {
             self.unchanged_history(walking);
             return None;
         }
@@ -1734,16 +1735,15 @@ impl Vim {
         let whole = self.takes_lines(&synthetic);
         let at = counted(synthetic.at);
         let top = self.buffer_state.text[..at].matches('\n').count();
-        // Not `synthetic.text.len()` whole: a trailing `\n` of the
-        // inserted text is the *next* line's own start, not this
-        // one's, and would count one line too many.
+        // Without a trailing `\n` of the inserted text: it starts the
+        // *next* line, and would count one line too many.
         let put = synthetic.text.strip_suffix('\n').unwrap_or(&synthetic.text);
         let bottom = text[..at + put.len()].matches('\n').count();
         let lines = self.line_count();
         self.buffer_state.marks.in_place = walking
             .and_then(|_| self.buffer_state.undone.crossed())
             .is_some_and(|change| change.in_place);
-        self.buffer_state.text = text.into_owned();
+        *self.buffer_state.text = text.into_owned();
         self.replacing.changed(at);
         self.marked(core::slice::from_ref(&synthetic));
         if let Some(redo) = walking {

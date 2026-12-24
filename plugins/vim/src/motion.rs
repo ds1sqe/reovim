@@ -9,13 +9,9 @@ use crate::{Effect, Mode, Vim, moved};
 impl Vim {
     /// The line and column of `at`, in chars from 0.
     pub(crate) fn position_of(&self, at: usize) -> (usize, usize) {
-        let before = &self.buffer_state.text[..at];
-        let line = self.buffer_state.paging.map_or_else(
-            || before.matches('\n').count(),
-            |page| page.first + at / page.stride,
-        );
-        let column = before.rsplit('\n').next().unwrap_or("").chars().count();
-        (line, column)
+        let (line, column) = self.buffer_state.text.place(at);
+        let paging = self.buffer_state.paging;
+        (paging.map_or(line, |page| page.first + at / page.stride), column)
     }
 
     /// Back from `position_of`, or as far as the text goes.
@@ -56,10 +52,7 @@ impl Vim {
             let at = n.checked_sub(page.first)?.checked_mul(page.stride)?;
             return (at <= self.bound()).then_some(at);
         }
-        let mut at = 0;
-        for _ in 0..n {
-            at += self.buffer_state.text[at..].find('\n')? + 1;
-        }
+        let at = self.buffer_state.text.line(n)?;
         (at <= self.bound()).then_some(at)
     }
 

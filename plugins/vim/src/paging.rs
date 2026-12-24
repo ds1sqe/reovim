@@ -230,7 +230,7 @@ impl Vim {
 
     pub(crate) fn install_page(&mut self, prepared: PreparedPage) {
         let PreparedPage { page, text, want } = prepared;
-        self.buffer_state.text = text;
+        *self.buffer_state.text = text;
         self.replacing.clear();
         self.buffer_state.paging = Some(page);
         self.buffer_state.raw = None;

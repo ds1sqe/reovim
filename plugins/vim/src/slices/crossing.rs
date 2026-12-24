@@ -224,7 +224,7 @@ impl Vim {
     /// The text with the newline its last line lacks, where `pattern`
     /// could take one.
     pub(crate) fn ended_text(&self, pattern: &Pattern) -> Option<String> {
-        let text = &self.buffer_state.text;
+        let text: &str = &self.buffer_state.text;
         let lacks = pattern.takes_break() && !text.ends_with('\n');
         lacks.then(|| alloc::format!("{text}\n"))
     }

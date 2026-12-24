@@ -248,7 +248,7 @@ impl Vim {
         }
         let origin = before.cursor;
         if fits {
-            self.buffer_state.text = before.text;
+            *self.buffer_state.text = before.text;
             self.window.cursor = self.byte_at(origin);
             self.clamp();
             return Effect::Edits(back);

@@ -147,7 +147,7 @@ impl Vim {
         let mut state = self.buffers.remove(&buffer).ok_or(Error::Gone)?;
         let (text, raw) = crate::raw::shown(bytes);
         state.raw = raw;
-        if state.text != text {
+        if *state.text != text {
             refresh_buffer(self, buffer, source, &mut state, &text);
         }
         self.buffers.insert(buffer, state);
@@ -725,13 +725,13 @@ impl Vim {
         }
         let (text, raw) = crate::raw::shown(bytes);
         if self.window.buffer == Some(buffer) {
-            return (text == self.buffer_state.text)
+            return (text == *self.buffer_state.text)
                 .then_some(())
                 .ok_or(Error::Stale);
         }
         let mut state = self.buffers.remove(&buffer).unwrap_or_default();
         state.raw = raw;
-        if text != state.text {
+        if text != *state.text {
             refresh_buffer(self, buffer, source, &mut state, &text);
         }
         self.buffers.insert(buffer, state);
@@ -948,15 +948,8 @@ impl Vim {
                 status: alloc::string::String::new(),
             });
         }
-        let top = if state.top == 0 {
-            0
-        } else {
-            buffer
-                .text
-                .match_indices('\n')
-                .nth(state.top - 1)
-                .map_or(buffer.text.len(), |(at, _)| at + 1)
-        };
+        let line = |n| buffer.text.line(n).unwrap_or(buffer.text.len());
+        let top = line(state.top);
         let top = if state.view_options.wrap {
             state.row_top.unwrap_or(top)
         } else {
@@ -965,7 +958,8 @@ impl Vim {
         let cursor = if self.window_id == Some(window) {
             state.cursor
         } else {
-            byte_in_text(&buffer.text, state.position)
+            let start = line(state.position.line);
+            byte_in_line(&buffer.text, start, state.position.column)
         };
         Ok(window::View {
             over: state.buffer.unwrap_or(NONE),
@@ -990,16 +984,16 @@ impl Vim {
 }
 
 fn byte_in_text(text: &str, pos: crate::Pos) -> usize {
+    let mut ends = text.match_indices('\n').map(|(at, _)| at + 1);
+    let start = pos.line.checked_sub(1).map_or(Some(0), |n| ends.nth(n));
+    byte_in_line(text, start.unwrap_or(text.len()), pos.column)
+}
+
+fn byte_in_line(text: &str, start: usize, column: usize) -> usize {
     let bound = text.len() - usize::from(text.ends_with('\n'));
-    let start = if pos.line == 0 {
-        0
-    } else {
-        text.match_indices('\n')
-            .nth(pos.line - 1)
-            .map_or(bound, |(at, _)| (at + 1).min(bound))
-    };
+    let start = start.min(bound);
     let line = text[start..].split('\n').next().unwrap_or("");
-    let mut column = pos.column.min(line.len());
+    let mut column = column.min(line.len());
     while !line.is_char_boundary(column) {
         column -= 1;
     }
@@ -1149,7 +1143,7 @@ fn refresh_buffer(
         window.fold_edits(Some(buffer), text, &folds, lines);
     }
     vim.window.fold_edits(Some(buffer), text, &folds, lines);
-    state.text = text.into();
+    *state.text = text.into();
 }
 
 impl crate::WindowState {

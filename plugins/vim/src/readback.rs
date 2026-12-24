@@ -543,7 +543,7 @@ impl Vim {
         let (long, size) = if len == 0 {
             (text, edit.text.len())
         } else {
-            (&*self.buffer_state.text, len)
+            (&**self.buffer_state.text, len)
         };
         if len != 0 && !edit.text.is_empty() {
             return edit;
