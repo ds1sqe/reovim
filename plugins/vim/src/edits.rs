@@ -203,6 +203,8 @@ impl Vim {
         if let Some(change) = self.buffer_state.undone.before.last_mut() {
             let (first, last) = change.lines;
             change.lines = (first.min(all.0.line), last.max(all.1.line));
+            change.whole =
+                starting && (edits.len() == 1 || change.put.is_none());
         }
         let last = edits.first().filter(|_| self.global.whole);
         let last = last.map(|low| settled(low, &edits[1..]));

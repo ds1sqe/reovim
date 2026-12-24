@@ -38,7 +38,7 @@ pub use paging::{PageWant, Paging, PreparedPage};
 mod raw;
 pub use raw::NOT_UTF8;
 mod readback;
-use readback::VisualPut;
+use readback::{Change, VisualPut};
 mod references;
 mod replace;
 mod rows;
@@ -547,22 +547,6 @@ impl Prompt {
     }
 }
 
-/// The cursor and named marks before one change.
-#[derive(Debug)]
-struct Change {
-    cursor: (usize, usize),
-    put: Option<VisualPut>,
-    want: usize,
-    marks: Vec<(char, Pos)>,
-    /// Its lines changed where they stand, for a redo of it.
-    in_place: bool,
-    /// Its cursor is where a selection was started.
-    selected: bool,
-    /// The first and the last line it left.
-    lines: (usize, usize),
-    idle: Option<readback::Idle>,
-}
-
 /// Where the cursor and the marks were before each change, for undo
 /// to put them back as nvim does, and how many of those changes stand
 /// undone.
@@ -970,6 +954,7 @@ impl Vim {
             want: self.buffer_state.undone.want,
             marks: marks.collect(),
             in_place: self.buffer_state.marks.in_place,
+            whole: false,
             selected: saved.is_some(),
             lines: (usize::MAX, 0),
             idle: None,

@@ -5,16 +5,17 @@ use alloc::vec::Vec;
 use reovim_kernel_interface::Error;
 
 use crate::{
-    Change, Edit, Effect, Mode, Pos, Undone, Vim, counted, edited, minimal_edit,
+    Edit, Effect, Mode, Pos, Undone, Vim, counted, edited, minimal_edit,
 };
 
 /// Where a Visual put began, kept to place the cursor on undo and redo.
 #[derive(Clone, Copy, Debug)]
 pub struct VisualPut {
     pub origin: Pos,
-    /// Screen cell of `origin`, for a redo on a row far from it.
-    pub cell: usize,
-    pub redo_line: usize,
+    /// The first and the last line put.
+    pub lines: (usize, usize),
+    /// The last line an undo of a put over a block gives back.
+    pub back: Option<usize>,
     pub unchanged: bool,
     /// What was put, for the next `gv`.
     pub ends: (Pos, Pos),
@@ -28,11 +29,37 @@ pub struct Idle {
     cut: bool,
 }
 
+/// The cursor and named marks before one change.
+#[derive(Debug)]
+pub struct Change {
+    pub cursor: (usize, usize),
+    pub put: Option<VisualPut>,
+    pub want: usize,
+    pub marks: Vec<(char, Pos)>,
+    /// Its lines changed where they stand, for a redo of it.
+    pub in_place: bool,
+    /// It is one change of its lines, as all but a put over a block and
+    /// what a macro or a repeat makes are.
+    pub whole: bool,
+    /// Its cursor is where a selection was started.
+    pub selected: bool,
+    /// The first and the last line it left.
+    pub lines: (usize, usize),
+    pub idle: Option<Idle>,
+}
+
 impl Change {
     /// Whether a step from line `top` on is this change. The records
     /// do not count what another Client changed.
     const fn made(&self, top: usize) -> bool {
         self.lines.0 <= top + 1 && top <= self.lines.1 + 1
+    }
+
+    /// The lines an operator was on when a step from `top` to `bottom`
+    /// is of it: those it had nothing to change in too.
+    fn stands(&self, top: usize, bottom: usize) -> Option<(usize, usize)> {
+        let (first, last) = self.lines;
+        (self.in_place && first <= top && bottom <= last).then_some(self.lines)
     }
 }
 
@@ -212,19 +239,16 @@ impl Vim {
 
     /// Undo and redo keep the original byte column. A different
     /// line may end sooner or have a character spanning that byte.
-    /// A redo on the first replacement row, far from the origin, keeps
-    /// the origin's screen column instead, as Neovim does.
+    /// A redo of lines put far from the origin goes to the first of
+    /// them, in the column the cursor wants now, as Neovim does.
     pub(super) fn restore_put(&mut self, put: VisualPut, redo: bool) {
-        let mut pos = put.origin;
-        if redo {
-            pos.line = put.redo_line;
-        }
-        self.window.cursor = if redo && pos.line != put.origin.line {
-            let line = pos.line.min(self.line_count() - 1);
-            let start = self.line_at(line).unwrap_or(0);
-            self.at_screen_column(start, put.cell)
+        let (first, last) = put.lines;
+        let near = (first..=last + 2).contains(&(put.origin.line + 1));
+        self.window.cursor = if redo && !near {
+            let start = self.line_at(first).unwrap_or(0);
+            self.at_screen_column(start, self.window.want)
         } else {
-            self.byte_at(pos)
+            self.byte_at(put.origin)
         };
         self.clamp();
     }
@@ -247,7 +271,7 @@ impl Vim {
     /// Undo restores the saved named marks without wiping later marks.
     /// Redo has already shifted them through `marked`. Both keep `[`
     /// and `]` on the actual changed range, with `.` at the top on undo
-    /// and at the bottom on redo.
+    /// and at the bottom on redo of other than lines changed in place.
     pub(super) fn undone_cursor(
         &mut self,
         (top, bottom, end): (usize, usize, usize),
@@ -256,6 +280,20 @@ impl Vim {
     ) {
         let index = self.buffer_state.undone.step(redo);
         let before = index.map(|i| &self.buffer_state.undone.before[i]);
+        let stands = before.and_then(|change| change.stands(top, bottom));
+        let whole =
+            stands.is_some() && before.is_some_and(|change| change.whole);
+        let below = end - bottom;
+        let (top, bottom) = stands.unwrap_or((top, bottom));
+        let end = bottom + below;
+        // The lines of a put may begin above where the text differs, being
+        // like those around them.
+        let put = before.and_then(|change| change.put);
+        let first = put.map_or(top, |put| top.min(put.lines.0));
+        let bottom = put
+            .filter(|_| !redo)
+            .and_then(|put| put.back)
+            .map_or(bottom, |back| back.min(self.line_count() - 1));
         if !redo && let Some(change) = before {
             self.buffer_state.marks.local.extend(change.marks.iter().copied());
         }
@@ -268,12 +306,15 @@ impl Vim {
         }
         self.reached("undo");
         self.window.want = self.wanted();
-        self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
+        self.buffer_state
+            .marks
+            .local
+            .insert('[', Pos { line: first, column: 0 });
         self.buffer_state
             .marks
             .local
             .insert(']', Pos { line: bottom, column: 0 });
-        let dot = if redo { bottom } else { top };
+        let dot = if redo && !whole { bottom } else { first };
         self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
     }
 
@@ -349,9 +390,8 @@ impl Vim {
                 || !redo && change.selected && change.made(top)
         };
         let line = before.filter(back).map_or(top, |change| change.cursor.0);
-        let start = self
-            .line_at(line)
-            .unwrap_or_else(|| self.line_at(now - 1).unwrap_or(0));
+        let line = line.min(now - 1);
+        let start = self.line_at(line).unwrap_or(0);
         match before {
             Some(change) if !redo && now != lines => {
                 self.at_screen_column(start, change.want)

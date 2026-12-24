@@ -568,19 +568,20 @@ impl Vim {
         self.paste_over(kind, register, lowercase, n)
     }
 
-    /// Undo returns to the start of this Visual command. Redo keeps
-    /// that row through either neighbour of the inserted lines. A
-    /// shorter put or a distant `gv` can leave it farther away.
-    fn remember_put(&mut self, first: usize, last: usize, unchanged: bool) {
+    /// Undo returns to the start of this Visual command. A redo does
+    /// too from beside the lines put, `first` to `last`, but a shorter
+    /// put or a distant `gv` can leave that farther away.
+    const fn remember_put(
+        &mut self,
+        first: usize,
+        last: usize,
+        unchanged: bool,
+    ) {
         let origin = self.window.visual_origin;
-        let nearby = first.saturating_sub(1)..=last + 1;
-        let redo_line =
-            if nearby.contains(&origin.line) { origin.line } else { first };
-        let start = self.line_at(origin.line).unwrap_or(0);
-        let cell = self.cells(start, self.byte_at(origin));
+        let lines = (first, last);
         let ends = (origin, origin);
         self.buffer_state.undone.put =
-            Some(VisualPut { origin, cell, redo_line, unchanged, ends });
+            Some(VisualPut { origin, lines, back: None, unchanged, ends });
     }
 
     /// `put` is what the selection gave way to.
@@ -639,7 +640,10 @@ impl Vim {
         let whole = at == 0 && end == self.buffer_state.text.len();
         let blank = lines && whole && kind == Kind::Line && put.is_empty();
         let first = self.pos_at(at).line;
-        let last = first + put.matches('\n').count();
+        // What is left of the last line, below whole lines put, is not
+        // one of them.
+        let left = usize::from(!lines && kind == Kind::Line);
+        let last = first + put.matches('\n').count() - left;
         let unchanged = !blank && self.buffer_state.text[at..end] == put;
         self.remember_put(first, last, unchanged);
         let below = put.starts_with('\n');

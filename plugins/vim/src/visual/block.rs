@@ -417,6 +417,7 @@ impl Vim {
     ) -> Effect {
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
+        let row = self.pos_at(self.window.cursor).line;
         self.take_visual();
         let Some(first) = rows.first() else { return Effect::Moved };
         let pieces =
@@ -430,7 +431,27 @@ impl Vim {
                 )
             }
         };
-        self.remember_put(block.first, block.last, unchanged);
+        let put = register.text.split('\n').count();
+        // As nvim, `p` puts lines below the row the cursor was on. `P` puts
+        // them above the block, but below its first row when that row ends
+        // with the block: the cursor is then before it.
+        let below = first.left.at > first.start
+            && first.right.through == self.line_end(first.start);
+        let last = match register.kind {
+            Kind::Line if remember => block.last.max(row + put),
+            Kind::Line => {
+                block.last.max(block.first + put - usize::from(!below))
+            }
+            _ => block.last,
+        };
+        self.remember_put(block.first, last, unchanged);
+        if let Some(put) = &mut self.buffer_state.undone.put {
+            put.back = match register.kind {
+                Kind::Block(_) => None,
+                Kind::Line if remember => Some(block.last.max(row + 1)),
+                _ => Some(block.last.max(block.first + 1)),
+            };
+        }
         if remember {
             let taken = self.block_register(block, &rows);
             self.store(taken, Took::Delete { one: false });
@@ -451,8 +472,9 @@ impl Vim {
         if let Kind::Block(width) = kind {
             return self.block_in_place(removed, &text, width, n);
         }
-        self.window.cursor = self.line_at(block.last).unwrap_or(start);
-        let put = self.paste_lines(true, 1, &text);
+        let row = if remember { row } else { block.first };
+        self.window.cursor = self.line_at(row).unwrap_or(start);
+        let put = self.paste_lines(remember || below, 1, &text);
         self.put_ended(&put);
         one_change(removed, put)
     }

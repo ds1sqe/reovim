@@ -168,11 +168,10 @@ impl Vim {
             return Effect::Edits(back);
         }
         if let Some(change) = self.buffer_state.undone.before.last_mut() {
-            let redo_line = origin.line;
             change.put = Some(VisualPut {
                 origin,
-                cell: 0,
-                redo_line,
+                lines: (origin.line, origin.line),
+                back: None,
                 unchanged: false,
                 ends: (origin, origin),
             });
