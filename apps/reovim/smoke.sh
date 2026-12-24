@@ -2494,7 +2494,7 @@ editing refusals note
 keys refusals i unsaved- Escape
 shown refusals '^unsaved-kept'
 keys refusals ':e loop' Enter
-shown refusals 'edit loop: Busy' bottom
+shown refusals 'edit loop: Closed' bottom
 keys refusals ':wq' Enter
 ended_saving refusals
 [[ "$ENDED" == 0 && "$(cat "$DIR/refusals/note")" == unsaved-kept ]] ||
