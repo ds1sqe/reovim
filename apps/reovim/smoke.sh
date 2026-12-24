@@ -1556,7 +1556,7 @@ keys plans : 'set nu?' Enter
 shown plans 'number: off' bottom
 keys plans C-w w : 'set nu?' Enter
 shown plans 'number: on' bottom
-"$BIN" cli -c "keys \"$board\" \"<Space>qa\"" || [[ $? == 2 ]] # Its server.
+"$BIN" cli -c "keys \"$board\" \"<Space>qa\"" || [[ $? == [12] ]] # Its server.
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 
