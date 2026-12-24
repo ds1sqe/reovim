@@ -8,12 +8,12 @@ use super::{INVALID, goto, reloaded};
 use crate::bytes;
 use reovim_text_api::recovery::{Guard, Restore, hash};
 
-const BOTH: Rights = Rights::READ.union(Rights::WRITE);
+pub(super) const BOTH: Rights = Rights::READ.union(Rights::WRITE);
 /// What a Client opens to have the head kept while its link lasts.
-const LINK: Rights = Rights::READ.union(Rights::LINK);
+pub(super) const LINK: Rights = Rights::READ.union(Rights::LINK);
 
 /// Five bytes a state and room for four.
-fn four(name: &str) -> (Rig, Rd, Rd, Handle) {
+pub(super) fn four(name: &str) -> (Rig, Rd, Rd, Handle) {
     let rig = Rig::with_limit(name, 20);
     let source = rig.file("f", b"00001");
     let buffer = rig.buffer(source);
@@ -21,18 +21,18 @@ fn four(name: &str) -> (Rig, Rd, Rd, Handle) {
     (rig, source, buffer, h)
 }
 
-fn ids(rig: &Rig, h: Handle) -> Vec<u64> {
+pub(super) fn ids(rig: &Rig, h: Handle) -> Vec<u64> {
     rig.tree(h).0.iter().map(|node| node.0).collect()
 }
 
 /// `count` edits, all taken.
-fn edits(rig: &Rig, h: Handle, count: u64) {
+pub(super) fn edits(rig: &Rig, h: Handle, count: u64) {
     for _ in 0..count {
         assert_eq!(rig.replace(h, 0, 1, "x"), DONE);
     }
 }
 
-fn closed(rig: &Rig, h: Handle) {
+pub(super) fn closed(rig: &Rig, h: Handle) {
     rig.ok(Op::Close { h });
 }
 

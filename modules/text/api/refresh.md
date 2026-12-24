@@ -12,7 +12,9 @@ answer; empty `error` means success, otherwise a Kernel Error name.
 Closing the last job reader cancels before installation and releases its
 source lease and temporary storage. A completed installation survives close.
 There are at most 64 refresh jobs. Temporary and installed bytes share the
-Text owner's retained-data budget; exhaustion is `NoSpace`.
+Text owner's retained-data budget; exhaustion is `NoSpace`. Old History
+states make way for the installation, not for the job: one that is refused,
+fails or is closed before it drops none.
 
 The source must provide the SDK [source lease](../../../sdk/rust/src/source.rs)
 so refresh holds one captured identity and length. Unsupported source shapes
@@ -58,8 +60,8 @@ recover the previous head.
 
 A partially resident Buffer admits `recovery.reload` too. It takes a new
 lease of the source instead of a copy. The edits before it are made of the
-old bytes, so the installed revision is the root of a second tree: Undo
-stops there and `goto` an older revision is Invalid.
+old bytes and go with them: the installed revision is the root of a new
+tree, Undo stops there and `goto` an older revision is Invalid.
 
 `recovery.restore` moves to a retained revision under the same three guards
 without reading or writing the file. The target is the publication, or a

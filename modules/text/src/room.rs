@@ -92,6 +92,15 @@ impl Text {
         Ok(())
     }
 
+    /// Whether [`Self::make_room`] would find it. Nothing is dropped.
+    pub(crate) fn has_room(
+        &self,
+        need: usize,
+        own: Option<Rd>,
+    ) -> Result<(), Error> {
+        self.going(need, own).map(|_| ())
+    }
+
     fn going(
         &self,
         need: usize,

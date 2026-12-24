@@ -284,6 +284,7 @@ fn a_large_source_is_read_again_only_by_a_forced_reload() {
     assert_eq!((status.error.as_str(), status.changed), ("", true));
     rig.ok(Op::Close { h: job });
     assert_eq!((rig.tree(h).1, rig.tree(h).2), (3, 3));
+    assert_eq!(rig.tree(h).0, [(3, 0, "refresh".into())]);
     assert_eq!(super::snapshot(&rig, h).length, 99_000_000);
     assert_eq!(rig.raw_read(h, 3, 0, 6), b"THEIRS");
     // Edits of the old bytes are out of reach, new ones have their undo.
@@ -340,16 +341,55 @@ fn reloads_of_a_large_source_let_the_old_file_go() {
     assert_eq!(rig.raw_read(h, 71, 0, 5), b"start");
 }
 
+/// The states before a reload read bytes that are gone, so they go.
 #[test]
-fn reloads_of_a_large_source_count_against_the_limit() {
+fn reloads_of_a_large_source_never_run_out_of_room() {
     let rig = Rig::with_limit("large-reload-limit", (4 << 16) + 4096);
     let (_, h) = rig.large();
-    let refused = (1..64).find_map(|head| {
-        reload_large(&rig, h, head).err().map(|error| (head, error))
-    });
-    let (head, error) = refused.expect("4096 bytes hold no 63 states");
-    assert_eq!(error, "NoSpace");
-    // The refused reload leaves the Buffer as it was.
-    assert_eq!((rig.tree(h).1, rig.tree(h).2), (head, head));
-    assert_eq!(rig.raw_read(h, head, 0, 5), b"start");
+    for head in 1..=63 {
+        assert_eq!(reload_large(&rig, h, head), Ok(()), "{head}");
+        assert_eq!(rig.tree(h).0, [(head + 1, 0, "refresh".into())]);
+    }
+    assert_eq!(rig.raw_read(h, 64, 0, 5), b"start");
+}
+
+/// Opens files until no byte is left: how many there were.
+fn fill(rig: &Rig) -> usize {
+    let opens = |bit: &u32| {
+        let file = rig.file(&format!("fill-{bit}"), &vec![b'n'; 1 << bit]);
+        matches!(rig.open_call(file), Reply::Ready(Ok(_)))
+    };
+    let filled = (0..12).rev().filter(opens).map(|bit| 1 << bit).sum();
+    let full = rig.open_call(rig.file("past", b"n"));
+    assert_eq!(full, Reply::err(Error::NoSpace));
+    filled
+}
+
+#[test]
+fn a_large_source_is_read_again_with_no_byte_left() {
+    let rig = Rig::with_limit("large-reload-full", (4 << 16) + 4096);
+    let (_, h) = rig.large();
+    assert_ne!(fill(&rig), 0);
+    assert_eq!(reload_large(&rig, h, 1), Ok(()));
+    let past = rig.lookup(rig.root, "past");
+    let full = rig.open_call(past);
+    assert_eq!(full, Reply::err(Error::NoSpace), "as much as before");
+}
+
+#[test]
+fn a_large_source_read_again_gives_all_its_edits_back() {
+    let left = |edits: u64| {
+        let rig = Rig::with_limit("large-reload-back", (4 << 16) + 4096);
+        let (_, h) = rig.large();
+        for head in 1..=edits {
+            let edit = super::bytes::Edit { at: 0, len: 1, bytes: vec![b'S'] };
+            let made = super::raw_replace(&rig, h, head, vec![edit]);
+            assert_eq!(made, Reply::ok(Out::Bytes(encode(&(head + 1)))));
+        }
+        let saved = rig.finish_save(rig.start_save(h, edits + 1));
+        assert_eq!(saved.error, "");
+        assert_eq!(reload_large(&rig, h, edits + 1), Ok(()));
+        fill(&rig)
+    };
+    assert_eq!(left(3), left(0));
 }

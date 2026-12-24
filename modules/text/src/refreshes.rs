@@ -312,8 +312,10 @@ impl Text {
         let length = usize::try_from(length).map_err(|_| Error::NoSpace)?;
         self.admitted(length, Some(job.buffer))?;
         job.bytes.try_reserve_exact(length).map_err(|_| Error::NoSpace)?;
-        self.make_room(job.bytes.capacity(), None)?;
-        job.charge = job.bytes.capacity();
+        // Old states make way once the file is read whole: until then
+        // the load can fail, and it takes only the room that is left.
+        self.has_room(job.bytes.capacity(), Some(job.buffer))?;
+        job.charge = job.bytes.capacity().min(self.left());
         self.state.borrow_mut().held += job.charge;
         Ok(())
     }
@@ -361,14 +363,13 @@ impl Text {
         let input = job.input.as_ref().ok_or(Error::Gone)?;
         ops::read(ctx, input.held, 0, 0)?;
         let took = History::byte_cost(&Vec::new());
-        self.make_room(took, None)?;
         let mut state = self.state.borrow_mut();
         let Some(Node::Buffer { history, .. }) =
             state.nodes.get_mut(&job.buffer)
         else {
             return Err(Error::Gone);
         };
-        let freed = history.reopen(input.length as u64)?;
+        let freed = history.reopen(input.length as u64);
         job.status.revision = history.head();
         job.status.changed = true;
         state.held += took;
@@ -401,15 +402,18 @@ impl Text {
         if !job.force && published != job.expected {
             return Err(Error::Stale);
         }
+        let more = job.bytes.capacity() - job.charge;
+        self.make_room(more, Some(job.buffer))?;
         let mut state = self.state.borrow_mut();
+        state.held += more;
+        job.charge += more;
         let Some(Node::Buffer { history, .. }) =
             state.nodes.get_mut(&job.buffer)
         else {
             return Err(Error::Gone);
         };
-        // The job's bytes are charged already. No save of this Buffer
-        // runs beside a refresh, and what a handle was opened on is
-        // released by the publication just below.
+        // No save of this Buffer runs beside a refresh, and what a
+        // handle was opened on is released by the publication just below.
         let bytes = core::mem::take(&mut job.bytes);
         let freed = history.commit("refresh", bytes, job.charge, &[])?;
         history.published();

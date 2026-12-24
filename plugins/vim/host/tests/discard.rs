@@ -263,6 +263,41 @@ fn a_reload_never_writes_over_an_outside_change() {
     assert_eq!(rig.disk("f"), b"new\n");
 }
 
+/// The next `:e!` in a row loads the file, and `u` still brings back
+/// what the other person had not saved.
+#[test]
+fn a_reload_of_the_file_finds_room_in_a_full_history() {
+    for file in [OPENED, "a longer text\n"] {
+        let (rig, _first, mut person) = inherited("discard-load", true);
+        rig.file("f", file.as_bytes());
+        person.keys(":e!<CR>");
+        assert_eq!(person.editor.text(), EDITED);
+        for _ in 0..3 {
+            person.keys(":e!<CR>");
+            let said = status(&mut person.tui);
+            assert_eq!(person.editor.text(), file, "{said}");
+        }
+        person.keys("u");
+        assert_eq!(person.editor.text(), EDITED);
+    }
+}
+
+/// One too large for all the room there is changes nothing.
+#[test]
+fn a_reload_that_no_drop_can_fit_keeps_text_and_history() {
+    let (rig, _first, mut person) = inherited("discard-large", true);
+    person.keys(":e!<CR>");
+    let before = shared(&rig);
+    rig.file("f", &[b'n'; LIMIT + 1]);
+    for _ in 0..2 {
+        person.keys(":e!<CR>");
+        let said = status(&mut person.tui);
+        assert!(said.contains("file too large or not enough space"), "{said}");
+        assert_eq!(person.editor.text(), EDITED);
+        assert_eq!(shared(&rig), before);
+    }
+}
+
 /// Undo and redo take their target from the Server, so they walk the
 /// states it kept.
 #[test]

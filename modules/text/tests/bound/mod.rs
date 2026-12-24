@@ -6,6 +6,7 @@ use super::{
     node, raw_replace,
 };
 
+mod loads;
 mod model;
 mod openings;
 mod patches;
