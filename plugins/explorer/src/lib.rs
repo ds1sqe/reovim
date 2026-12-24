@@ -55,10 +55,6 @@ use reovim_text_api::text;
 /// explorer's, as nvim says it.
 const E492: &str = "E492: Not an editor command: ";
 
-/// The most letters of a paste that go to a line of the Client's, one more
-/// than it takes, so it says when there are too many.
-const LINE: usize = 4097;
-
 /// The explorer, ready for a Client to load.
 #[must_use]
 pub fn boot() -> Booted {
@@ -254,12 +250,7 @@ impl Loaded {
     ) -> Result<(), Error> {
         let key = Key::of(press.key);
         if self.routed(ctx, press.clone())? {
-            let line = self.line_of(key);
-            let codes = line.chars().take(LINE).map(|c| Key::Char(c).code());
-            let mut presses =
-                codes.map(|key| keyboard::Press { key, ..press.clone() });
-            return presses
-                .try_for_each(|press| self.routed(ctx, press).map(|_| ()));
+            return self.paste_routed(ctx, press);
         }
         let Some(key) = key else { return Ok(()) };
         self.state.borrow_mut().message = String::new();

@@ -1,13 +1,9 @@
 //! A paste in the queue of keys: when it is its turn, and the line it is
 //! put on.
 
-use reovim_client_api::Key;
+use reovim_client_api::{Key, chrome::paste_whole};
 
 use super::{Calls, Editor, Error, Input, ROOT, String, TYPED, cell, ops};
-
-/// The most letters of a paste that go to a line, one more than any takes,
-/// so it says when there are too many.
-const LINE: usize = 4097;
 
 /// The number of the paste `input` is, when it is one.
 fn paste(input: &Input) -> Option<u32> {
@@ -94,17 +90,21 @@ impl Editor {
     }
 
     /// The first line of a paste, each char as if typed on the line that
-    /// took `input`. Nothing in it ends the line or runs it.
+    /// took `input`. Nothing in it ends the line or runs it. Where there
+    /// is no room for all of it, none of it goes in.
     pub(super) fn paste_routed(
         &self,
         ctx: &dyn Calls,
         input: &Input,
     ) -> Result<(), Error> {
         let Some(number) = paste(input) else { return Ok(()) };
-        for c in self.pasted_line(number).chars().take(LINE) {
+        let whole = paste_whole(&self.pasted_line(number), |key| {
             let mut input = input.clone();
-            input.press.key = Key::Char(c).code();
-            self.routed(ctx, input)?;
+            input.press.key = key.code();
+            self.route(ctx, input)
+        })?;
+        if !whole {
+            self.fails("E: the paste is too long for this line");
         }
         Ok(())
     }

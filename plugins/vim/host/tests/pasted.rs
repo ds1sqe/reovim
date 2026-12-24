@@ -668,6 +668,57 @@ fn a_paste_goes_to_the_line_of_the_cli_buffer() {
     assert_eq!(prompts(&mut scene), ["/module/fs/root > helpx"]);
 }
 
+/// The end of a long line is shown, with the cursor behind it.
+#[test]
+fn a_long_paste_is_whole_in_the_cli_buffer() {
+    let mut scene = Scene::new("pasted-cli-long", "ab\n");
+    typed(&mut scene.tui, ":cli<CR>\"");
+    scene.paste(&format!("{}END", "y".repeat(70_000)));
+    typed(&mut scene.tui, "\"");
+    let shown = lines(&mut scene.tui);
+    assert!(shown.iter().any(|line| line.contains("yEND\"")), "{shown:?}");
+}
+
+/// A line that is run has at most 1 MiB. What the last one printed is far
+/// over what one edit of the Buffer takes.
+#[test]
+fn a_paste_no_cli_line_takes_is_refused_and_the_most_it_takes_runs() {
+    let mut scene = Scene::new("pasted-cli-most", "ab\n");
+    typed(&mut scene.tui, ":cli<CR>\"");
+    scene.paste(&"y".repeat(1 << 20));
+    assert_eq!(prompts(&mut scene), ["/module/fs/root > \""]);
+    let ctx = scene.host.own();
+    let said = cell::resolve(&ctx, ROOT, "/self/cli/messages").unwrap();
+    let said = String::from_utf8(ops::bytes(&ctx, said).unwrap()).unwrap();
+    assert!(said.contains("E: the paste is too long for this line"), "{said}");
+    scene.paste(&"y".repeat((1 << 20) - 2));
+    typed(&mut scene.tui, "\"<CR>\"ok\"<CR>");
+    let shown = lines(&mut scene.tui);
+    assert!(shown.iter().any(|line| line.trim() == "ok"), "{shown:?}");
+}
+
+/// The line is as it was before the paste, with the cursor in it, and what
+/// just fits goes in.
+#[test]
+fn a_paste_too_long_for_its_line_is_refused_whole() {
+    let said = "E: the paste is too long for this line";
+    let text = "  abc\nQa\n";
+    let mut scene = Scene::new("pasted-room", text);
+    typed(&mut scene.tui, ":s/abc/Qa<Left>");
+    scene.paste(&"y".repeat(4089));
+    assert_eq!(scene.editor.message(), said);
+    typed(&mut scene.tui, "z<CR>");
+    assert_eq!(scene.editor.text(), "  Qza\nQa\n");
+    typed(&mut scene.tui, "u/Qa<Left>");
+    scene.paste(&"y".repeat(1023));
+    assert_eq!(scene.editor.message(), said);
+    typed(&mut scene.tui, "<CR>");
+    assert_eq!(scene.editor.position(), (1, 0));
+    typed(&mut scene.tui, "gg:s/abc/Qa<Left>");
+    scene.paste(&"y".repeat(4088));
+    assert_eq!(scene.editor.message(), "", "it just fits");
+}
+
 /// Behind half a command that goes to a window of the cli buffer it goes
 /// to the line there, not to the text left behind.
 #[test]

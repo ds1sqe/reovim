@@ -242,8 +242,10 @@ pub fn line_count(text: &str) -> usize {
     line_at(text, text.len()) - usize::from(text.ends_with('\n'))
 }
 
+/// The line `at` is on. A Plugin whose Buffer refused its text gives a
+/// place past the end, which is on the last line.
 pub fn line_at(text: &str, at: usize) -> usize {
-    1 + text[..at].bytes().filter(|&b| b == b'\n').count()
+    1 + text.bytes().take(at).filter(|&b| b == b'\n').count()
 }
 
 pub fn gutter_width(

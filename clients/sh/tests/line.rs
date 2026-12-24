@@ -76,6 +76,9 @@ fn a_completion_replaces_the_token() {
     line.apply(&several);
     assert_eq!(line.text(), "ls /module/fs");
     assert_eq!(line.render("").1, 13);
+    line.put(13, &"x".repeat(70_000));
+    assert_eq!(line.render("").1, 70_013);
+    line.put(13, "");
     line.apply(&Completion::default());
     assert_eq!(line.text(), "ls /module/fs");
 

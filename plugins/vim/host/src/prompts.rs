@@ -78,7 +78,8 @@ impl Editor {
         }
     }
 
-    pub(super) fn routed(
+    /// `input` as the line that has the keys answers it, if one does.
+    pub(super) fn route(
         &self,
         mut ctx: &dyn Calls,
         input: Input,
@@ -87,7 +88,15 @@ impl Editor {
         let h = ctx.open(rd, Rights::WRITE)?;
         let result = regions::Call(&mut ctx, h).route(input);
         ops::close(ctx, h)?;
-        match result {
+        result
+    }
+
+    pub(super) fn routed(
+        &self,
+        ctx: &dyn Calls,
+        input: Input,
+    ) -> Result<bool, Error> {
+        match self.route(ctx, input) {
             Err(error @ (Error::Invalid | Error::NoSpace)) => {
                 self.refused_line(error);
                 Ok(true)

@@ -60,6 +60,13 @@ keys normal ':'
 paste_in normal "$DIR/pasted/code"
 shown normal ':if (a) {' bottom
 keys normal Escape
+# One more byte than the line takes: none of it goes in.
+printf 'y%.0s' {1..4097} > "$DIR/pasted/long"
+keys normal ':' e c h o
+paste_in normal "$DIR/pasted/long"
+shown normal 'E: the paste is too long for this line'
+shown normal '^:echo *$' bottom
+keys normal Escape
 # No end comes: Ctrl-C after a pause gives it up, and after one more a key
 # is a key. A person who types on is told why nothing happens.
 "${TMUX[@]}" send-keys -t normal -H 1b 5b 32 30 30 7e 61
@@ -86,3 +93,16 @@ marks normal h 'going on'
 kill -TERM "$editor"
 ended normal
 marks normal l 'a signal'
+
+# A line of 1 MB goes to the cli buffer whole, and the next one runs.
+pasting cli
+{ head -c 1000000 /dev/zero | tr '\0' y; printf 'END'; } > "$DIR/pasted/line"
+keys cli ':cli' Enter
+shown cli '/pasted >'
+keys cli '"'
+paste_in cli "$DIR/pasted/line"
+shown cli 'yEND'
+keys cli '"' Enter
+keys cli '"ok"' Enter
+shown cli '^ok *$'
+"${TMUX[@]}" kill-session -t cli

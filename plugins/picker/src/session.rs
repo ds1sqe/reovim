@@ -280,10 +280,8 @@ impl Session {
         size: &window::Size,
     ) -> (String, window::View) {
         let (mut text, column) = self.line.render(&self.label);
-        let cursor = text
-            .char_indices()
-            .nth(usize::from(column))
-            .map_or(text.len(), |(at, _)| at);
+        let cursor =
+            text.char_indices().nth(column).map_or(text.len(), |(at, _)| at);
         let top = query_start(&text, cursor, size.cols.max(1));
         if !self.status.is_empty() {
             let _ = write!(text, "  [{}]", plain(&self.status));

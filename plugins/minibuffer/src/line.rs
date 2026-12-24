@@ -102,10 +102,8 @@ impl Editing {
 
     pub fn render(&self, prompt: &str) -> (String, usize) {
         let (mut text, column) = self.line.render(prompt);
-        let cursor = text
-            .char_indices()
-            .nth(usize::from(column))
-            .map_or(text.len(), |(at, _)| at);
+        let cursor =
+            text.char_indices().nth(column).map_or(text.len(), |(at, _)| at);
         if let Some(menu) = &self.menu {
             text.push_str("  ");
             text.push_str(&menu.render());

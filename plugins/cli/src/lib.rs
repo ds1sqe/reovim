@@ -49,6 +49,9 @@ use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, encode, ops, sgr};
 use reovim_text_api::text;
 
+/// The most bytes one `text::Edit` takes, and a line that is run.
+const PIECE: usize = 1 << 20;
+
 /// The cli buffer, ready for a Client to load.
 #[must_use]
 pub fn boot() -> Booted {
@@ -284,9 +287,7 @@ impl Loaded {
             return Ok(());
         }
         if let Key::Paste(number) = key {
-            let line = self.pasted.as_ref().map(|line| line(number));
-            let mut chars = line.iter().flat_map(|line| line.chars());
-            return chars.try_for_each(|c| self.pressed(ctx, Key::Char(c)));
+            return self.paste(ctx, number);
         }
         let act = self.state.borrow_mut().line.key(key);
         match act {
@@ -307,6 +308,18 @@ impl Loaded {
             }
         }
         Ok(())
+    }
+
+    /// The line of a paste, each char as if typed, or none of it where
+    /// the line would be too long to run.
+    fn paste(&self, ctx: &dyn Calls, number: u32) -> Result<(), Error> {
+        let Some(line) = &self.pasted else { return Ok(()) };
+        let line = line(number);
+        if self.state.borrow().line.text().len() + line.len() > PIECE {
+            let said = "E: the paste is too long for this line";
+            return self.messages.push(ctx, 3, said);
+        }
+        line.chars().try_for_each(|c| self.pressed(ctx, Key::Char(c)))
     }
 
     /// Tab: what may stand where the line does, found over the tree
@@ -430,30 +443,45 @@ impl Loaded {
         let mut shell = self.state.borrow().shell.clone();
         shell.refresh(ctx)?;
         self.state.borrow_mut().shell = shell;
-        let Some(edit) = self.state.borrow_mut().refilled() else {
-            return Ok(());
-        };
         let h = self.state.borrow().h.ok_or(Error::Closed)?;
-        text::Call(&mut ctx, h).replace(edit)
+        let text = self.state.borrow().filled();
+        let next = || self.state.borrow().refilled(&text);
+        while let Some(edit) = next() {
+            let at = count(edit.at);
+            let end = at + edit.text.len();
+            text::Call(&mut ctx, h).replace(edit)?;
+            // What the Buffer has now, and no more than it took.
+            let held = &mut self.state.borrow_mut().text;
+            held.truncate(at);
+            held.push_str(&text[at..end]);
+        }
+        Ok(())
     }
 }
 
 impl Cli {
-    /// What the region shows now in place of what it showed, or
-    /// nothing where a key moved the cursor alone.
-    fn refilled(&mut self) -> Option<text::Edit> {
-        let text = format!(
+    /// What the region shows now.
+    fn filled(&self) -> String {
+        format!(
             "{}{}{}",
             self.transcript,
             self.shell.prompt(),
             self.line.text()
-        );
+        )
+    }
+
+    /// The next piece of `text` in place of what the region showed from
+    /// there on, or nothing where it shows all of it.
+    fn refilled(&self, text: &str) -> Option<text::Edit> {
         if text == self.text {
             return None;
         }
-        let was = core::mem::replace(&mut self.text, text);
-        let text = self.text.clone();
-        Some(text::Edit { at: 0, len: was.len() as u64, text })
+        let pairs = text.bytes().zip(self.text.bytes());
+        let same = pairs.take_while(|(new, old)| new == old).count();
+        let at = text.floor_char_boundary(same);
+        let end = text.floor_char_boundary(at + PIECE);
+        let len = (self.text.len() - at) as u64;
+        Some(text::Edit { at: at as u64, len, text: text[at..end].into() })
     }
 
     /// The prompt and the line into the transcript; false for an empty
@@ -513,7 +541,6 @@ impl Cli {
     /// which it counts in chars.
     fn cursor(&self) -> usize {
         let (line, column) = self.line.render(&self.shell.prompt());
-        let column = usize::from(column);
         let before: usize = line.chars().take(column).map(char::len_utf8).sum();
         self.transcript.len() + before
     }

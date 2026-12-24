@@ -97,12 +97,12 @@ impl Line {
 
     /// The line after `prompt`, and the cursor column.
     #[must_use]
-    pub fn render(&self, prompt: &str) -> (String, u16) {
+    pub fn render(&self, prompt: &str) -> (String, usize) {
         let column =
             prompt.chars().count() + self.text[..self.cursor].chars().count();
         let mut line = String::from(prompt);
         line.push_str(&self.text);
-        (line, u16::try_from(column).unwrap_or(u16::MAX))
+        (line, column)
     }
 
     /// The text is the typed one again: the next Up searches for what

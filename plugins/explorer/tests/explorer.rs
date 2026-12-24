@@ -72,18 +72,29 @@ fn create_uses_minibuffer_and_selects_the_file_and_directory() {
 /// where a letter is a command, it is nothing.
 #[test]
 fn a_paste_goes_to_the_line_that_takes_letters() {
-    let (rig, _host, mut tui) = creation_scene("pasted");
+    let (rig, host, mut tui) = creation_scene("pasted");
     let before = listing_frame(&mut tui).lines;
     press(&mut tui, Key::Paste(1));
     assert_eq!(listing_frame(&mut tui).lines, before);
-    reovim_rig::typed(&mut tui, "a");
-    press(&mut tui, Key::Paste(2));
-    assert_eq!(frame(&mut tui).lines.last().unwrap(), "Create: pasted 2");
-    reovim_rig::typed(&mut tui, "x<CR>");
-    assert_eq!(std::fs::read(rig.dir().join("work/pasted 2x")).unwrap(), b"");
     reovim_rig::typed(&mut tui, ":n");
     press(&mut tui, Key::Paste(3));
     assert!(frame(&mut tui).status.ends_with(":npasted 3"));
+    reovim_rig::typed(&mut tui, "<Esc>a");
+    press(&mut tui, Key::Paste(2));
+    assert_eq!(frame(&mut tui).lines.last().unwrap(), "Create: pasted 2");
+    // One byte more than there is room for.
+    press(&mut tui, Key::Paste(4096 - 7));
+    assert_eq!(frame(&mut tui).lines.last().unwrap(), "Create: pasted 2");
+    let ctx = host.own();
+    let root = reovim_sdk::walk::ROOT;
+    let history = "/self/notifications/history";
+    let rd = reovim_sdk::cell::resolve(&ctx, root, history).unwrap();
+    let history = reovim_sdk::ops::bytes(&ctx, rd).unwrap();
+    let history = String::from_utf8(history).unwrap();
+    let said = "E: the paste is too long for this line";
+    assert!(history.contains(said), "{history}");
+    reovim_rig::typed(&mut tui, "x<CR>");
+    assert_eq!(std::fs::read(rig.dir().join("work/pasted 2x")).unwrap(), b"");
 }
 
 #[test]
@@ -172,7 +183,10 @@ fn table(seen: &Seen) -> Table {
     let seen = seen.clone();
     Box::new(move |want| match want {
         Want::Container => {
-            let line = |number| format!("pasted {number}");
+            let line = |number| match number {
+                100.. => "n".repeat(number as usize),
+                _ => format!("pasted {number}"),
+            };
             let explorer = reovim_plugin_explorer::pasting(line);
             Some((String::from("explorer"), explorer))
         }

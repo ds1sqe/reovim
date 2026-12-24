@@ -12,7 +12,10 @@
 //! assert_eq!(context.search, NONE);
 //! ```
 
+use reovim_kernel_interface::Error;
 use reovim_sdk::declare;
+
+use crate::Key;
 
 declare! {
     use crate::resolver::Input;
@@ -375,4 +378,48 @@ impl Default for view_options::Values {
             foldignore: "#".into(),
         }
     }
+}
+
+/// Type `text` with `route` where there is room for all of it, and say so.
+///
+/// A line that refuses a char is full: the chars before it are taken out
+/// again, so that no part of a paste is run.
+///
+/// ```
+/// use reovim_client_api::{Key, chrome::paste_whole};
+/// use reovim_kernel_interface::Error;
+/// let mut line = String::from("ab");
+/// let mut route = |key| {
+///     match key {
+///         Key::Char(_) if line.len() == 4 => return Err(Error::Invalid),
+///         Key::Char(c) => line.push(c),
+///         _ => drop(line.pop()),
+///     }
+///     Ok(true)
+/// };
+/// assert_eq!(paste_whole("cde", &mut route), Ok(false));
+/// assert_eq!(paste_whole("cd", &mut route), Ok(true));
+/// assert_eq!(line, "abcd");
+/// ```
+///
+/// # Errors
+///
+/// What `route` gives for another reason than a full line.
+pub fn paste_whole(
+    text: &str,
+    mut route: impl FnMut(Key) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let sent = text.chars().try_fold(0, |sent, c| {
+        route(Key::Char(c)).map_err(|error| (sent, error))?;
+        Ok(sent + 1)
+    });
+    let sent = match sent {
+        Ok(_) => return Ok(true),
+        Err((sent, Error::Invalid | Error::NoSpace)) => sent,
+        Err((_, error)) => return Err(error),
+    };
+    for _ in 0..sent {
+        route(Key::Backspace)?;
+    }
+    Ok(false)
 }
