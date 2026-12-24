@@ -270,7 +270,7 @@ fn discarded_stderr_does_not_retain_a_daemonized_childs_stream() {
     let pid = std::str::from_utf8(&pid).unwrap().parse::<u32>().unwrap();
     let _background = Background(pid);
     // The child outlives this wait, so a stderr it held open would fail.
-    assert!(drain(&mut *process, Stream::Err).is_empty());
+    assert_eq!(drain(&mut *process, Stream::Err), b"");
     assert_eq!(terminal(&mut *process), Status::Exited(0));
     drop(process);
     assert!(
