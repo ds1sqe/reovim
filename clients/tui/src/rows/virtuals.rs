@@ -25,63 +25,6 @@ pub(super) fn line_items(
         .collect()
 }
 
-pub(super) fn inline(
-    source: Vec<Glyph>,
-    items: &[&Virtual],
-    text: &str,
-    tabstop: usize,
-) -> Vec<Glyph> {
-    if !items.iter().any(|v| v.placement == Virtual::COL) {
-        return source;
-    }
-    let mut out = Vec::new();
-    let mut column = 0;
-    let mut items = items
-        .iter()
-        .copied()
-        .filter(|item| item.placement == Virtual::COL)
-        .peekable();
-    for group in source.chunk_by(|a, b| a.at == b.at) {
-        insert(&mut out, &mut items, group[0].at, &mut column, tabstop);
-        source_group(&mut out, group, text, &mut column, tabstop);
-    }
-    insert(&mut out, &mut items, usize::MAX, &mut column, tabstop);
-    out
-}
-
-fn insert<'a>(
-    out: &mut Vec<Glyph>,
-    items: &mut core::iter::Peekable<impl Iterator<Item = &'a Virtual>>,
-    at: usize,
-    column: &mut usize,
-    tabstop: usize,
-) {
-    while items.peek().is_some_and(|item| crate::at_of(item.at) <= at) {
-        let item = items.next().expect("peeked item");
-        out.extend(glyphs(item, Origin::Inline, column, usize::MAX, tabstop));
-    }
-}
-
-fn source_group(
-    out: &mut Vec<Glyph>,
-    group: &[Glyph],
-    text: &str,
-    column: &mut usize,
-    tabstop: usize,
-) {
-    if text.as_bytes().get(group[0].at) != Some(&b'\t') {
-        *column += group.iter().map(|g| g.width).sum::<usize>();
-        out.extend_from_slice(group);
-        return;
-    }
-    let cells = tabstop - *column % tabstop;
-    for i in 0..cells {
-        let glyph = group[i.min(group.len() - 1)].clone();
-        out.push(glyph);
-    }
-    *column += cells;
-}
-
 fn glyphs(
     item: &Virtual,
     origin: Origin,
@@ -148,16 +91,19 @@ fn whole(
 ) -> Row {
     Row {
         indent: 0,
-        painted: None,
         at,
         end: at,
         line,
         first: false,
         ending: RowEnd::Wrap,
-        glyphs: glyphs(item, Origin::Virtual, &mut 0, width, tabstop),
         placement: Some(item.placement),
         addressable: false,
         folded: 0,
+        inline: false,
+        piece: None,
+        own: glyphs(item, Origin::Virtual, &mut 0, width, tabstop),
+        over: Vec::new(),
+        padding: Vec::new(),
     }
 }
 
@@ -190,7 +136,7 @@ pub(super) fn decorate(
     }
     let mut source = out.split_off(first);
     let last = source.last().expect("a source line has a row");
-    let caret = last.glyphs.is_empty() && !last.first;
+    let caret = last.is_empty() && !last.first;
     let index = source.len().saturating_sub(1 + usize::from(caret));
     eol(&mut source[index], items, width, tabstop);
     for row in source {
@@ -220,29 +166,18 @@ fn below(
 }
 
 fn eol(row: &mut Row, items: &[&Virtual], width: usize, tabstop: usize) {
-    let source = row.glyphs.len();
-    let mut column =
-        row.indent + row.glyphs.iter().map(|g| g.width).sum::<usize>();
+    let mut column = row.indent + row.width();
     for item in items.iter().filter(|v| v.placement == Virtual::EOL) {
         if column >= width {
             break;
         }
-        append(&mut row.glyphs, item, Origin::Eol, ' ', 1, column);
+        append(&mut row.own, item, Origin::Eol, ' ', 1, column);
         column += 1;
         let left = width - column;
-        row.glyphs.extend(glyphs(
-            item,
-            Origin::Eol,
-            &mut column,
-            left,
-            tabstop,
-        ));
+        row.own.extend(glyphs(item, Origin::Eol, &mut column, left, tabstop));
     }
-    if row.glyphs.len() > source
-        && let Some(painted) = &mut row.painted
-    {
-        painted.truncate(source);
-        painted.extend_from_slice(&row.glyphs[source..]);
+    if !row.own.is_empty() {
+        row.padding.clear();
     }
 }
 
@@ -308,17 +243,10 @@ pub(super) fn overlay(
     width: usize,
 ) {
     for item in items.iter().filter(|v| v.placement == Virtual::OVERLAY) {
-        let mut column = 0;
         for row in rows.iter_mut() {
-            let cells = row.extent().saturating_sub(row.indent);
-            overlay_row(
-                row,
-                item,
-                text,
-                (width - row.indent).max(cells),
-                column,
-            );
-            column += cells;
+            let start = row.piece.as_ref().map_or(0, |p| p.start.cells);
+            let width = (width - row.indent).max(row.width());
+            overlay_row(row, item, text, width, start);
         }
     }
 }
@@ -330,65 +258,70 @@ fn overlay_row(
     width: usize,
     start: usize,
 ) {
-    let mut glyphs = row.painted.take().unwrap_or_else(|| row.glyphs.clone());
+    let first = crate::at_of(item.column);
     for (index, c) in item.text.chars().enumerate() {
-        let column = crate::at_of(item.column).saturating_add(index);
+        let column = first.saturating_add(index);
         if column < start || column - start >= width || crate::width(c) != 1 {
             continue;
         }
-        let column = column - start;
-        let Some(index) = blank_index(row, column, text) else { continue };
-        blank_padding(&mut glyphs, row, column, width, start);
-        let Some(glyph) = glyphs.get_mut(index) else { continue };
-        glyph.c = c;
-        glyph.meaning = item.style;
+        paint_over(row, column - start, start, (c, item.style), text);
     }
-    row.painted = Some(glyphs);
 }
 
-fn blank_index(row: &Row, column: usize, text: &str) -> Option<usize> {
-    let cell = row.indent + column;
-    let index = row.glyphs.partition_point(|g| g.cell < cell);
-    let Some(glyph) = row.glyphs.get(index) else {
-        let end = row.extent().max(row.indent);
-        return (row.ending == RowEnd::Last && cell >= end)
-            .then(|| row.glyphs.len() + (cell - end));
-    };
-    if glyph.cell != cell {
-        return None;
+fn paint_over(
+    row: &mut Row,
+    column: usize,
+    start: usize,
+    (c, meaning): (char, u64),
+    text: &str,
+) {
+    if column >= row.width() {
+        pad_to(row, column, start);
+        let index = column - row.width();
+        if let Some(glyph) = row.padding.get_mut(index) {
+            (glyph.c, glyph.meaning) = (c, meaning);
+        }
+        return;
     }
-    (glyph.origin == Origin::Source
+    let Some((index, glyph)) = blank_at(row, column, text) else { return };
+    let glyph = Glyph { c, meaning, ..glyph };
+    match row.over.binary_search_by_key(&index, |over| over.0) {
+        Ok(at) => row.over[at].1 = glyph,
+        Err(at) => row.over.insert(at, (index, glyph)),
+    }
+}
+
+/// The blank of the source at `column`, which an overlay may paint over.
+fn blank_at(row: &Row, column: usize, text: &str) -> Option<(usize, Glyph)> {
+    let cell = row.indent + column;
+    let (first, glyphs) = row.glyphs_from(|_, start| start <= cell);
+    let (index, glyph) =
+        (first..).zip(glyphs).find(|(_, glyph)| glyph.cell >= cell)?;
+    (glyph.cell == cell
+        && glyph.origin == Origin::Source
         && glyph.c == ' '
         && glyph.width == 1
         && matches!(text.as_bytes().get(glyph.at), Some(b' ' | b'\t')))
-    .then_some(index)
+    .then_some((index, glyph))
 }
 
-fn blank_padding(
-    glyphs: &mut Vec<Glyph>,
-    row: &Row,
-    column: usize,
-    width: usize,
-    start: usize,
-) {
+/// Empty cells from the end of the text to `column`.
+fn pad_to(row: &mut Row, column: usize, start: usize) {
     if row.ending != RowEnd::Last {
         return;
     }
-    let mut end = glyphs.last().map_or(0, |g| g.cell + g.width - row.indent);
-    while end <= column && end < width {
-        glyphs.push(Glyph {
-            at: row.end,
-            tab: None,
-            c: ' ',
-            width: 1,
-            meaning: 0,
-            attrs: 0,
-            blank: true,
-            column: start + end,
-            cell: row.indent + end,
-            ending: true,
-            origin: Origin::Source,
-        });
-        end += 1;
-    }
+    let from = row.width() + row.padding.len();
+    row.padding.extend((from..=column).map(|cell| Glyph {
+        at: row.end,
+        tab: None,
+        c: ' ',
+        width: 1,
+        meaning: 0,
+        attrs: 0,
+        blank: true,
+        column: start + cell,
+        cell: row.indent + cell,
+        ending: true,
+        origin: Origin::Source,
+    }));
 }

@@ -303,12 +303,15 @@ impl Layout {
         )?;
         let virtuals =
             super::rows::read(*ctx, request.over, &text, range, self.window)?;
+        let text = Rc::new(text);
+        let top = self.top.get().saturating_sub(origin);
+        let moved = request.delta.unsigned_abs();
         let rows = super::rows::build(
             &text,
             width,
             &values,
             &hidden,
-            at,
+            super::rows::Near::new(at, top, count, moved),
             range,
             (&virtuals, &folds.items),
         );
@@ -317,7 +320,7 @@ impl Layout {
         let first = super::rows::top(
             &rows,
             cursor,
-            self.top.get().saturating_sub(origin),
+            top,
             super::at_of(size.rows).max(1),
             super::at_of(values.scrolloff),
         );

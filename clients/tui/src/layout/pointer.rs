@@ -228,12 +228,14 @@ impl Projection {
         );
         let virtuals =
             crate::rows::read(ctx, self.stamp.over, &self.text, range, window)?;
+        let cursor = crate::at_of(self.view.cursor).saturating_sub(self.origin);
+        let moved = delta.unsigned_abs();
         let rows = crate::rows::build(
             &self.text,
             cols.saturating_sub(self.gutter).max(1),
             &self.values,
             &hidden,
-            crate::at_of(self.view.cursor).saturating_sub(self.origin),
+            crate::rows::Near::new(cursor, top, height + margin, moved),
             range,
             (&virtuals, &self.folds.items),
         );
@@ -252,7 +254,6 @@ impl Projection {
         } else {
             last.saturating_sub(margin).max(low)
         };
-        let cursor = crate::at_of(self.view.cursor).saturating_sub(self.origin);
         let on = crate::rows::containing(&rows, cursor);
         let target = on.clamp(low, high);
         let target = crate::rows::source(&rows, target, target >= on);
@@ -373,7 +374,7 @@ impl pointer_rows::Api for Layout {
                 p.width(),
                 &p.values,
                 &[],
-                at,
+                crate::rows::Near::new(at, at, 1, 0),
                 range,
                 (&items, &p.folds.items),
             );

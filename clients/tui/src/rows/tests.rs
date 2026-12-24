@@ -1,5 +1,26 @@
 use super::*;
-use alloc::string::String;
+
+impl Row {
+    /// All its cells as they are drawn.
+    pub(crate) fn painted(&self) -> impl Iterator<Item = Glyph> + '_ {
+        self.painted_from(0).1
+    }
+}
+
+/// Every row, as if each place were near.
+fn build(
+    text: &str,
+    width: usize,
+    options: &Values,
+    hidden: &[(usize, usize)],
+    cursor: usize,
+    range: (usize, usize),
+    extra: (&[Virtual], &[reovim_client_api::folds::Closed]),
+) -> Vec<Row> {
+    let near = Near { cursor, top: cursor, reach: usize::MAX };
+    let text = Rc::new(String::from(text));
+    super::build(&text, width, options, hidden, near, range, extra)
+}
 
 #[test]
 fn conceal_and_cursor_line_use_the_same_source_mapping() {
@@ -14,7 +35,7 @@ fn conceal_and_cursor_line_use_the_same_source_mapping() {
         (&[], &[]),
     );
     assert_eq!(
-        rows[0].glyphs.iter().map(|g| g.c).collect::<alloc::string::String>(),
+        rows[0].glyphs().map(|g| g.c).collect::<alloc::string::String>(),
         "abcd"
     );
     assert_eq!(position(&rows[0], 2), 4);
@@ -28,7 +49,7 @@ fn conceal_and_cursor_line_use_the_same_source_mapping() {
         (&[], &[]),
     );
     assert_eq!(
-        rows[0].glyphs.iter().map(|g| g.c).collect::<alloc::string::String>(),
+        rows[0].glyphs().map(|g| g.c).collect::<alloc::string::String>(),
         "**ab"
     );
 }
@@ -63,7 +84,7 @@ fn end_markers_do_not_create_an_extra_motion_row() {
     let text = alloc::format!("{}\nnext\n", "a".repeat(80));
     let values = Values { wrap: true, list: true, ..Values::default() };
     let rows = build(&text, 80, &values, &[], 0, (0, text.len()), (&[], &[]));
-    assert_eq!(rows[1].glyphs[0].c, '$');
+    assert_eq!(rows[1].glyphs().next().unwrap().c, '$');
     let next = super::advanced(&rows, 0, 1);
     assert_eq!(position(&rows[next], 0), 81);
     assert_eq!(rows[next].line, 2);
@@ -119,12 +140,7 @@ fn rows_with_moved_marker(decoration: Virtual) -> Vec<String> {
     values.listchars.lf.mode = 1;
     let rows =
         build(text, 5, &values, &[], 0, (0, text.len()), (&[decoration], &[]));
-    rows.iter()
-        .map(|row| {
-            let glyphs = row.painted.as_deref().unwrap_or(&row.glyphs);
-            glyphs.iter().map(|g| g.c).collect()
-        })
-        .collect()
+    rows.iter().map(|row| row.painted().map(|g| g.c).collect()).collect()
 }
 
 #[test]
@@ -205,10 +221,7 @@ fn virtual_blocks_count_height_but_only_source_is_a_motion_destination() {
         (&items, &[]),
     );
     let first = top(&rows, 0, 0, 3, 0);
-    assert_eq!(
-        rows[first].glyphs.iter().map(|g| g.c).collect::<String>(),
-        "A3"
-    );
+    assert_eq!(rows[first].glyphs().map(|g| g.c).collect::<String>(), "A3");
     assert_eq!(rows[first].at, 0);
     assert_eq!(hit(&rows[first], 0), None);
     assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 2);
@@ -235,7 +248,7 @@ fn inline_eof_at_a_wrapped_edge_keeps_an_addressable_cursor_after_it() {
     let on = containing(&rows, 2);
     assert_eq!(column(&rows[on], 2, false), 0);
     assert_eq!(position(&rows[on], 0), 2);
-    let previous = rows[on - 1].glyphs.last().unwrap();
+    let previous = rows[on - 1].glyphs().last().unwrap();
     assert_eq!(previous.c, '!');
     assert_eq!(top_byte(text, &rows[on]), 1);
 }
@@ -276,20 +289,12 @@ fn a_closed_fold_is_one_unwrapped_row_with_header_mapping_and_no_virtuals() {
         (0, text.len()),
         (&virtuals, &[fold]),
     );
-    assert_eq!(
-        rows[0].glyphs.iter().map(|g| g.c).collect::<String>(),
-        "+--3 line"
-    );
+    assert_eq!(rows[0].glyphs().map(|g| g.c).collect::<String>(), "+--3 line");
     let clip = super::horizontal::Clip::new(&rows[0], 0, 8, None);
     assert!(clip.last);
     assert_eq!(rows[0].folded, 3);
     assert!(
-        rows[1]
-            .glyphs
-            .iter()
-            .map(|g| g.c)
-            .collect::<String>()
-            .starts_with("tail")
+        rows[1].glyphs().map(|g| g.c).collect::<String>().starts_with("tail")
     );
     assert_eq!(position(&rows[0], 50), 0);
     assert_eq!(hit(&rows[0], 6), Some(0));
@@ -319,12 +324,7 @@ fn a_large_closed_fold_fills_the_viewport_from_visible_source_blocks() {
         build(&text, 30, &Values::default(), &[], 20_000, range, (&[], &folds));
     assert_eq!(rows[0].folded, 10_002);
     assert!(
-        rows[1]
-            .glyphs
-            .iter()
-            .map(|g| g.c)
-            .collect::<String>()
-            .starts_with("tail")
+        rows[1].glyphs().map(|g| g.c).collect::<String>().starts_with("tail")
     );
     assert_eq!(top_byte(&text, &rows[0]), 0);
     assert_eq!(rows[1].line, 10_003);
@@ -342,21 +342,12 @@ fn overlays_keep_tab_hits_wrap_and_source_cursor_geometry() {
         Virtual { column: 6, ..item(0, Virtual::OVERLAY, "X") },
     ];
     let shown = build(text, 5, &values, &[], 0, (0, text.len()), (&items, &[]));
-    assert_eq!(
-        shown[0]
-            .painted
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(|g| g.c)
-            .collect::<String>(),
-        "  │ │"
-    );
+    assert_eq!(shown[0].painted().map(|g| g.c).collect::<String>(), "  │ │");
     assert_eq!(
         shown[1..]
             .iter()
             .take_while(|row| row.line == shown[0].line)
-            .flat_map(|row| row.painted.as_ref().unwrap().iter())
+            .flat_map(Row::painted)
             .map(|g| g.c)
             .collect::<String>(),
         "│text"
@@ -382,8 +373,8 @@ fn overlay_padding_does_not_wrap_or_replace_existing_text() {
         Virtual { column: 7, ..item(2, Virtual::OVERLAY, "│") },
     ];
     let rows = build(text, 4, &values, &[], 0, (0, text.len()), (&items, &[]));
-    assert_eq!(rows[0].glyphs[0].c, 'x');
-    assert_eq!(rows[1].glyphs, Vec::new());
+    assert_eq!(rows[0].glyphs().next().unwrap().c, 'x');
+    assert_eq!(rows[1].glyphs().count(), 0);
     assert_eq!(advanced(&rows, 0, 1), 1);
     assert_eq!(hit(&rows[1], 3), Some(2));
 }
@@ -397,7 +388,7 @@ fn an_overlay_space_at_higher_priority_replaces_a_lower_guide() {
         Virtual { priority: 9, ..item(0, Virtual::OVERLAY, " ") },
     ];
     let rows = build(text, 20, &values, &[], 0, (0, text.len()), (&items, &[]));
-    assert_eq!(rows[0].painted.as_ref().unwrap()[0].c, ' ');
+    assert_eq!(rows[0].painted().next().unwrap().c, ' ');
     assert_eq!(hit(&rows[0], 0), Some(0));
 }
 
@@ -419,11 +410,8 @@ fn overlays_use_display_columns_after_inline_cells_and_keep_eol_text() {
         (0, text.len()),
         (&items, &[]),
     );
-    let painted = rows[0].painted.as_ref().unwrap();
-    assert_eq!(
-        painted.iter().map(|g| g.c).collect::<String>(),
-        "V │  word eol"
-    );
+    let painted = rows[0].painted();
+    assert_eq!(painted.map(|g| g.c).collect::<String>(), "V │  word eol");
     assert_eq!(hit(&rows[0], 2), Some(1));
     assert_eq!(column(&rows[0], 0, false), 1);
 }
@@ -437,4 +425,113 @@ fn prose_indent_hits_source_after_a_concealed_marker() {
     assert_eq!(column(&rows[1], 8, false), 2);
     assert_eq!(hit(&rows[1], 0), Some(8));
     assert_eq!(hit(&rows[1], 3), Some(9));
+}
+
+/// The rows from `from` on that are in `all` too, one after another.
+fn assert_run(all: &[Row], near: &[Row], from: usize, count: usize) {
+    let at = |rows: &[Row]| containing(rows, from);
+    assert_eq!(all[at(all)..][..count], near[at(near)..][..count]);
+}
+
+#[test]
+fn a_long_wrapped_line_gives_the_rows_near_the_top_and_the_cursor() {
+    let text = Rc::new("abc def ".repeat(100_000));
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = |near| {
+        let range = (0, text.len());
+        super::build(&text, 80, &values, &[], near, range, (&[], &[]))
+    };
+    let (cursor, top_at) = (700_000, 40_000);
+    let all = rows(Near { cursor, top: top_at, reach: usize::MAX });
+    assert!(all.len() > 10_000);
+    let near = rows(Near::new(cursor, top_at, 24, 10));
+    assert!(near.len() < 1000, "{} rows", near.len());
+    for at in [cursor, top_at] {
+        assert_run(&all, &near, at, 24);
+        for delta in [-10, 10] {
+            let (a, b) =
+                (advanced(&all, at, delta), advanced(&near, at, delta));
+            assert_eq!(all[a], near[b]);
+        }
+    }
+    let first = |rows: &[Row]| rows[top(rows, cursor, top_at, 24, 5)].clone();
+    assert_eq!(first(&all), first(&near));
+}
+
+#[test]
+fn a_window_reaches_from_a_short_line_or_a_fold_into_a_long_one() {
+    let text = Rc::new(alloc::format!("a\nb\n{}\n", "x".repeat(100_000)));
+    let values = Values { wrap: true, ..Values::default() };
+    let fold =
+        reovim_client_api::folds::Closed { from: 0, to: 4, line: 0, lines: 2 };
+    for folds in [&[][..], &[fold]] {
+        let rows = |near| {
+            let range = (0, text.len());
+            super::build(&text, 80, &values, &[], near, range, (&[], folds))
+        };
+        let all = rows(Near { cursor: 0, top: 0, reach: usize::MAX });
+        let near = rows(Near::new(0, 0, 24, 0));
+        assert!(near.len() < 200, "{} rows", near.len());
+        assert_run(&all, &near, 0, 24);
+    }
+}
+
+#[test]
+fn a_look_far_into_a_row_finds_what_a_walk_from_its_start_does() {
+    let text = "x".repeat(5000) + &"ab日\t cd ".repeat(2000);
+    let items = [
+        item(17_000, Virtual::COL, "HINT"),
+        Virtual { column: 27_003, ..item(0, Virtual::OVERLAY, "X") },
+    ];
+    let options = Values::default();
+    let range = (0, text.len());
+    let rows = build(&text, 80, &options, &[], 0, range, (&items, &[]));
+    let row = &rows[0];
+    let (mut before, mut painted) = (0, 0);
+    for (index, glyph) in row.painted().enumerate() {
+        painted += usize::from(glyph.c == 'X');
+        if index % 97 == 0 || index % 4096 < 3 || glyph.c == 'X' {
+            let (end, mut far) = row.painted_from(glyph.cell);
+            assert_eq!((end, far.next()), (before, Some(glyph.clone())));
+            assert_eq!(hit(row, glyph.cell), Some(glyph.at));
+        }
+        before = glyph.cell + glyph.width;
+    }
+    assert_eq!((painted, before), (1, row.extent()));
+    for at in (0..text.len()).step_by(10) {
+        let cell = column(row, at, false);
+        assert_eq!(position(row, cell), at);
+    }
+}
+
+#[test]
+fn a_place_in_concealed_text_at_the_end_is_behind_the_last_cell() {
+    let text = "x".repeat(4096) + "hidden\nnext";
+    let options = Values::default();
+    let at = 4096 + 7;
+    let rows =
+        build(&text, 80, &options, &[(4096, 4102)], at, (0, at), (&[], &[]));
+    assert_eq!(rows[0].glyphs().count(), 4096);
+    assert_eq!(column(&rows[0], 4099, false), 4096);
+}
+
+#[test]
+fn a_cell_far_into_a_last_inline_text_is_at_the_source_before_it() {
+    let items = [item(8, Virtual::COL, &"h".repeat(6000))];
+    let options = Values::default();
+    let rows = build("abcdefgh", 80, &options, &[], 0, (0, 8), (&items, &[]));
+    assert_eq!(position(&rows[0], 100), 7);
+    assert_eq!(position(&rows[0], 5000), 7);
+}
+
+#[test]
+fn an_inline_text_of_an_empty_buffer_wraps_without_an_indent() {
+    let items = [item(0, Virtual::COL, "abcdef")];
+    let mark = "↪".into();
+    let options =
+        Values { wrap: true, continuation_mark: mark, ..Values::default() };
+    let rows = build("", 4, &options, &[], 0, (0, 0), (&items, &[]));
+    let seen: Vec<_> =
+        rows.iter().map(|row| (row.indent, row.glyphs().count())).collect();
+    assert_eq!(seen, [(0, 4), (0, 2)]);
 }

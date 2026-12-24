@@ -3,6 +3,7 @@
 use crate::{
     Frame, Timed, Tui, as64, at_of, boundary, cell, rows, view_options,
 };
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_client_api::{BAR, display};
@@ -57,11 +58,11 @@ impl Tui {
             prepared
         } else {
             rows::build(
-                text,
+                &self.shared_text(),
                 width - gutter,
                 &self.pane.options.values,
                 &hidden,
-                cursor,
+                rows::Near::new(cursor, requested_top, height, 0),
                 range,
                 (&snapshot.lines, &snapshot.folds.items),
             )
@@ -116,6 +117,11 @@ impl Tui {
             snapshot.folds,
         )?;
         Ok(frame)
+    }
+
+    /// The same text, for rows that make their cells from it later.
+    fn shared_text(&self) -> Rc<String> {
+        self.laid.as_ref().map_or_else(Rc::default, |laid| laid.text.clone())
     }
 
     fn empty_frame(&self, cols: u16) -> Result<Frame, Error> {
@@ -218,19 +224,22 @@ impl Tui {
         let Some(view) = self.pane.shown.as_ref() else { return Vec::new() };
         hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
         let gutter = self.gutter(width, self.pane.layout.signs.get());
+        let cursor = self.local_at(view.cursor);
+        let requested_top =
+            self.pane.layout.initial(view).saturating_sub(self.origin());
         let rows = rows::build(
-            self.text(),
+            &self.shared_text(),
             width - gutter,
             &self.pane.options.values,
             &hidden,
-            self.local_at(view.cursor),
+            rows::Near::new(cursor, requested_top, height, 0),
             range,
             (&[], &folds.items),
         );
         let first = rows::top(
             &rows,
-            self.local_at(view.cursor),
-            self.pane.layout.initial(view).saturating_sub(self.origin()),
+            cursor,
+            requested_top,
             height,
             at_of(self.pane.options.values.scrolloff),
         );
@@ -381,21 +390,20 @@ fn paint_row(
     text.extend(core::iter::repeat_n(' ', row.indent - usize::from(marked)));
     let mut column = row.indent;
     let mut virtuals = false;
-    let glyphs = row.painted.as_deref().unwrap_or(&row.glyphs);
     let start = clip.text_start();
-    let from = glyphs.partition_point(|g| g.cell < start);
+    let (before, glyphs) = row.painted_from(start);
     let limit = width - usize::from(clip.last);
     if clip.first {
         text.push('‹');
         styles.push(look::over(background, theme.look(sgr::DIM)));
         column += 1;
     }
-    if from > 0 && glyphs[from - 1].cell + glyphs[from - 1].width > start {
+    if before > start {
         text.push(' ');
         styles.push(background);
         column += 1;
     }
-    for glyph in &glyphs[from..] {
+    for glyph in glyphs {
         if column + glyph.width > limit {
             break;
         }
@@ -464,11 +472,12 @@ fn padding_column(
     painted: usize,
     virtuals: bool,
 ) -> usize {
-    if !virtuals && (row.first || !row.glyphs.is_empty()) {
-        return row.glyphs.first().map_or(0, |g| g.column) + painted;
+    if !virtuals && (row.first || row.glyphs().next().is_some()) {
+        return row.glyphs().next().map_or(0, |g| g.column) + painted;
     }
     let tabstop = crate::at_of(tui.pane.options.values.tabstop);
-    let source = row.glyphs.iter().rfind(|g| g.origin == rows::Origin::Source);
+    let source =
+        row.glyphs().filter(|g| g.origin == rows::Origin::Source).last();
     let column = source.map_or_else(
         || {
             let at = row.end.min(tui.text().len());
@@ -493,8 +502,7 @@ fn padding_column(
     );
     column
         + row
-            .glyphs
-            .iter()
+            .glyphs()
             .filter(|g| g.origin == rows::Origin::Eol)
             .map(|g| g.width)
             .sum::<usize>()

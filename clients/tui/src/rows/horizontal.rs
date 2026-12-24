@@ -1,19 +1,6 @@
 //! A nowrap window starts at a display cell in the complete source row.
 
-use super::{Origin, Row};
-
-impl Row {
-    pub fn extent(&self) -> usize {
-        self.glyphs.last().map_or(0, |g| g.cell + g.width)
-    }
-
-    pub fn cursor_span(&self, at: usize, tab: bool) -> (usize, usize) {
-        let start = super::column(self, at, tab);
-        let glyph = self.glyphs.partition_point(|g| g.cell < start);
-        let wide = self.glyphs.get(glyph).map_or(1, |g| g.width);
-        (start, start + wide)
-    }
-}
+use super::{Glyph, Origin, Row};
 
 pub fn follow(
     row: &Row,
@@ -77,9 +64,10 @@ impl Clip {
 }
 
 fn nearest(row: &Row, start: usize, stop: usize) -> usize {
-    let i = row.glyphs.partition_point(|g| g.cell < start);
-    let glyphs = row.glyphs[i..].iter().take_while(|g| g.cell < stop);
-    glyphs
+    row.glyphs_from(|_, cell| cell <= start)
+        .1
+        .skip_while(|g| g.cell < start)
+        .take_while(|g| g.cell < stop)
         .filter(|g| g.origin == Origin::Source && !g.ending)
         .find(|g| g.cell + g.width <= stop)
         .map_or_else(|| super::position(row, start), |g| g.at)
@@ -111,11 +99,14 @@ pub fn pan(
     let cursor = if span.0 < start {
         nearest(row, start, end)
     } else if span.1 > end {
-        let i = row.glyphs.partition_point(|g| g.cell + g.width <= end);
-        row.glyphs[..i]
-            .iter()
-            .rev()
-            .find(|g| g.origin == Origin::Source && !g.ending)
+        let last = |glyphs: &mut dyn Iterator<Item = Glyph>| {
+            glyphs
+                .take_while(|g| g.cell + g.width <= end)
+                .filter(|g| g.origin == Origin::Source && !g.ending)
+                .last()
+        };
+        last(&mut row.glyphs_from(|_, cell| cell <= end).1)
+            .or_else(|| last(&mut row.glyphs()))
             .map_or(at, |g| g.at)
     } else {
         at

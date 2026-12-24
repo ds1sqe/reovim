@@ -1,13 +1,23 @@
 //! One source-to-screen builder for drawing and row motion.
 
+use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
-use reovim_client_api::chrome::view_options::{Blank, Values};
+use reovim_client_api::chrome::view_options::Values;
 use reovim_client_api::looks::Virtual;
 use reovim_sdk::look;
 
+mod cells;
 pub mod horizontal;
+mod row;
 mod virtuals;
+mod wrap;
+use cells::Line;
+pub use row::Row;
+use row::RowEnd;
 pub use virtuals::read;
+pub use wrap::Near;
+use wrap::{Kept, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -34,52 +44,47 @@ pub struct Glyph {
     pub origin: Origin,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowEnd {
-    Wrap,
-    // The text ends here but its line-break marker starts the next row.
-    BeforeMarker,
-    Last,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    pub at: usize,
-    pub end: usize,
-    pub line: usize,
-    pub first: bool,
-    ending: RowEnd,
-    pub indent: usize,
-    pub glyphs: Vec<Glyph>,
-    pub painted: Option<Vec<Glyph>>,
-    pub placement: Option<u8>,
-    pub addressable: bool,
-    pub folded: usize,
-}
-
-impl Row {
-    pub(super) fn line_end(&self) -> bool {
-        self.ending != RowEnd::Wrap
-    }
-}
-
+/// The rows of the source `from..to`. Of a line that has more of them
+/// than are `near` a place that matters, the others are left out.
 pub fn build(
-    text: &str,
+    text: &Rc<String>,
     width: usize,
     options: &Values,
     hidden: &[(usize, usize)],
-    cursor: usize,
+    near: Near,
     (from, to): (usize, usize),
     (virtuals, folds): (&[Virtual], &[reovim_client_api::folds::Closed]),
 ) -> Vec<Row> {
-    let mut rows = Vec::new();
     let mut at = from;
     let mut hidden_to = 0;
     let mut folds = folds.iter().peekable();
     let first = super::view_options::line_at(text, from);
-    let current = super::view_options::line_at(text, cursor);
+    let current = super::view_options::line_at(text, near.cursor);
+    let shared = Rc::new(options.clone());
+    let tabstop = crate::at_of(options.tabstop);
+    let mut kept = Kept::new(near);
+    let source_line = |kept: &mut Kept, at, end, number, last| {
+        let items = virtuals::line_items(virtuals, at, end, last, text.len());
+        let mut line = Line::new(text, (at, end), &shared);
+        if current != number {
+            line.conceal(hidden);
+        }
+        line.insert(&items);
+        let line = Rc::new(line);
+        virtuals::above(&mut kept.rows, &items, at, number, width, tabstop);
+        let start = kept.rows.len();
+        let indent = if from == to {
+            0
+        } else {
+            continuation_indent(&text[at..end], at, &line, options)
+        };
+        let source = Source { line, at, end, number, width, indent, options };
+        kept.line(&source);
+        let rows = &mut kept.rows;
+        virtuals::overlay(&mut rows[start..], &items, text, width);
+        virtuals::decorate(rows, start, &items, text.len(), width, tabstop);
+    };
     for (index, source) in text[from..to].split_terminator('\n').enumerate() {
-        let line = first + index;
         let start = at;
         at += source.len() + 1;
         if start < hidden_to {
@@ -91,76 +96,17 @@ pub fn build(
         if let Some(fold) =
             folds.peek().filter(|v| crate::at_of(v.from) == start)
         {
-            rows.push(summary(text, width, fold, options));
+            kept.whole(summary(text, width, fold, options));
             hidden_to = crate::at_of(fold.to);
             continue;
         }
-        let at = start;
-        let mut glyphs = expanded(source, at, options);
-        if current != line {
-            retain_visible(&mut glyphs, hidden);
-        }
-        let end = at + source.len();
-        let last = at + source.len() + 1 >= text.len();
-        let items = virtuals::line_items(virtuals, at, end, last, text.len());
-        glyphs = virtuals::inline(
-            glyphs,
-            &items,
-            text,
-            crate::at_of(options.tabstop),
-        );
-        virtuals::above(
-            &mut rows,
-            &items,
-            at,
-            line,
-            width,
-            crate::at_of(options.tabstop),
-        );
-        let start = rows.len();
-        let indent = continuation_indent(source, at, &glyphs, options);
-        line_rows(&mut rows, &glyphs, (at, end, line), width, indent, options);
-        virtuals::overlay(&mut rows[start..], &items, text, width);
-        virtuals::decorate(
-            &mut rows,
-            start,
-            &items,
-            text.len(),
-            width,
-            crate::at_of(options.tabstop),
-        );
+        let end = start + source.len();
+        source_line(&mut kept, start, end, first + index, at >= text.len());
     }
-    if rows.is_empty() {
-        let glyphs = expanded("", from, options);
-        let items =
-            virtuals::line_items(virtuals, from, from, true, text.len());
-        let glyphs = virtuals::inline(
-            glyphs,
-            &items,
-            text,
-            crate::at_of(options.tabstop),
-        );
-        virtuals::above(
-            &mut rows,
-            &items,
-            from,
-            first,
-            width,
-            crate::at_of(options.tabstop),
-        );
-        let start = rows.len();
-        line_rows(&mut rows, &glyphs, (from, from, first), width, 0, options);
-        virtuals::overlay(&mut rows[start..], &items, text, width);
-        virtuals::decorate(
-            &mut rows,
-            start,
-            &items,
-            text.len(),
-            width,
-            crate::at_of(options.tabstop),
-        );
+    if kept.rows.is_empty() {
+        source_line(&mut kept, from, from, first, true);
     }
-    rows
+    kept.rows
 }
 
 pub fn text_mark(values: &Values) -> &str {
@@ -174,7 +120,7 @@ pub fn text_mark(values: &Values) -> &str {
 fn continuation_indent(
     source: &str,
     at: usize,
-    glyphs: &[Glyph],
+    line: &Line,
     options: &Values,
 ) -> usize {
     if !options.wrap {
@@ -189,8 +135,7 @@ fn continuation_indent(
         rest = after.trim_start_matches([' ', '\t']);
     }
     let start = at + source.len() - rest.len();
-    glyphs
-        .iter()
+    line.from(line.start())
         .take_while(|g| g.at < start)
         .map(|g| g.width)
         .sum::<usize>()
@@ -208,260 +153,19 @@ fn list_body(text: &str) -> Option<&str> {
     after.starts_with([' ', '\t']).then_some(after)
 }
 
-fn line_rows(
-    rows: &mut Vec<Row>,
-    glyphs: &[Glyph],
-    (at, end, line): (usize, usize, usize),
-    width: usize,
-    indent: usize,
-    options: &Values,
-) {
-    let has_source =
-        glyphs.iter().any(|g| g.origin == Origin::Source && !g.ending);
-    let mut rest = glyphs;
-    let mut first = true;
-    loop {
-        let prefix = if first {
-            0
-        } else {
-            indent
-                .min(width.saturating_sub(rest.first().map_or(1, |g| g.width)))
-        };
-        let take = fit(rest, width - prefix, options);
-        let held = &rest[..take];
-        let start =
-            if first { at } else { held.first().map_or(at, |glyph| glyph.at) };
-        let (stop, ending) = match rest.get(take) {
-            None => (end, RowEnd::Last),
-            Some(g) if g.ending => (g.at, RowEnd::BeforeMarker),
-            Some(g) => (g.at, RowEnd::Wrap),
-        };
-        let last = ending == RowEnd::Last;
-        rows.push(Row {
-            indent: prefix,
-            painted: None,
-            at: start,
-            end: stop.max(start),
-            line,
-            first,
-            ending,
-            glyphs: indexed(held, prefix),
-            placement: None,
-            folded: 0,
-            addressable: held
-                .iter()
-                .any(|g| g.origin == Origin::Source && !g.ending)
-                || last
-                    && (!has_source
-                        || held.iter().any(|g| g.origin == Origin::Inline)),
-        });
-        rest = &rest[take..];
-        if last {
-            break;
-        }
-        first = false;
-    }
-    caret_row(rows, width, indent, options);
-}
-
-fn indexed(glyphs: &[Glyph], mut cell: usize) -> Vec<Glyph> {
-    glyphs
-        .iter()
-        .cloned()
-        .map(|mut glyph| {
-            glyph.cell = cell;
-            cell += glyph.width;
-            glyph
-        })
-        .collect()
-}
-
-fn caret_row(
-    rows: &mut Vec<Row>,
-    width: usize,
-    indent: usize,
-    options: &Values,
-) {
-    let row = rows.last_mut().expect("a source line has a row");
-    let Some(last) = row.glyphs.last() else { return };
-    if !options.wrap
-        || last.origin != Origin::Inline
-        || row.glyphs.iter().map(|g| g.width).sum::<usize>()
-            < width - row.indent
-    {
-        return;
-    }
-    let (at, line) = (last.at, row.line);
-    row.ending = RowEnd::Wrap;
-    row.addressable =
-        row.glyphs.iter().any(|g| g.origin == Origin::Source && !g.ending);
-    rows.push(Row {
-        indent: indent.min(width.saturating_sub(1)),
-        painted: None,
-        at,
-        end: at,
-        line,
-        first: false,
-        ending: RowEnd::Last,
-        glyphs: Vec::new(),
-        placement: None,
-        addressable: true,
-        folded: 0,
-    });
-}
-
 pub fn top_byte(text: &str, row: &Row) -> usize {
     row.at - usize::from(row.at == text.len() && text.ends_with('\n'))
 }
 
-fn fit(glyphs: &[Glyph], width: usize, options: &Values) -> usize {
-    if !options.wrap {
-        return glyphs.len();
-    }
-    let mut cells = 0;
-    let mut take = 0;
-    let mut blank = 0;
-    for glyph in glyphs {
-        if cells + glyph.width > width && take > 0 {
-            break;
-        }
-        cells += glyph.width;
-        take += 1;
-        if glyph.blank {
-            blank = take;
-        }
-    }
-    if options.break_words && take < glyphs.len() && blank > 0 {
-        blank
-    } else {
-        take
-    }
-}
-
+/// The cells of a whole line that is not on the screen.
 pub fn source_width(source: &str, options: &Values) -> usize {
-    expanded(source, 0, options).last().map_or(0, |g| g.cell + g.width)
+    let line = whole(source, options);
+    line.from(line.start()).last().map_or(0, |g| g.column + g.width)
 }
 
-fn expanded(source: &str, at: usize, options: &Values) -> Vec<Glyph> {
-    let mut glyphs = Vec::new();
-    let mut column = 0;
-    let tabstop = crate::at_of(options.tabstop);
-    let trail = source.trim_end_matches([' ', '\t', '\r']).len();
-    for (byte, c) in source.char_indices() {
-        let cells = if c == '\t' {
-            tabstop - column % tabstop
-        } else {
-            super::width(c)
-        };
-        let blank = match c {
-            '\t' => Some(&options.listchars.tab),
-            ' ' if byte >= trail && options.listchars.trail.mode != 0 => {
-                Some(&options.listchars.trail)
-            }
-            ' ' => Some(&options.listchars.space),
-            '\r' if byte + 1 == source.len() => Some(&options.listchars.crlf),
-            _ => None,
-        };
-        if let Some(blank) = blank.filter(|_| options.list) {
-            let cells = cells.max(usize::from(c == '\r'));
-            blanks(
-                &mut glyphs,
-                (at + byte, column),
-                blank,
-                cells,
-                c == '\t',
-                c == '\r' && byte + 1 == source.len(),
-            );
-        } else if c == '\t' || c == '\r' {
-            blanks(
-                &mut glyphs,
-                (at + byte, column),
-                &Blank { mode: 0, glyph: " ".into(), style: 0 },
-                cells,
-                true,
-                false,
-            );
-        } else {
-            glyphs.push(Glyph {
-                at: at + byte,
-                tab: None,
-                c,
-                width: cells,
-                meaning: 0,
-                attrs: 0,
-                blank: c.is_whitespace(),
-                column,
-                cell: column,
-                ending: false,
-                origin: Origin::Source,
-            });
-        }
-        column += cells;
-    }
-    if options.list && !source.ends_with('\r') && options.listchars.lf.mode != 0
-    {
-        blanks(
-            &mut glyphs,
-            (at + source.len(), column),
-            &options.listchars.lf,
-            1,
-            false,
-            true,
-        );
-    }
-    glyphs
-}
-
-fn blanks(
-    out: &mut Vec<Glyph>,
-    (at, column): (usize, usize),
-    blank: &Blank,
-    cells: usize,
-    tab: bool,
-    ending: bool,
-) {
-    let mut glyphs = blank.glyph.chars();
-    let first = glyphs.next().unwrap_or(' ');
-    let more = glyphs.next().unwrap_or(first);
-    let meaning = if blank.mode == 0 { 0 } else { blank.style };
-    let attrs = match blank.mode {
-        0 => 0,
-        1 => look::DIM,
-        _ => look::INVERSE,
-    };
-    if blank.mode == 1 && !tab {
-        out.extend(blank.glyph.chars().map(|c| Glyph {
-            at,
-            tab: None,
-            c,
-            width: super::width(c),
-            meaning,
-            attrs,
-            blank: true,
-            column,
-            cell: column,
-            ending,
-            origin: Origin::Source,
-        }));
-        return;
-    }
-    for i in 0..cells {
-        let c = blank_char(blank.mode, i, first, more);
-        let edge = |n| u8::try_from(n).unwrap_or(u8::MAX);
-        out.push(Glyph {
-            at,
-            tab: tab.then(|| (edge(i), edge(cells - i - 1))),
-            c,
-            width: 1,
-            meaning,
-            attrs,
-            blank: true,
-            column: column + i,
-            cell: column + i,
-            ending,
-            origin: Origin::Source,
-        });
-    }
+fn whole(source: &str, options: &Values) -> Line {
+    let text = Rc::new(String::from(source));
+    Line::new(&text, (0, source.len()), &Rc::new(options.clone()))
 }
 
 pub fn containing(rows: &[Row], at: usize) -> usize {
@@ -474,8 +178,10 @@ pub fn column(row: &Row, at: usize, block: bool) -> usize {
     if row.folded > 0 {
         return 0;
     }
-    let mut column = row.indent;
-    for glyph in &row.glyphs {
+    // The end of the row, when no cell is behind the place started from.
+    let mut column = row.indent + row.width();
+    for glyph in row.glyphs_from(|byte, _| byte < at).1 {
+        column = glyph.cell;
         let stop = match glyph.origin {
             Origin::Source => glyph.at >= at && (!block || glyph.at > at),
             Origin::Inline => glyph.at > at,
@@ -521,9 +227,7 @@ pub fn advance(
         .iter()
         .enumerate()
         .filter(|(_, row)| {
-            row.placement.is_some()
-                || landable(row)
-                || row.glyphs.iter().any(|g| g.origin == Origin::Inline)
+            row.placement.is_some() || landable(row) || row.inline
         })
         .map(|(i, _)| i)
         .collect();
@@ -550,31 +254,35 @@ pub fn position(row: &Row, column: usize) -> usize {
     if row.folded > 0 {
         return row.at;
     }
-    let mut cells = row.indent;
+    source_before(row.glyphs_from(|_, cell| cell <= column).1, column)
+        .or_else(|| source_before(row.glyphs(), column))
+        .unwrap_or_else(|| row.glyphs().last().map_or(row.at, |g| g.at))
+}
+
+/// The last place of the source among cells up to the one at `column`.
+fn source_before(
+    glyphs: impl Iterator<Item = Glyph>,
+    column: usize,
+) -> Option<usize> {
     let mut at = None;
-    for glyph in &row.glyphs {
+    for glyph in glyphs {
         if matches!(glyph.origin, Origin::Eol | Origin::Virtual) {
             break;
         }
-        cells += glyph.width;
         if glyph.origin == Origin::Inline {
             continue;
         }
         at = Some(glyph.at);
-        if cells > column {
+        if glyph.cell + glyph.width > column {
             break;
         }
     }
-    at.unwrap_or_else(|| row.glyphs.last().map_or(row.at, |g| g.at))
+    at
 }
 
 pub fn includes(row: &Row, cursor: usize) -> bool {
     row.placement.is_none()
-        && (row.at <= cursor && cursor <= row.end
-            || row
-                .glyphs
-                .iter()
-                .any(|g| g.origin == Origin::Inline && g.at == cursor))
+        && (row.at <= cursor && cursor <= row.end || row.inline_at(cursor))
 }
 
 pub fn hit(row: &Row, column: usize) -> Option<usize> {
@@ -584,14 +292,11 @@ pub fn hit(row: &Row, column: usize) -> Option<usize> {
     if row.placement.is_some() {
         return None;
     }
-    let mut cells = row.indent;
-    for glyph in &row.glyphs {
-        cells += glyph.width;
-        if cells > column {
-            return (glyph.origin != Origin::Eol).then_some(glyph.at);
-        }
+    let mut glyphs = row.glyphs_from(|_, cell| cell <= column).1;
+    if let Some(glyph) = glyphs.find(|g| g.cell + g.width > column) {
+        return (glyph.origin != Origin::Eol).then_some(glyph.at);
     }
-    row.glyphs
+    row.own
         .last()
         .is_none_or(|g| g.origin != Origin::Eol)
         .then(|| position(row, column))
@@ -601,7 +306,7 @@ fn block_start(rows: &[Row], mut first: usize) -> usize {
     while first > 0 && rows[first - 1].at == rows[first].at {
         let prior = &rows[first - 1];
         let above = prior.placement == Some(Virtual::ABOVE);
-        let inline = prior.glyphs.iter().all(|g| g.origin == Origin::Inline);
+        let inline = prior.glyphs().all(|g| g.origin == Origin::Inline);
         if !above && !inline {
             break;
         }
@@ -644,13 +349,6 @@ pub fn hidden<'a>(
         .collect()
 }
 
-const fn blank_char(mode: u8, i: usize, first: char, rest: char) -> char {
-    if mode != 1 {
-        return ' ';
-    }
-    if i == 0 { first } else { rest }
-}
-
 pub fn hidden_spans(
     spans: &[reovim_client_api::window::Span],
     origin: usize,
@@ -661,12 +359,6 @@ pub fn hidden_spans(
             crate::at_of(s.to).saturating_sub(origin),
         )
     })
-}
-
-fn retain_visible(glyphs: &mut Vec<Glyph>, hidden: &[(usize, usize)]) {
-    glyphs.retain(|g| {
-        !hidden.iter().any(|&(from, to)| from <= g.at && g.at < to)
-    });
 }
 
 pub fn surrounding(
@@ -706,48 +398,50 @@ fn summary(
     let header = text[at..].split('\n').next().unwrap_or("");
     let header = header.split("{{{").next().unwrap_or(header).trim_end();
     let text = alloc::format!("+--{} lines: {}", fold.lines, header);
-    let mut glyphs = expanded(
-        &text,
+    let options = Values { tabstop: options.tabstop, ..Values::default() };
+    let line = whole(&text, &options);
+    let folded = |glyph| Glyph {
         at,
-        &Values { tabstop: options.tabstop, ..Values::default() },
-    );
-    let mut cells = 0;
-    glyphs.retain_mut(|glyph| {
-        let visible = cells <= width;
-        cells += glyph.width;
-        glyph.at = at;
-        glyph.origin = Origin::Fold;
-        glyph.meaning = reovim_sdk::sgr::FOLDED;
-        visible
-    });
-    cells = glyphs.iter().map(|g| g.width).sum();
-    while cells < width {
-        glyphs.push(Glyph {
+        origin: Origin::Fold,
+        meaning: reovim_sdk::sgr::FOLDED,
+        ..glyph
+    };
+    // One cell more than fits tells that the row goes on.
+    let mut own: Vec<_> = line
+        .from(line.start())
+        .take_while(|glyph| glyph.cell <= width)
+        .map(folded)
+        .collect();
+    let shown = own.last().map_or(0, |glyph| glyph.cell + glyph.width);
+    own.extend((shown..width).map(|cell| {
+        folded(Glyph {
             at,
             tab: None,
             c: '·',
             width: 1,
-            meaning: reovim_sdk::sgr::FOLDED,
+            meaning: 0,
             attrs: 0,
             blank: false,
-            column: cells,
-            cell: cells,
+            column: cell,
+            cell,
             ending: false,
             origin: Origin::Fold,
-        });
-        cells += 1;
-    }
+        })
+    }));
     Row {
         indent: 0,
-        painted: None,
         at,
         end: crate::at_of(fold.to),
         line: crate::at_of(fold.line) + 1,
         first: true,
         ending: RowEnd::Last,
-        glyphs,
         placement: None,
         addressable: true,
         folded: crate::at_of(fold.lines),
+        inline: false,
+        piece: None,
+        own,
+        over: Vec::new(),
+        padding: Vec::new(),
     }
 }

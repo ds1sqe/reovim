@@ -1,5 +1,6 @@
 //! Project a fresh passive View with the drawer's existing row builder.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use reovim_client_api::chrome::regions;
 use reovim_client_api::windows::geometry;
@@ -24,7 +25,7 @@ pub(super) fn project(
     }
     let bytes = ops::bytes(ctx, view.over)?;
     let utf8 = core::str::from_utf8(&bytes).ok();
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = Rc::new(String::from_utf8_lossy(&bytes).into_owned());
     let context: regions::Context =
         decode(&ops::bytes(ctx, cell::resolve(ctx, window, "context")?)?)?;
     let values = crate::layout::values(ctx, context.options)?;
@@ -81,7 +82,7 @@ pub(super) fn project(
         columns - gutter,
         &values,
         &hidden,
-        cursor,
+        crate::rows::Near::new(cursor, top, height, 0),
         range,
         (&virtuals, &folds.items),
     );

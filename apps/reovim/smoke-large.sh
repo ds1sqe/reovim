@@ -24,6 +24,25 @@ ended_saving large
 [[ "$ENDED" == 0 ]] || fail 'the large file did not quit'
 cmp -s "$DIR/large/want" "$DIR/large/f" || fail 'the large file changed wrongly'
 
+# One line of 10 MB, as in a file a tool wrote: only the part in the
+# window is drawn.
+{ yes '{"key":[1,2,3]},' || true; } | head -n 625000 | tr -d '\n' \
+    > "$DIR/large/line"
+{ head -c 9999999 "$DIR/large/line"; echo; } > "$DIR/large/want"
+echo >> "$DIR/large/line"
+start line "$DIR/large" "$BIN line"
+editing line line
+keys line '$'
+shown line 'line  1:10000000  r' bottom
+keys line x
+shown line 'line  1:9999999  r' bottom
+keys line : w Enter
+saved line
+keys line : q Enter
+ended line
+[[ "$ENDED" == 0 ]] || fail 'the file of one long line did not quit'
+cmp -s "$DIR/large/want" "$DIR/large/line" || fail 'the long line changed'
+
 # Past 16 MiB there are no folds; the text is there to read and edit.
 { yes 'one row of the orchard' || true; } | head -n 912000 > "$DIR/large/g"
 { printf 'top '; cat "$DIR/large/g"; echo 'the end'; } > "$DIR/large/want"
