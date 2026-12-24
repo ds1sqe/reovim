@@ -210,9 +210,13 @@ climbs_inside bare "$BIN"
 gone() {
     local dir="$DIR/names/gone"
     mkdir "$dir"
-    start "gone-$1" "$dir" "rmdir $dir; $2 b.txt; $2 $DIR/names/mine/b.txt"
-    shown "gone-$1" 'b.txt: the working directory is gone'
+    # The second editor covers the words of the first at once, so they are
+    # read from a file.
+    start "gone-$1" "$dir" "rmdir $dir; $2 b.txt 2> $dir-$1; \
+        $2 $DIR/names/mine/b.txt"
     shown "gone-$1" '^my other file'
+    grep -q 'b.txt: the working directory is gone' "$dir-$1" ||
+        fail "$1: nothing said that the working directory is gone"
     shown "gone-$1" 'The working directory is gone' bottom
     keys "gone-$1" ':q' Enter
     ended "gone-$1"
