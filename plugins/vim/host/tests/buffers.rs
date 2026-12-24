@@ -843,9 +843,9 @@ fn a_special_loaded_source_allows_opens_and_refuses_named_writes() {
     s.go(":e c<CR>");
     assert_eq!(s.editor.text(), "mno\npqr\n");
     s.go(":w! a<CR>");
-    assert!(
-        said(&mut s.tui)
-            .ends_with("E212: Can't open file for writing: Unsupported")
+    assert_eq!(
+        said(&mut s.tui),
+        "E503: \"a\" is not a file or writable device"
     );
 }
 

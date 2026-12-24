@@ -2816,6 +2816,9 @@ impl Editor {
         let lists = target != NONE
             && plugin != "vim"
             && reovim_text_api::lists(ctx, target)?;
+        if !lists && target != NONE && self.no_text(ctx, target)? {
+            return Ok(false);
+        }
         let own = lists && buffer_list::own_unsaved(ctx, target)?;
         let file = !lists || own;
         let mounted = self.mount_contains(ctx, target)?;
@@ -3235,19 +3238,6 @@ fn canonical_only(candidates: Vec<String>) -> Vec<String> {
 /// went while a listing walked is `Gone`.
 const fn missing(error: Error) -> bool {
     matches!(error, Error::Gone | Error::Invalid)
-}
-
-/// `create` or `mkdir` of the fs api on the directory `dir`: the rd
-/// it made.
-fn made(
-    ctx: &dyn Calls,
-    dir: Rd,
-    method: &str,
-    name: &str,
-) -> Result<Rd, Error> {
-    let input = encode(&String::from(name));
-    let out = ops::call_by_name(ctx, dir, method, input)?;
-    decode(&out)
 }
 
 /// Each presentation retains the severity of the value it came from.

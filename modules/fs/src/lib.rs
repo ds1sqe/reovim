@@ -284,8 +284,12 @@ impl Fs {
             return Err(Error::Invalid);
         }
         let path = join(&path, name);
-        let dir = match host::stat(&path) {
-            Ok(stat) => stat.kind == reovim_host::Kind::Dir,
+        // A pipe, a socket or a device gets its row as a file does. It has
+        // no text to read or write, and `inspect` says what it is.
+        let dir = match host::metadata(&path) {
+            Ok(stat) => {
+                stat.is_some_and(|stat| stat.kind == reovim_host::Kind::Dir)
+            }
             // Nothing is there, so there is nothing to hand back.
             Err(reovim_host::Error::NotFound) => return Err(Error::Gone),
             Err(other) => return Err(map(other)),

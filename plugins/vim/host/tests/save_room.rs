@@ -251,6 +251,23 @@ fn a_file_that_the_disk_fails_to_read_is_no_new_file() {
     let link = it.rig.dir().join("loop");
     std::os::unix::fs::symlink("loop", link).unwrap();
     typed(&mut it.tui, ":e! loop<CR>");
-    assert_eq!(it.editor.message(), "edit loop: Closed");
+    let why = "E503: \"loop\" is not a file or writable device";
+    assert_eq!(it.editor.message(), why);
     assert_eq!(it.editor.text(), "xa\nb\nc\n");
+}
+
+/// The file goes while its save waits. It is told on leaving too.
+#[test]
+fn a_waiting_save_says_that_a_socket_took_the_place() {
+    let mut it = scene("save-room-special");
+    let full = Full::new();
+    typed(&mut it.tui, ":w<CR>");
+    let path = it.rig.dir().join("note");
+    std::fs::remove_file(&path).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+    drop(full);
+    let why = "E503: \"note\" is not a file or writable device";
+    assert_eq!(it.end(), ("failed".into(), why.into()));
+    let told = it.editor.finish_save(&it.host.own(), || panic!("no write"));
+    assert_eq!(told, Some(format!("not written: \"note\": {why}")));
 }

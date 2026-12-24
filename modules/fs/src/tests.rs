@@ -273,10 +273,13 @@ fn a_directory_that_cannot_be_read_is_neither_missing_nor_empty() {
     fs.start(&ctx, Rd(0)).unwrap();
     let root = fs.known(&fs.root).unwrap();
     let sub = fs.child(&ctx, root, "sub").unwrap();
-    // A link to itself fails in the system as a broken disk does.
+    // The system fails at a long name and at a link to itself, as a broken
+    // disk does. The link has a row all the same: `inspect` tells of it.
     std::fs::remove_dir(dir.0.join("sub")).unwrap();
     std::os::unix::fs::symlink("sub", dir.0.join("sub")).unwrap();
-    assert_eq!(fs.child(&ctx, root, "sub"), Err(Error::Closed));
+    let long = "n".repeat(300);
+    assert_eq!(fs.child(&ctx, root, &long), Err(Error::Closed));
+    assert_eq!(fs.child(&ctx, root, "sub"), Ok(sub));
     assert_eq!(fs.child(&ctx, sub, ""), Err(Error::Closed));
     let reader = members::Reader { fs: &fs, cookie: 1 };
     assert_eq!(reader.first(&ctx, sub).err(), Some(Error::Closed));

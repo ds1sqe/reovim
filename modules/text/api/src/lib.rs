@@ -95,6 +95,20 @@ pub fn directory(mut ctx: &dyn Calls, rd: Rd) -> Result<Option<bool>, Error> {
     Ok(found.ok().map(|entry| matches!(entry, entry::Entry::Directory(_))))
 }
 
+/// Whether a pipe, a socket or a device is at the path of `rd` now. It has
+/// no text to open, and a save does not write over it.
+pub fn special(mut ctx: &dyn Calls, rd: Rd) -> bool {
+    let known =
+        ops::info(ctx, rd).is_ok_and(|info| info.apis.contains(&entry::hash()));
+    let Some(h) = known.then(|| ctx.open(rd, Rights::READ).ok()).flatten()
+    else {
+        return false;
+    };
+    let found = entry::Call(&mut ctx, h).inspect();
+    let _ = ops::close(ctx, h);
+    found == Ok(entry::Entry::Special)
+}
+
 fn unsaved_over(mut ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
     let Ok(factory) = cell::resolve(ctx, ROOT, "/module/text/open") else {
         return Ok(false);

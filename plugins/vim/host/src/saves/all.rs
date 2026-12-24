@@ -4,8 +4,8 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 
-use super::{Calls, E212, Editor, Error, Rd};
-use crate::named;
+use super::{Calls, Editor, Error, Rd};
+use crate::{draft_source, named};
 
 /// Carries the last reported refusal through later successful writes.
 pub(super) struct Batch {
@@ -119,7 +119,9 @@ impl Editor {
         error: Error,
     ) -> Result<bool, Error> {
         if error != Error::Stale {
-            self.fails(&format!("{E212}: {error:?}"));
+            let source = draft_source(ctx, draft)?;
+            let error = format!("{error:?}");
+            self.fails(&self.write_refusal(ctx, source, &error));
             return Ok(false);
         }
         if draft == current {

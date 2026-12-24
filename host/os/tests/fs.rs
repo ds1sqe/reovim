@@ -378,7 +378,7 @@ fn opening_a_fifo_refuses_without_waiting_for_a_writer() {
 }
 
 #[test]
-fn metadata_omits_fifo_and_socket_entries() {
+fn metadata_omits_fifos_sockets_and_looping_links() {
     let dir = Dir::new("special-metadata");
     let fifo = dir.path("fifo");
     assert!(
@@ -392,6 +392,9 @@ fn metadata_omits_fifo_and_socket_entries() {
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     assert_eq!(fs::metadata(&fifo), Ok(None));
     assert_eq!(fs::metadata(&socket), Ok(None));
+    let link = dir.path("loop");
+    std::os::unix::fs::symlink("loop", &link).unwrap();
+    assert_eq!(fs::metadata(&link), Ok(None));
 }
 
 #[test]

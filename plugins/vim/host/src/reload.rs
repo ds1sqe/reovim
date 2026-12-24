@@ -183,8 +183,11 @@ impl Editor {
         let mut report = Report::default();
         for item in self.listed(ctx)? {
             let checked = self.check_file(ctx, item.draft);
-            let directory = checked != Ok(false) && replaced(ctx, item.source)?;
-            report.record(&item.path, checked, directory);
+            let place = match checked {
+                Ok(false) => None,
+                _ => in_place(ctx, item.source)?,
+            };
+            report.record(&item.path, checked, place);
         }
         let message = report.warning.unwrap_or(report.message);
         match listing? {
@@ -202,7 +205,7 @@ impl Editor {
         let Some(source) = draft_source(ctx, rd)? else { return Ok(()) };
         match self.with_room(ctx, source, || self.check_file(ctx, rd)) {
             Ok(_) | Err(Error::Stale | Error::Gone | Error::Denied) => Ok(()),
-            Err(_) if draft_replaced(ctx, rd)? => Ok(()),
+            Err(_) if in_place(ctx, source)?.is_some() => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -324,6 +327,12 @@ impl Editor {
             let name = self.where_source(ctx, true, Some(source), None)?;
             let name = name.unwrap_or_default();
             self.fails(&format!("E502: \"{name}\" is a directory"));
+            return Ok(());
+        }
+        if let Some(source) = source
+            && reovim_text_api::special(ctx, source)
+        {
+            self.fails(&self.write_refusal(ctx, Some(source), ""));
             return Ok(());
         }
         if source_error(error).is_none() {
@@ -491,8 +500,16 @@ fn replaced(ctx: &dyn Calls, source: Rd) -> Result<bool, Error> {
     Ok(reovim_text_api::directory(ctx, source)? == Some(true))
 }
 
-fn draft_replaced(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
-    super::draft_source(ctx, draft)?.map_or(Ok(false), |rd| replaced(ctx, rd))
+/// What is in the place of the file a Buffer is over, if it is no file.
+fn in_place(
+    ctx: &dyn Calls,
+    source: Rd,
+) -> Result<Option<&'static str>, Error> {
+    if replaced(ctx, source)? {
+        return Ok(Some("a directory now"));
+    }
+    let special = reovim_text_api::special(ctx, source);
+    Ok(special.then_some("not a file or writable device now"))
 }
 
 /// The Buffer a draft is over.
@@ -588,17 +605,18 @@ struct Report {
 }
 
 impl Report {
-    /// `directory`: one is in the place of the file now.
+    /// `place`: what is in the place of the file now.
     fn record(
         &mut self,
         path: &str,
         result: Result<bool, Error>,
-        directory: bool,
+        place: Option<&str>,
     ) {
+        if let Some(place) = place {
+            self.warning = Some(format!("\"{path}\" is {place}"));
+            return;
+        }
         match result {
-            _ if directory => {
-                self.warning = Some(format!("\"{path}\" is a directory now"));
-            }
             Ok(false) => (),
             Ok(true) => {
                 self.message = format!("\"{path}\" changed on disk, reloaded");

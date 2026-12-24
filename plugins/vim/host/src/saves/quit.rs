@@ -7,8 +7,7 @@ use reovim_text_api::{SAVE_CANCELLED, history::Current};
 
 use super::{
     Calls, Content, E37, E212, Editor, Error, Quit, Rd, Rights,
-    SAVE_STATUS_BYTES, String, Writing, decode, file_error, format, ops,
-    publish, status,
+    SAVE_STATUS_BYTES, String, Writing, decode, format, ops, publish, status,
 };
 use crate::mount::all_sent;
 use crate::{ROOT, bufferlist, cell, changes, draft_source};
@@ -188,7 +187,7 @@ impl Editor {
                 return self.take_failed(ctx);
             }
             Ok(now) => {
-                let error = file_error(&write.named, &now.error);
+                let error = self.failed_line(ctx, &write, &now.error);
                 self.failed(ctx, &write, error);
                 return self.take_failed(ctx);
             }

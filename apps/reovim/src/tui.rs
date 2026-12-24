@@ -395,21 +395,12 @@ fn plugins(host: &Host) -> Result<(), Error> {
     Ok(())
 }
 
-/// Every name in `files` opened as a draft, in the order given, through
-/// [`drafted`]: `dev::boot`'s ask is the first, already read into
-/// `windows/0/ask`'s target, so its own open here answers that same
-/// draft and costs no new one, which is why it stands as draft `0`. A
-/// name not on disk, or a source `open` refuses (a directory), is
-/// skipped; from the second name on, that is said in `/sys/log`. The
-/// first is not said: not on disk it is the new file the ask already
-/// names, and a directory is the explorer's, `table` answering it a
-/// `Want::Container`.
-///
-/// The first name having no room in the Buffers is the one refusal
-/// this stops at: it is the name the region was opened on, so nothing
-/// opens at all, and [`Fail::Big`] names that file, where `no space`
-/// alone names none. A later name that is too big is skipped and
-/// said, as any other the open refuses.
+/// Every name in `files` opened as a draft, in order. The ask of `dev::boot`
+/// has read the first already. A name not on disk, or a source `open`
+/// refuses (a directory), is skipped; from the second name on, that is said
+/// in `/sys/log`. The first may be a new file or a directory. When there is
+/// no room for it, or it is a pipe or a device, nothing opens and the
+/// failure names it.
 fn drafts(ctx: &dyn Calls, files: &[(&str, &str)]) -> Result<(), Fail> {
     for (index, &(typed, file)) in files.iter().enumerate() {
         let path = format!("/module/fs/root/{file}");
@@ -419,9 +410,16 @@ fn drafts(ctx: &dyn Calls, files: &[(&str, &str)]) -> Result<(), Fail> {
         if index == 0 && error == Error::NoSpace {
             return Err(Fail::Big(String::from(file)));
         }
+        let special = source.is_ok_and(|rd| reovim_text_api::special(ctx, rd));
+        let message = if special {
+            format!("\"{typed}\" is not a file or writable device")
+        } else {
+            refused_argument(ctx, source, typed, file, error)
+        };
         if index > 0 {
-            let message = refused_argument(ctx, source, typed, file, error);
             warned(ctx, &message)?;
+        } else if special {
+            return Err(Fail::Typed(1, message));
         }
     }
     Ok(())

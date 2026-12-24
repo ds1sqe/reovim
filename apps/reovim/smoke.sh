@@ -910,7 +910,7 @@ shown unlinked '^ZYXone'
 mv "$DIR/unlinked/u.txt" "$DIR/unlinked/saved"
 mkfifo "$DIR/unlinked/u.txt"
 keys unlinked Z Z
-shown unlinked "E212: Can't open file for writing: " bottom
+shown unlinked '^E503: "unlinked/u.txt" is not a file or writable device' bottom
 [[ -p "$DIR/unlinked/u.txt" ]] || fail "the write replaced the FIFO"
 [[ "$(cat "$DIR/unlinked/saved")" == YXone ]] || fail "lost previous save"
 rm -r "$DIR/unlinked"
@@ -2494,7 +2494,7 @@ editing refusals note
 keys refusals i unsaved- Escape
 shown refusals '^unsaved-kept'
 keys refusals ':e loop' Enter
-shown refusals 'edit loop: Closed' bottom
+shown refusals '^E503: "loop" is not a file or writable device' bottom
 keys refusals ':wq' Enter
 ended_saving refusals
 [[ "$ENDED" == 0 && "$(cat "$DIR/refusals/note")" == unsaved-kept ]] ||

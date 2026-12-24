@@ -321,7 +321,7 @@ impl Editor {
         write: &Writing,
         error: String,
     ) {
-        if error.starts_with(E212) {
+        if error.starts_with(E212) || error.starts_with("E503") {
             let (file, name) =
                 (self.write_file(ctx, write), self.write_name(ctx, write));
             let failed = &mut self.unwritten.borrow_mut().failed;

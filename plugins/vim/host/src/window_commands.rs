@@ -402,6 +402,9 @@ impl Editor {
             self.fails(&alloc::format!("E17: \"{path}\" is a directory"));
             return Ok(None);
         }
+        if !directory && self.no_text(ctx, target)? {
+            return Ok(None);
+        }
         ask.plugin = if directory { "vim".into() } else { ask.plugin };
         ask.target = target;
         ask.locator = locator.into();

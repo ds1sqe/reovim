@@ -428,7 +428,8 @@ pub mod fs {
         backend::names(dir, entries, bytes)
     }
 
-    /// Metadata for a regular file or directory; other kinds are None.
+    /// Metadata for a regular file or directory. Other kinds are None, and
+    /// so is a link that leads to itself.
     ///
     /// # Errors
     /// Native metadata failures, including a missing path.

@@ -1,10 +1,11 @@
 //! Resolve a named write against the entry that exists at admission.
 use super::{
-    Calls, E13, E212, Editor, Error, Flags, Rd, Rights, as_given, made, ops,
+    Calls, E13, E212, Editor, Error, Flags, Rd, Rights, as_given, ops,
 };
 use alloc::{format, string::String, vec::Vec};
 use reovim_fs_api::entry;
-use reovim_text_api::file;
+use reovim_sdk::{cell, decode, encode, walk::ROOT};
+use reovim_text_api::{file, open, special};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
@@ -63,7 +64,50 @@ impl Target {
     }
 }
 
+pub fn no_file(name: &str) -> String {
+    format!("E503: \"{name}\" is not a file or writable device")
+}
+
 impl Editor {
+    /// Whether `target` has no text to open, as it is no file. The text of
+    /// the file that was there opens as long as somebody holds it.
+    pub(super) fn no_text(
+        &self,
+        mut ctx: &dyn Calls,
+        target: Rd,
+    ) -> Result<bool, Error> {
+        if !special(ctx, target) {
+            return Ok(false);
+        }
+        let factory = cell::resolve(ctx, ROOT, "/module/text/open")?;
+        let h = ctx.open(factory, Rights::WRITE)?;
+        let held = open::Call(&mut ctx, h).open(target);
+        ops::close(ctx, h)?;
+        if held.is_err() {
+            self.fails(&no_file(&self.path_name(ctx, target)));
+        }
+        Ok(held.is_err())
+    }
+
+    fn path_name(&self, ctx: &dyn Calls, rd: Rd) -> String {
+        let name = self.where_source(ctx, true, Some(rd), None);
+        name.ok().flatten().unwrap_or_default()
+    }
+
+    /// The line for a write to `target` that ended with `error`: what is in
+    /// the place of the file says more than the error does.
+    pub(super) fn write_refusal(
+        &self,
+        ctx: &dyn Calls,
+        target: Option<Rd>,
+        error: &str,
+    ) -> String {
+        target.filter(|rd| special(ctx, *rd)).map_or_else(
+            || format!("{E212}: {error}"),
+            |rd| no_file(&self.path_name(ctx, rd)),
+        )
+    }
+
     pub(super) fn resolve_target(
         &self,
         ctx: &dyn Calls,
@@ -111,6 +155,10 @@ impl Editor {
     ) -> Option<Destination> {
         match self.destination(ctx, draft, path, bang) {
             Ok(target) => target,
+            Err(Error::Unsupported) => {
+                self.fails(&no_file(path));
+                None
+            }
             Err(error) => {
                 self.fails(&format!("{E212}: {error:?}"));
                 None
@@ -249,6 +297,19 @@ impl Editor {
     }
 }
 
+/// `create` or `mkdir` of the fs api on the directory `dir`: the rd
+/// it made.
+fn made(
+    ctx: &dyn Calls,
+    dir: Rd,
+    method: &str,
+    name: &str,
+) -> Result<Rd, Error> {
+    let input = encode(&String::from(name));
+    let out = ops::call_by_name(ctx, dir, method, input)?;
+    decode(&out)
+}
+
 fn write_error(error: Error) -> String {
     format!("{E212}: {error:?}")
 }
@@ -280,12 +341,11 @@ impl Parent {
         if Some(self.dir) == editor.root.get() {
             return Ok(true);
         }
-        let Some(target) = Target::read(ctx, self.dir).map_err(write_error)?
-        else {
-            return Ok(false);
-        };
-        if target.directory {
-            return Ok(true);
+        match Target::read(ctx, self.dir) {
+            Ok(None) => return Ok(false),
+            Ok(Some(target)) if target.directory => return Ok(true),
+            Ok(_) | Err(Error::Unsupported) => {}
+            Err(error) => return Err(write_error(error)),
         }
         let path = format!("/{}", editor.mirror_path(ctx, self.dir)?);
         let name = editor.directory_name(&path);

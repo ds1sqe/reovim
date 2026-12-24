@@ -546,3 +546,21 @@ fn a_write_all_leaves_no_file_out_wherever_the_link_ends() {
         }
     }
 }
+
+/// Alone it is why nothing starts. Behind another file it is skipped.
+#[test]
+fn a_pipe_among_the_files_to_open_is_named() {
+    let scene = Scene::new("open-pipe");
+    let path = scene.rig.dir().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+    let ctx = scene.host.own();
+    let why = "\"pipe\" is not a file or writable device";
+    let pipe = ("pipe", "pipe");
+    told(super::drafts(&ctx, &[pipe]).map(|()| 0), why);
+    super::drafts(&ctx, &[("new", "new"), pipe])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+    let log = ops::bytes(&ctx, log).unwrap();
+    assert!(String::from_utf8_lossy(&log).contains(why));
+}

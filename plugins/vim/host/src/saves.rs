@@ -436,7 +436,10 @@ impl Editor {
         self.save_started(ctx)?;
         let job = match started {
             Ok(job) => job,
-            Err(error) => return self.refused_save(ctx, error),
+            Err(error) => {
+                let target = self.written_to(ctx, content, target);
+                return self.refused_save(ctx, target, error);
+            }
         };
         let held = match ops::watch(ctx, job) {
             Ok(held) => held,
@@ -498,16 +501,34 @@ impl Editor {
         Ok(false)
     }
 
+    /// The file that a write goes to, if it is there.
+    fn written_to(
+        &self,
+        ctx: &dyn Calls,
+        content: Content,
+        target: Option<Rd>,
+    ) -> Option<Rd> {
+        target.or_else(|| match content {
+            Content::Buffer(draft) => {
+                super::draft_source(ctx, draft).ok().flatten()
+            }
+            Content::Partial => self.vim.borrow().source(),
+            Content::Bytes(rd) => Some(rd),
+            Content::New(_) => None,
+        })
+    }
+
     fn refused_save(
         &self,
         ctx: &dyn Calls,
+        target: Option<Rd>,
         error: Error,
     ) -> Result<bool, Error> {
         if error == Error::Stale {
             self.candidate_refused(ctx, format!("{error:?}"))?;
             return Err(error);
         }
-        let message = format!("{E212}: {error:?}");
+        let message = self.write_refusal(ctx, target, &format!("{error:?}"));
         self.fails(&message);
         self.candidate_refused(ctx, message)?;
         Ok(false)
@@ -527,21 +548,33 @@ impl Editor {
     fn save_error(
         &self,
         ctx: &dyn Calls,
-        content: Content,
-        named: &Named,
+        write: &Writing,
         cause: &str,
     ) -> Result<String, Error> {
         if cause != "Stale" {
-            return Ok(file_error(named, cause));
+            return Ok(self.failed_line(ctx, write, cause));
         }
         // The text went during the save: a large file was written in
         // place, or a Client changed what a view shows.
         let current = self.stay()?.draft;
-        let draft = match content {
+        let draft = match write.content {
             Content::Buffer(draft) => draft,
             _ => current,
         };
         self.stale_line(ctx, (draft != current).then_some(draft))
+    }
+
+    fn failed_line(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+        cause: &str,
+    ) -> String {
+        let target = self.written_to(ctx, write.content, write.target);
+        match target.filter(|rd| reovim_text_api::special(ctx, *rd)) {
+            Some(_) => self.write_refusal(ctx, target, cause),
+            None => file_error(&write.named, cause),
+        }
     }
 
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -595,7 +628,7 @@ impl Editor {
             return self.failed_job(ctx, write, error);
         }
         if !cause.is_empty() {
-            let error = self.save_error(ctx, content, &write.named, &cause)?;
+            let error = self.save_error(ctx, &write, &cause)?;
             return self.failed_job(ctx, write, error);
         }
         let prose = if let (Some(_), Content::Buffer(draft)) =

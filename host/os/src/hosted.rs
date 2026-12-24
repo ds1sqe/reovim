@@ -131,7 +131,12 @@ pub fn stat(path: &str) -> Result<Stat, Error> {
 }
 
 pub fn metadata(path: &str) -> Result<Option<Stat>, Error> {
-    let meta = std::fs::metadata(path)?;
+    let looping = rustix::io::Errno::LOOP.raw_os_error();
+    let meta = match std::fs::metadata(path) {
+        // The name is there, and no file is behind it.
+        Err(error) if error.raw_os_error() == Some(looping) => return Ok(None),
+        meta => meta?,
+    };
     Ok(kind(&meta).map(|kind| stamp(path, &meta, kind)))
 }
 
