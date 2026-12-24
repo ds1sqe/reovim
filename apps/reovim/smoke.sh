@@ -616,6 +616,9 @@ dots() {
 # rows, twenty `·` past them; six more rows are a hundred `·` each.
 # Sized at 80x24 first and resized after, so this is `view`'s own
 # resize and not merely the size it opened at.
+# The word on `nohls` leaves the row by itself, and may not do so between
+# the looks at the two panes.
+vanished new 'hlsearch: off' 'the word on nohls stayed'
 sized viewbig "$DIR" 80 24 "$BIN view $screen"
 shown viewbig fresh
 "${TMUX[@]}" resize-window -t viewbig -x 100 -y 30
