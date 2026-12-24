@@ -844,7 +844,8 @@ fn a_special_loaded_source_allows_opens_and_refuses_named_writes() {
     assert_eq!(s.editor.text(), "mno\npqr\n");
     s.go(":w! a<CR>");
     assert!(
-        said(&mut s.tui).ends_with("E212: Can't open file for writing: Busy")
+        said(&mut s.tui)
+            .ends_with("E212: Can't open file for writing: Unsupported")
     );
 }
 

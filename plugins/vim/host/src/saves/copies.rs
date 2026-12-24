@@ -1,20 +1,23 @@
 //! Stage a named copy without flushing or publishing the shared Buffer.
 use super::{
-    Calls, Content, Destination, Editor, Error, Handle, Named, Rd, Rights, Vec,
-    decode, ops, rooted, status, store,
+    Begun, Calls, Content, Destination, Editor, Error, Handle, Named, Rd,
+    Rights, String, Vec, decode, ops, rooted, status, store,
 };
+use alloc::boxed::Box;
+use alloc::rc::Rc;
 use reovim_client_api::draft;
 use reovim_fs_api::creation;
 use reovim_kernel_interface::Op;
 use reovim_text_api::{bytes, history, text};
 
-enum Image {
-    Local(Vec<u8>),
+#[derive(Clone)]
+pub(super) enum Image {
+    Local(Rc<Vec<u8>>),
     Source(Rd, bytes::Snapshot),
 }
 
 impl Image {
-    const fn len(&self) -> u64 {
+    fn len(&self) -> u64 {
         match self {
             Self::Local(bytes) => bytes.len() as u64,
             Self::Source(_, snapshot) => snapshot.length,
@@ -68,6 +71,28 @@ impl CopyJob {
     }
 }
 
+/// The bytes that the draft behind `h` shows, as `source` has them.
+/// `Busy` while an edit is on its way there, `Stale` after another one.
+fn source_image(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    source: Rd,
+) -> Result<Image, Error> {
+    let status = draft::Call(&mut ctx, h).status()?;
+    if status.pending || status.uncertain {
+        return Err(Error::Busy);
+    }
+    let local = history::Call(&mut ctx, h).current()?;
+    let over = ctx.open(source, Rights::READ)?;
+    let snapshot = bytes::Call(&mut ctx, over).snapshot();
+    ops::close(ctx, over)?;
+    let snapshot = snapshot?;
+    if snapshot.revision != local.head {
+        return Err(Error::Stale);
+    }
+    Ok(Image::Source(source, snapshot))
+}
+
 impl Editor {
     pub(super) fn copy_draft(
         &self,
@@ -113,19 +138,14 @@ impl Editor {
             self.warn_stale(ctx, None)?;
             return Ok(false);
         }
-        if status.pending || status.uncertain {
-            return Err(Error::Busy);
-        }
-        let local = history::Call(&mut ctx, stay.h).current()?;
-        let h = ctx.open(source, Rights::READ)?;
-        let snapshot = bytes::Call(&mut ctx, h).snapshot();
-        ops::close(ctx, h)?;
-        let snapshot = snapshot?;
-        if snapshot.revision != local.head {
+        let h = stay.h;
+        if source_image(ctx, h, source).is_err_and(|e| e == Error::Stale) {
             self.warn_stale(ctx, None)?;
             return Ok(false);
         }
-        self.start_copy(ctx, name, dest, Image::Source(source, snapshot))
+        self.start_copy(ctx, name, dest, move |ctx| {
+            source_image(ctx, h, source)
+        })
     }
 
     pub(crate) fn copy_bytes(
@@ -135,7 +155,8 @@ impl Editor {
         dest: Destination,
         bytes: Vec<u8>,
     ) -> Result<bool, Error> {
-        self.start_copy(ctx, name, dest, Image::Local(bytes))
+        let image = Image::Local(Rc::new(bytes));
+        self.start_copy(ctx, name, dest, move |_| Ok(image.clone()))
     }
 
     fn start_copy(
@@ -143,7 +164,7 @@ impl Editor {
         ctx: &dyn Calls,
         name: &str,
         dest: Destination,
-        image: Image,
+        image: impl Fn(&dyn Calls) -> Result<Image, Error> + 'static,
     ) -> Result<bool, Error> {
         if self.save_unfinished() {
             return Ok(false);
@@ -153,26 +174,26 @@ impl Editor {
         let (rd, file, made) = match dest {
             Destination::Existing(target) => (target, None, None),
             Destination::Missing(_) => match self.write_parent(ctx, name) {
-                Ok((parent, file)) => (parent.dir, Some(file), parent.first),
+                Ok((parent, file)) => {
+                    (parent.dir, Some(String::from(file)), parent.first)
+                }
                 Err(line) => return self.directory_refused(ctx, line),
             },
         };
-        let started = Self::begin_copy(ctx, rd, file, image.len());
-        let held = match started {
-            Ok(started) => started,
-            Err(error) => return self.refused_save(ctx, error),
+        let content = match dest {
+            Destination::Missing(bang) => Content::New(bang),
+            Destination::Existing(_) => Content::Bytes(rd),
         };
-        self.track(
-            ctx,
-            held,
-            match dest {
-                Destination::Missing(bang) => Content::New(bang),
-                Destination::Existing(_) => Content::Bytes(rd),
-            },
-            None,
-            Some(CopyJob { image, at: 0 }),
-            made,
-        );
+        let start = Box::new(move |ctx: &dyn Calls| {
+            let image = image(ctx)?;
+            let (job, held) =
+                Self::begin_copy(ctx, rd, file.as_deref(), image.len())?;
+            let copy = Some(CopyJob { image, at: 0 });
+            Ok(Begun { job, held, copy })
+        });
+        if !self.begin(ctx, start, content, None, made)? {
+            return Ok(false);
+        }
         // A file that is not there yet has only the name typed for it.
         let whole = self.new_name(ctx, name).ok().flatten();
         let whole = whole.map(|name| rooted(&name));

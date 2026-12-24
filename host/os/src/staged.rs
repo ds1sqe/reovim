@@ -15,7 +15,6 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 
 const CHUNK: usize = 65_536;
-const RESIDENT: usize = 4 * CHUNK;
 
 enum Part {
     Bytes(Vec<u8>),
@@ -131,16 +130,12 @@ fn start(
     // part waits on this and not on a timer; the end wakes it through
     // the job itself.
     let taken = wake.clone();
-    let writer = super::background_replace(
-        path,
-        RESIDENT,
-        wake,
-        move |name, destination| {
+    let writer =
+        super::background_replace(path, wake, move |name, destination| {
             let send =
                 |file: &mut File| fill(file, length, &receiver, taken.as_ref());
             stage(name, destination, length, how, |_| Ok(()), send)
-        },
-    )?;
+        })?;
     Ok(Staged { sender, at: 0, length, sealed: false, writer })
 }
 

@@ -186,7 +186,7 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
 
 /// Whole and streamed saves share installation and recovery.
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
-    let reservation = REPLACING.reserved(path, 0)?;
+    let reservation = REPLACING.reserved(path)?;
     temporary::cleanup(&reservation.path);
     staged::whole(path, &reservation.path, bytes, Expected::Any, |_| Ok(()))
         .map(drop)
@@ -247,21 +247,22 @@ pub fn start_replace(
     over: Expected,
     wake: Option<crate::wake::Sender>,
 ) -> Result<Replacement, Error> {
-    background_replace(path, bytes.len(), wake, move |name, path| {
+    background_replace(path, wake, move |name, path| {
         staged::whole(name, path, &bytes, over, |_| Ok(()))
     })
 }
 
 fn background_replace(
     path: &str,
-    bytes: usize,
     wake: Option<crate::wake::Sender>,
     save: impl FnOnce(&str, &Path) -> Result<Stat, StageError> + Send + 'static,
 ) -> Result<Replacement, Error> {
-    let reservation = REPLACING.worker(path, bytes)?;
+    let reservation = REPLACING.worker(path)?;
     let name = path.to_string();
     let path = reservation.path.clone();
-    let job = crate::job::start_woken(bytes, wake, move || {
+    // The text of a save is not counted against what other jobs hold. Its
+    // caller has it already, and would ask again with the same text.
+    let job = crate::job::start_woken(0, wake, move || {
         reservation.wait(&name)?;
         let partial = temporary::cleanup(&reservation.path);
         let stat = save(&name, &reservation.path)?;

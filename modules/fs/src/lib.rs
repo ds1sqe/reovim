@@ -104,7 +104,11 @@ const fn map(error: reovim_host::Error) -> Error {
         reovim_host::Error::NotFound => Error::Invalid,
         reovim_host::Error::Exists => Error::Stale,
         reovim_host::Error::Denied => Error::Denied,
-        reovim_host::Error::Io => Error::Busy,
+        reovim_host::Error::Busy => Error::Busy,
+        // The Kernel has no word for a failed operation. Busy would ask
+        // for another try, and callers take Unsupported for a directory
+        // without entries and Invalid for a file that is not there.
+        reovim_host::Error::Io => Error::Closed,
         reovim_host::Error::Unsupported | reovim_host::Error::IsDirectory => {
             Error::Unsupported
         }

@@ -111,7 +111,7 @@ impl Text {
             return Err(Error::Invalid);
         }
         if self.refreshes.borrow().len() == 64 {
-            return Err(Error::NoSpace);
+            return Err(Error::Busy);
         }
         self.saving_idle(ctx, rd)?;
         let (source, published) =

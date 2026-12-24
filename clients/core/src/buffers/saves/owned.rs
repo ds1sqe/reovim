@@ -9,6 +9,10 @@ use crate::host::refused;
 use crate::{Completion, Host, RequestId};
 use core::ops::Bound::{Excluded, Unbounded};
 use reovim_kernel_interface::{Op, Out};
+use reovim_text_api::SAVE_RETRY;
+
+/// Nanoseconds between two looks at a running job: one frame.
+const LOOK: u64 = 16_000_000;
 
 #[derive(Clone, Copy)]
 enum Stage {
@@ -29,6 +33,10 @@ pub(super) struct Turn {
     checked: bool,
     revision: u64,
     stage: Stage,
+    /// Cancelled while the server had the request to capture.
+    stopped: bool,
+    /// The Client's clock before which the server is not asked again.
+    due: u64,
     request: Option<RequestId>,
     remote: Option<Rd>,
     h: Option<Handle>,
@@ -42,6 +50,7 @@ impl Turn {
     // the draft and still has to deliver its edit.
     pub(super) fn cancel(&mut self) -> Result<Option<Rd>, Error> {
         if self.request.is_some() {
+            self.stopped = matches!(self.stage, Stage::Capture);
             return Err(Error::Busy);
         }
         if matches!(self.stage, Stage::Flush | Stage::Capture) {
@@ -88,6 +97,8 @@ impl Turn {
             checked,
             revision: 0,
             stage: Stage::Flush,
+            stopped: false,
+            due: 0,
             request: None,
             remote: None,
             h: None,
@@ -238,7 +249,8 @@ impl Buffers {
         if closed {
             turn.close();
         }
-        if matches!(turn.stage, Stage::Done | Stage::Unavailable) {
+        let asks = closed || host.now() >= turn.due;
+        if !asks || matches!(turn.stage, Stage::Done | Stage::Unavailable) {
             return Ok(false);
         }
         if matches!(turn.stage, Stage::Flush) {
@@ -269,6 +281,10 @@ impl Buffers {
         draft: Rd,
         turn: &mut Turn,
     ) -> Result<bool, Error> {
+        // An undo or redo on its way still moves the head.
+        if self.on(draft, |draft| draft.command.is_some())? {
+            return Ok(false);
+        }
         let Some(revision) = self.save_head(draft, turn.generation)? else {
             return Ok(false);
         };
@@ -359,12 +375,9 @@ impl Buffers {
         turn: &mut Turn,
         receipt: Completion,
     ) -> Result<(), Error> {
-        if matches!(
-            turn.stage,
-            Stage::Read | Stage::Published | Stage::Adopt | Stage::Syntax
-        ) && matches!(receipt.result, Err(crate::Fault::Kernel(Error::Busy)))
-        {
-            return Ok(());
+        if receipt.result == Err(crate::Fault::Kernel(Error::Busy)) {
+            self.pause(turn, SAVE_RETRY);
+            return self.save_deferred(ctx, rd, turn);
         }
         let result = receipt.result.map_err(|fault| refused(&fault));
         if matches!(turn.stage, Stage::Close)
@@ -403,6 +416,34 @@ impl Buffers {
         Ok(())
     }
 
+    /// Leave the link to the Client's other requests for `time`.
+    fn pause(&self, turn: &mut Turn, time: u64) {
+        turn.due = self
+            .host
+            .upgrade()
+            .map_or(0, |host| host.now().saturating_add(time));
+    }
+
+    /// The server did not take the step now, so it is asked again. The
+    /// head can move before it captures one, so that is looked up again.
+    fn save_deferred(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+    ) -> Result<(), Error> {
+        if !matches!(turn.stage, Stage::Capture) {
+            return Ok(());
+        }
+        turn.stage = Stage::Flush;
+        if !turn.stopped {
+            return Ok(());
+        }
+        turn.stage = Stage::Done;
+        let error = reovim_text_api::SAVE_CANCELLED;
+        self.save_finished(ctx, rd, uncaptured(error, 0))
+    }
+
     fn save_captured(
         &self,
         ctx: &dyn Calls,
@@ -412,17 +453,9 @@ impl Buffers {
     ) -> Result<(), Error> {
         if job == Rd::NONE {
             turn.stage = Stage::Done;
-            return self.save_finished(
-                ctx,
-                rd,
-                publish::Status {
-                    directory: String::new(),
-                    partial: String::new(),
-                    done: true,
-                    error: reovim_text_api::SOURCE_CHANGED.into(),
-                    revision: turn.revision,
-                },
-            );
+            let error = reovim_text_api::SOURCE_CHANGED;
+            let status = uncaptured(error, turn.revision);
+            return self.save_finished(ctx, rd, status);
         }
         self.capture_observed(rd, turn.revision)?;
         turn.remote = Some(job);
@@ -442,6 +475,7 @@ impl Buffers {
             return Err(Error::Invalid);
         }
         if !status.done {
+            self.pause(turn, LOOK);
             return Ok(());
         }
         let (_, _, closed) = self.save_subject(rd)?;
@@ -578,6 +612,17 @@ impl Buffers {
         drop(state);
         ctx.unregister(rd)?;
         Ok(true)
+    }
+}
+
+/// The end of a save of which the server has no job.
+fn uncaptured(error: &str, revision: u64) -> publish::Status {
+    publish::Status {
+        directory: String::new(),
+        partial: String::new(),
+        done: true,
+        error: error.into(),
+        revision,
     }
 }
 

@@ -31,7 +31,7 @@ impl Target {
         let (directory, id) = match result {
             Ok(entry::Entry::File(id)) => (false, id),
             Ok(entry::Entry::Directory(id)) => (true, id),
-            Ok(entry::Entry::Special) => return Err(Error::Busy),
+            Ok(entry::Entry::Special) => return Err(Error::Unsupported),
             Err(Error::Gone) => return Ok(None),
             Err(error) => return Err(error),
         };

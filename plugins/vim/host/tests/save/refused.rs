@@ -248,10 +248,9 @@ fn a_file_left_unwritten_twice_is_named_once() {
 /// The server does not take the bytes. It says so at once or, while the
 /// Client is drawing, in a later turn.
 #[test]
-fn a_failed_capture_drops_the_quit_and_names_its_file() {
+fn a_save_and_the_quit_behind_it_wait_while_somebody_else_writes() {
     for late in [false, true] {
         let mut scene = Scene::new("");
-        // Somebody else is writing the file.
         let ctx = scene.host.own();
         let path = "/module/second/file";
         let target = cell::resolve(&ctx, ROOT, path).unwrap();
@@ -260,20 +259,19 @@ fn a_failed_capture_drops_the_quit_and_names_its_file() {
         store::Call(&mut caller, h).start(b"theirs\n".to_vec()).unwrap();
         let host = scene.host.clone();
         let frame = late.then(|| host.wire().frame_scope());
-        scene.keys(if late { ":w<CR>:q!<CR>" } else { ":w<CR>" });
+        scene.keys(":w<CR>:q!<CR>");
         drop(frame);
-        for _ in 0..16 {
+        for _ in 0..64 {
             scene.turn();
+            assert_eq!(scene.left, None, "{late}");
+            let state = saving(&scene.host);
+            assert_eq!((state.phase.as_str(), state.sequence), ("running", 1));
+            assert!(!scene.editor.take_save_refused(), "{late}");
         }
-        assert_eq!(scene.left, None, "{late}");
-        let message = scene.editor.message();
-        assert!(message.starts_with("E212:"), "{late}: {message}");
-        let name = "\"module/second/file\"";
-        // Only then was a quit typed behind it.
-        let row =
-            if late { waits(name) } else { format!("not written: {name}") };
-        assert_eq!(word(&scene.host), row, "{late}");
-        assert!(scene.editor.take_save_refused(), "{late}");
+        scene.disk[1].complete(Ok(()));
+        scene.settle();
+        assert_eq!(scene.left, Some(0), "{late}");
+        assert_eq!(scene.disk[1].bytes(), b"ysecond\n", "{late}");
     }
 }
 

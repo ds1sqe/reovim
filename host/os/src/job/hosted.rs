@@ -27,7 +27,7 @@ impl Admission {
     fn new(bytes: usize) -> Result<Self, Error> {
         let mut running = RUNNING.lock().map_err(|_| Error::Io)?;
         if running.0 >= JOBS || bytes > BYTES.saturating_sub(running.1) {
-            return Err(Error::Io);
+            return Err(Error::Busy);
         }
         running.0 += 1;
         running.1 += bytes;
@@ -61,14 +61,25 @@ pub(super) fn start_woken<T: Send + 'static>(
     let (sender, receiver) = mpsc::sync_channel(1);
     let completion =
         Completion { sender: Some(sender), admission: Some(admitted), wake };
-    std::thread::Builder::new().name("reovim-job".into()).spawn(move || {
-        let mut completion = completion;
-        let value = run();
-        if let Some(sender) = completion.sender.take() {
-            let _ = sender.send(value);
-        }
-    })?;
+    std::thread::Builder::new()
+        .name("reovim-job".into())
+        .spawn(move || {
+            let mut completion = completion;
+            let value = run();
+            if let Some(sender) = completion.sender.take() {
+                let _ = sender.send(value);
+            }
+        })
+        .map_err(|error| unstarted(&error))?;
     Ok(Job { receiver })
+}
+
+/// A thread limit is met only while others run.
+fn unstarted(error: &std::io::Error) -> Error {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock => Error::Busy,
+        kind => std::io::Error::from(kind).into(),
+    }
 }
 
 #[cfg(test)]

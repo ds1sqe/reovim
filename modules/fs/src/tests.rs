@@ -248,3 +248,36 @@ fn members_observe_the_version_before_enumeration() {
     let page = reader.first(&ctx, root).unwrap();
     assert!(page.items.iter().any(|item| item.name == "during"));
 }
+
+#[test]
+fn a_failed_operation_is_never_busy_and_a_save_says_what_it_is() {
+    use reovim_host::Error::{Busy, Io};
+    assert_eq!(map(Busy), Error::Busy);
+    assert_eq!(map(Io), Error::Closed);
+    assert_eq!(saves::cause(Io.into()), "I/O error");
+    // A start that failed for good has ended, with the same words.
+    let (_, status) = saves::started(Err(Io), saves::pending()).unwrap();
+    assert!(status.done);
+    assert_eq!(status.error, "I/O error");
+    let busy = saves::started(Err(Busy), saves::pending());
+    assert_eq!(busy.err(), Some(Error::Busy));
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_is_neither_missing_nor_empty() {
+    use reovim_fs_api::members::Api as _;
+    let dir = scan_dir("failed-directory");
+    std::fs::create_dir(dir.0.join("sub")).unwrap();
+    let fs = Fs::new(dir.path(""));
+    let ctx = CallsForTest::default();
+    fs.start(&ctx, Rd(0)).unwrap();
+    let root = fs.known(&fs.root).unwrap();
+    let sub = fs.child(&ctx, root, "sub").unwrap();
+    // A link to itself fails in the system as a broken disk does.
+    std::fs::remove_dir(dir.0.join("sub")).unwrap();
+    std::os::unix::fs::symlink("sub", dir.0.join("sub")).unwrap();
+    assert_eq!(fs.child(&ctx, root, "sub"), Err(Error::Closed));
+    assert_eq!(fs.child(&ctx, sub, ""), Err(Error::Closed));
+    let reader = members::Reader { fs: &fs, cookie: 1 };
+    assert_eq!(reader.first(&ctx, sub).err(), Some(Error::Closed));
+}

@@ -428,6 +428,33 @@ fn a_completed_write_reports_its_own_file_after_path_replacement() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The caller holds the bytes already, so refusing them saves nothing.
+#[test]
+fn large_replacements_of_other_files_all_start() {
+    let dir = Dir::new("large");
+    let paths: Vec<_> = (0..3).map(|n| dir.path(&format!("f{n}"))).collect();
+    let texts: Vec<_> = (0..3u8).map(|n| vec![b'a' + n; 30 << 20]).collect();
+    let mut jobs: Vec<_> = paths
+        .iter()
+        .zip(texts.clone())
+        .map(|(path, text)| {
+            fs::start_replace(path, text, fs::Expected::Any, None)
+        })
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let deadline = std::time::Instant::now() + disk::DISK_WAIT;
+    for (job, (path, text)) in jobs.iter_mut().zip(paths.iter().zip(texts)) {
+        let mut result = job.poll_written();
+        while result.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+            result = job.poll_written();
+        }
+        result.unwrap().unwrap();
+        assert!(std::fs::read(path).unwrap() == text, "{path}");
+    }
+}
+
 #[test]
 fn exit_finishes_a_sealed_copy_and_discards_an_open_one() {
     let dir = Dir::new("exit");

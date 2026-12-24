@@ -1,8 +1,6 @@
 //! The old worker can be in cleanup even after its temporary is gone.
 
-use super::super::{
-    Install, RESIDENT, Staged, fill, stage, start_copy, start_new,
-};
+use super::super::{Install, Staged, fill, stage, start_copy, start_new};
 use super::{append, outcome, seal, sibling};
 use crate::Error;
 use crate::backend::replace_tests::disk::{DISK_WAIT, DISK_WAIT_MS};
@@ -35,30 +33,29 @@ fn held(name: &str, point: Hold) -> (Staged, Receiver<()>, SyncSender<()>) {
             let _ = resume.recv();
         }
     };
-    let writer =
-        background_replace(name, RESIDENT, None, move |path, destination| {
-            let result = stage(
-                path,
-                destination,
-                3,
-                (Install::New, Expected::Any),
-                |_| Ok(()),
-                |file| {
-                    let sent = fill(file, 3, &input, None);
-                    pause_if(matches!(
-                        point,
-                        Hold::BeforeRemoval | Hold::BeforeInstall
-                    ));
-                    sent
-                },
-            );
-            if point == Hold::ReadOnly {
-                assert_eq!(result, Err(Error::Denied.into()));
-            }
-            pause_if(matches!(point, Hold::AfterRemoval | Hold::ReadOnly));
-            result
-        })
-        .unwrap();
+    let writer = background_replace(name, None, move |path, destination| {
+        let result = stage(
+            path,
+            destination,
+            3,
+            (Install::New, Expected::Any),
+            |_| Ok(()),
+            |file| {
+                let sent = fill(file, 3, &input, None);
+                pause_if(matches!(
+                    point,
+                    Hold::BeforeRemoval | Hold::BeforeInstall
+                ));
+                sent
+            },
+        );
+        if point == Hold::ReadOnly {
+            assert_eq!(result, Err(Error::Denied.into()));
+        }
+        pause_if(matches!(point, Hold::AfterRemoval | Hold::ReadOnly));
+        result
+    })
+    .unwrap();
     let first = Staged { sender, at: 0, length: 3, sealed: false, writer };
     (first, paused, release)
 }
@@ -85,13 +82,13 @@ fn interrupted(test: &str, point: Hold) {
     } else {
         assert_eq!(sibling(&copy), None);
     }
-    assert_eq!(crate::fs::replace(name, b"overlap"), Err(Error::Io));
+    assert_eq!(crate::fs::replace(name, b"overlap"), Err(Error::Busy));
     let mut next = start_new(name, 3, None).unwrap();
     append(&mut next, 0, b"new");
     seal(&mut next);
     waiting.recv_timeout(DISK_WAIT).unwrap();
     assert_eq!(next.poll(), None);
-    assert!(matches!(start_new(name, 3, None), Err(Error::Io)));
+    assert!(matches!(start_new(name, 3, None), Err(Error::Busy)));
     assert!(!copy.exists());
     release.send(()).unwrap();
     assert_eq!(outcome(&mut next), Ok(()));
@@ -121,12 +118,12 @@ fn a_live_copy_keeps_its_name_through_install_after_close() {
     fs::remove_file(&path).unwrap();
     let name = path.to_str().unwrap();
     let (mut first, paused, release) = held(name, Hold::BeforeInstall);
-    assert!(matches!(start_new(name, 3, None), Err(Error::Io)));
+    assert!(matches!(start_new(name, 3, None), Err(Error::Busy)));
     append(&mut first, 0, b"one");
     seal(&mut first);
     drop(first);
     paused.recv_timeout(DISK_WAIT).unwrap();
-    assert!(matches!(start_new(name, 3, None), Err(Error::Io)));
+    assert!(matches!(start_new(name, 3, None), Err(Error::Busy)));
     release.send(()).unwrap();
     crate::fs::finish_saves();
     assert_eq!(fs::read(&path).unwrap(), b"one");
@@ -142,7 +139,7 @@ fn closing_a_failed_copy_late_leaves_the_next_writer_live() {
     assert_eq!(outcome(&mut failed), Err(Error::NotFound));
     let mut next = start_new(name, 3, None).unwrap();
     drop(failed);
-    assert!(matches!(start_new(name, 3, None), Err(Error::Io)));
+    assert!(matches!(start_new(name, 3, None), Err(Error::Busy)));
     append(&mut next, 0, b"new");
     seal(&mut next);
     outcome(&mut next).unwrap();

@@ -14,7 +14,12 @@ pub(super) struct Services {
 }
 
 impl Services {
+    /// One tick of each. They wait while a queued request has the link,
+    /// which would refuse theirs and put that on the command row.
     pub(super) fn background(&self, tui: &mut Tui, host: &Host) {
+        if host.wire().owned_waiting() {
+            return;
+        }
         let git = self.git.tick(
             &host.calls(self.git_module),
             reovim_host::clock::monotonic(),

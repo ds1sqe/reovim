@@ -5,10 +5,9 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, PoisonError};
 
 pub(super) const MAX_REPLACEMENTS: usize = 64;
-pub(super) const MAX_REPLACEMENT_BYTES: usize = 64 << 20;
 
-// Every worker, including one waiting for cleanup, counts against both
-// limits. The order also covers another lost link while a copy waits.
+// Every worker, including one waiting for cleanup, counts against the
+// limit. The order also covers another lost link while a copy waits.
 pub(super) static REPLACING: Reservations = Reservations::new();
 
 pub(super) struct Reservations {
@@ -18,7 +17,6 @@ pub(super) struct Reservations {
 
 struct Writer {
     path: Arc<PathBuf>,
-    bytes: usize,
     abandoned: bool,
     #[cfg(test)]
     on_wait: Option<super::mpsc::SyncSender<()>>,
@@ -52,43 +50,33 @@ impl Reservations {
     pub(super) fn reserved(
         &self,
         path: &str,
-        bytes: usize,
     ) -> Result<Reservation<'_>, Error> {
-        self.reserve(path, bytes, false)
+        self.reserve(path, false)
     }
 
-    pub(super) fn worker(
-        &self,
-        path: &str,
-        bytes: usize,
-    ) -> Result<Reservation<'_>, Error> {
-        self.reserve(path, bytes, true)
+    pub(super) fn worker(&self, path: &str) -> Result<Reservation<'_>, Error> {
+        self.reserve(path, true)
     }
 
     fn reserve(
         &self,
         path: &str,
-        bytes: usize,
         can_wait: bool,
     ) -> Result<Reservation<'_>, Error> {
         let path = destination(path)?;
         let mut writers = self.writers.lock().map_err(|_| Error::Io)?;
-        let held: usize = writers.iter().map(|w| w.bytes).sum();
-        if writers.len() >= MAX_REPLACEMENTS
-            || bytes > MAX_REPLACEMENT_BYTES.saturating_sub(held)
-        {
-            return Err(Error::Io);
+        if writers.len() >= MAX_REPLACEMENTS {
+            return Err(Error::Busy);
         }
         let mut matching =
             writers.iter().filter(|w| *w.path == path).peekable();
         let waiting = matching.peek().is_some();
         if matching.any(|w| !can_wait || !w.abandoned) {
-            return Err(Error::Io);
+            return Err(Error::Busy);
         }
         let path = Arc::new(path);
         writers.push(Writer {
             path: path.clone(),
-            bytes,
             abandoned: false,
             #[cfg(test)]
             on_wait: None,

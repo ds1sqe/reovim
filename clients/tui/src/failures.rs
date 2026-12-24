@@ -2,8 +2,9 @@
 
 use super::{BTreeMap, Error, Frame, NONE, ROOT, Rd, String, Tui};
 use alloc::format;
+use alloc::vec::Vec;
 use reovim_client_api::chrome::notification;
-use reovim_kernel_interface::{Calls, Rights};
+use reovim_kernel_interface::{Calls, Event, Rights};
 use reovim_sdk::{cell, ops};
 
 #[derive(Default)]
@@ -63,6 +64,17 @@ impl Tui {
         }
         self.failures.row = Some(Warning { text: message, covered: None });
         self.moved = true;
+    }
+
+    /// The events of the wire since the last frame. None while a queued
+    /// request has the link: that is no failure, and the next frame reads
+    /// them before it runs a key.
+    pub(super) fn drained(&mut self) -> Option<Vec<Event>> {
+        let drain = ops::since(&self.host.own(), self.cursor);
+        if drain == Err(Error::Busy) && self.host.wire().owned_waiting() {
+            return None;
+        }
+        self.service("read events", drain).map(|(events, _)| events)
     }
 
     pub(super) fn outcome<T>(

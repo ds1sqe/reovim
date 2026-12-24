@@ -144,3 +144,44 @@ fn an_older_publish_caller_is_refused_before_starting_a_save() {
     assert_eq!(rig.disk("note"), b"old\n");
     assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
 }
+
+/// The first save has put its file in place and nobody has read its job.
+#[test]
+fn a_guarded_save_behind_a_save_that_has_just_ended_is_no_outside_edit() {
+    let rig = Rig::new("save-behind-save");
+    let buffer = rig.buffer(rig.file("note", b"old\n"));
+    let first = rig.open(buffer, Rights::READ | Rights::WRITE);
+    let second = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(first, 0, 3, "new"), DONE);
+    let (_, reader) = start(&rig, first);
+    let end = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while rig.disk("note") != b"new\n" {
+        assert!(std::time::Instant::now() < end, "no first file");
+        std::thread::yield_now();
+    }
+    assert_eq!(rig.replace(second, 0, 3, "newer"), DONE);
+    let guarded = |rig: &Rig| {
+        rig.submit(Op::Call {
+            h: second,
+            api: reovim_text_api::write_guard::hash(),
+            method: 0,
+            input: encode(&3_u64),
+        })
+    };
+    let mut answer = guarded(&rig);
+    // The name is there before the writer has ended.
+    while answer == Reply::err(Error::Busy) {
+        assert!(std::time::Instant::now() < end, "no second save");
+        std::thread::yield_now();
+        answer = guarded(&rig);
+    }
+    let Reply::Ready(Ok(Out::Bytes(job))) = answer else {
+        panic!("{answer:?}")
+    };
+    let job: Rd = decode(&job).unwrap();
+    assert_ne!(job, Rd::NONE, "refused as another program's file");
+    let job = rig.open(job, Rights::READ);
+    assert_eq!(rig.finish_save(job).error, "");
+    assert_eq!(rig.disk("note"), b"newer\n");
+    assert_eq!(rig.finish_save(reader).error, "");
+}

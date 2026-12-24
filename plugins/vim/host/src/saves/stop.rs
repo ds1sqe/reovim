@@ -37,7 +37,7 @@ pub struct Unwritten {
 }
 
 impl Editor {
-    /// What the row says while keys, or a quit, wait for a save, and
+    /// What the row says while a save runs, or keys or a quit wait for it, and
     /// then which files the save left unwritten.
     pub(crate) fn save_word(&self) -> Option<Vec<u8>> {
         let left = self.unwritten.borrow();
@@ -52,11 +52,25 @@ impl Editor {
         self.save_wait_word().or_else(|| word.map(String::into_bytes))
     }
 
+    /// Let the bar say `writing` once the message has gone.
+    pub(super) fn outlast_notice(&self, ctx: &dyn Calls) {
+        if let Some(write) = self.writing.borrow_mut().as_mut()
+            && let Some(until) = write.notice
+            && crate::clock_now(ctx).is_ok_and(|now| now >= until)
+        {
+            write.notice = None;
+        }
+    }
+
     fn save_wait_word(&self) -> Option<Vec<u8>> {
         let queued = self.queue.borrow().len();
         let any = queued != 0 || self.held_quit.get().is_some();
         if !any || !self.save_waiting() {
-            return None;
+            let writing = self.writing.borrow();
+            let bar = writing
+                .as_ref()
+                .is_some_and(|write| !write.let_go && write.notice.is_none());
+            return bar.then(|| b"writing".to_vec());
         }
         let word = if queued == 0 {
             String::from("waiting for write, Ctrl-C stops it")
@@ -90,7 +104,10 @@ impl Editor {
         self.vim.borrow_mut().unpicked();
         self.vim.borrow_mut().unheld();
         let closed = if cancelled {
-            let closed = ops::close(ctx, write.held);
+            let closed = match write.start {
+                Some(_) => Ok(()),
+                None => ops::close(ctx, write.held),
+            };
             self.save_finished(ctx, SAVE_CANCELLED.into()).and(closed)
         } else {
             write.quit = None;

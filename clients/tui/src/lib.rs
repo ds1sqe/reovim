@@ -597,8 +597,7 @@ impl Tui {
 
     fn update_frame(&mut self) -> Option<Step> {
         // Drain before any Plugin reads its subscriptions in this frame.
-        let drain = ops::since(&self.ctx(), self.cursor);
-        let (events, _) = self.service("read events", drain)?;
+        let events = self.drained()?;
         self.mark_cached(&events);
         let wire = self.host.wire().link().messages;
         let focus = self.focused_view();

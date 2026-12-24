@@ -73,13 +73,15 @@ impl Buffers {
         target: Option<Rd>,
         checked: bool,
     ) -> Result<Rd, Error> {
-        if self.on(rd, |draft| draft.command.is_some())? {
-            return Err(Error::Busy);
-        }
         if self.disposable(ctx, rd) {
             return Err(Error::Unsupported);
         }
-        self.saving_idle(ctx, rd)?;
+        let idle = self.saving_idle(ctx, rd);
+        if !matches!(idle, Ok(()) | Err(Error::Busy)) {
+            return idle.map(|()| Rd::NONE);
+        }
+        let waits =
+            idle.is_err() || self.on(rd, |draft| draft.command.is_some())?;
         let revision = self.on(rd, |draft| draft.revision())??;
         if expected != 0 && expected != revision {
             return Err(Error::Stale);
@@ -95,7 +97,7 @@ impl Buffers {
             return Err(Error::NoSpace);
         }
         self.writable(rd)?;
-        if self.host.upgrade().is_some_and(|host| host.in_frame()) {
+        if waits || self.host.upgrade().is_some_and(|host| host.in_frame()) {
             return self.start_owned_save(ctx, rd, target, checked);
         }
         self.flushed(ctx, rd)?;
@@ -108,6 +110,12 @@ impl Buffers {
             Ok(None) => {
                 ctx.unregister(job)?;
                 return Ok(Rd::NONE);
+            }
+            // The server has captured nothing yet. A turn of the poll
+            // asks it again, and this call waits for nothing.
+            Err(Error::Busy) => {
+                let _ = ctx.unregister(job);
+                return self.start_owned_save(ctx, rd, target, checked);
             }
             Err(error) => {
                 let _ = ctx.unregister(job);

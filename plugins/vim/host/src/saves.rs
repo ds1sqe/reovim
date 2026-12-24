@@ -5,6 +5,7 @@
 mod all;
 mod copies;
 mod quit;
+mod starting;
 mod stop;
 pub use quit::{Text, runs_after_save};
 #[cfg(test)]
@@ -19,6 +20,7 @@ use core::fmt::Write as _;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
+use starting::{Begun, Later};
 pub use stop::Unwritten;
 
 use super::{
@@ -63,6 +65,9 @@ fn start_draft(
     start_source(ctx, h, &apis, bang)
 }
 
+/// Nanoseconds a message stands on the row.
+const NOTICE: u64 = 3_000_000_000;
+
 const CHANGED: &str = concat!(
     "WARNING: The file has been changed since reading it!!! ",
     "(add ! to override)"
@@ -93,6 +98,12 @@ pub struct Writing {
     held: Handle,
     named: Named,
     copy: Option<CopyJob>,
+    /// How to ask again for a job that could not start yet. Until then
+    /// `job` and `held` name nothing.
+    start: Option<Later>,
+    /// The clock at which the message `writing` leaves the row, until
+    /// then. The bar says it afterwards.
+    notice: Option<u64>,
     content: Content,
     made: Option<String>,
     batch: Option<Batch>,
@@ -343,7 +354,7 @@ impl Editor {
 
     pub(super) fn start_bytes(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         target: Rd,
         bytes: Vec<u8>,
     ) -> Result<bool, Error> {
@@ -355,20 +366,17 @@ impl Editor {
         if Some(target) == self.vim.borrow().source()
             && ops::info(ctx, stay.draft)?.apis.contains(&write_guard::hash())
         {
-            let started =
-                write_guard::Call(&mut ctx, stay.h).write_partial(bytes);
-            return self.watch_job(
+            let start = starting::partial(stay.h, bytes);
+            return self.begin(
                 ctx,
-                started,
-                Some(target),
+                start,
                 Content::Partial,
+                Some(target),
                 None,
             );
         }
-        let h = ctx.open(target, Rights::WRITE)?;
-        let started = store::Call(&mut ctx, h).start(bytes);
-        let _ = ops::close(ctx, h);
-        self.watch_job(ctx, started, None, Content::Bytes(target), None)
+        let start = starting::whole(target, bytes);
+        self.begin(ctx, start, Content::Bytes(target), None, None)
     }
 
     fn other_target(
@@ -439,30 +447,36 @@ impl Editor {
                 return Err(error);
             }
         };
-        if matches!(content, Content::Buffer(_) | Content::Partial) {
+        if matches!(content, Content::Buffer(_)) {
             let captured: publish::Status =
                 decode(&ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
-        self.track(ctx, (job, held), content, target, None, made);
+        let begun = Begun { job, held, copy: None };
+        self.track(ctx, Ok(begun), content, target, made);
         Ok(true)
     }
 
     fn track(
         &self,
         ctx: &dyn Calls,
-        (job, held): (Rd, Handle),
+        begun: Result<Begun, Later>,
         content: Content,
         target: Option<Rd>,
-        copy: Option<CopyJob>,
         made: Option<String>,
     ) {
+        let (Begun { job, held, copy }, start) = match begun {
+            Ok(begun) => (begun, None),
+            Err(start) => (Begun::NONE, Some(start)),
+        };
         let named = self.named(ctx, target, content);
         self.writing.replace(Some(Writing {
             job,
             held,
             named,
             copy,
+            start,
+            notice: crate::clock_now(ctx).ok().map(|now| now + NOTICE),
             made,
             content,
             target,
@@ -533,6 +547,10 @@ impl Editor {
     }
 
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.outlast_notice(ctx);
+        if !self.started(ctx)? {
+            return Ok(());
+        }
         let job = self
             .writing
             .borrow_mut()

@@ -357,6 +357,9 @@ impl Writing {
 
     /// Whether the write is stopped with the original file kept whole.
     pub(super) fn cancel(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
+        if self.start.is_some() {
+            return Ok(true);
+        }
         // Named copies are fed and sealed here. Only the Buffer knows
         // whether its own stream has reached the seal.
         let Some(draft) = self.draft() else {

@@ -239,6 +239,9 @@ declare! {
     /// Whole-byte writes are sealed from the start.
     /// A Client waiting for capture or unable to ask the server in
     /// this frame can return `Busy`, leaving the job unchanged.
+    /// `start_save` and `start_save_as` on a Buffer answer `Busy` while
+    /// another save or a refresh of it runs, or the store has no writer
+    /// free. A Client's draft answers with a job that waits for it.
     ///
     /// ```
     /// use reovim_text_api::publish;
@@ -276,6 +279,15 @@ pub const SAVE_STATUS_BYTES: u32 = reovim_sdk::store::STATUS_BYTES + 8;
 /// assert_eq!(reovim_text_api::SAVE_CANCELLED, "cancelled");
 /// ```
 pub const SAVE_CANCELLED: &str = "cancelled";
+
+/// Nanoseconds between two tries of a save that was answered `Busy`.
+/// The requests of its Client that have nothing to do with it run
+/// between them, and nobody sees the write start this much later.
+///
+/// ```
+/// assert_eq!(reovim_text_api::SAVE_RETRY, 50_000_000);
+/// ```
+pub const SAVE_RETRY: u64 = 50_000_000;
 
 declare! {
     /// Guarded raw Buffer access. Bounds and atomicity are owned by

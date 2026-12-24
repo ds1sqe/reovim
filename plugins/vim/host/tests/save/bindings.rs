@@ -104,6 +104,21 @@ fn clocked() -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
     })
 }
 
+#[test]
+fn the_bar_says_writing_once_the_message_has_gone() {
+    let (_rig, source, host, mut tui) = clocked();
+    typed(&mut tui, "ix<Esc>:w<CR>");
+    let gone = START + 3_000_000_000;
+    for (now, word) in [(gone - 1, ""), (gone, "writing")] {
+        NOW.set(now);
+        tui.tick().unwrap();
+        assert_eq!(super::stop::word(&host), word, "{now}");
+    }
+    source.complete(Ok(()));
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(super::stop::word(&host), "");
+}
+
 fn waiting(motions: &str) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
     let (rig, source, host, mut tui) = clocked();
     typed(&mut tui, ":bind ZQ qa!<CR>:bind ZQx set number<CR>");

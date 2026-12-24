@@ -117,6 +117,9 @@ impl write_guard::Api for Text {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
+        // A save that has ended wrote the version the file has now. It
+        // is taken in first, or it looks like another program's.
+        self.saving_idle(ctx, rd)?;
         match self.admission(ctx, rd)? {
             Some(check) if check.read_only => {
                 self.read_only_job(ctx, rd, expected)

@@ -168,6 +168,23 @@ impl Client {
         FrameScope(depth)
     }
 
+    /// Whether a queued request has no answer yet. A blocking exchange
+    /// is refused as `Busy` until it has one.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Op;
+    /// use reovim_sdk::walk::ROOT;
+    /// let rig = reovim_rig::Rig::new("owned-waiting");
+    /// let mut client = rig.client();
+    /// assert!(!client.owned_waiting());
+    /// client.submit_owned(Op::Info { rd: ROOT }).unwrap();
+    /// assert!(client.owned_waiting());
+    /// ```
+    #[must_use]
+    pub const fn owned_waiting(&self) -> bool {
+        self.tree.owned_busy
+    }
+
     /// Queue an operation without sending, waiting or invoking a provider.
     /// At most 16 requests, including untaken completions, are retained.
     /// Each request and reply obeys the wire's 16 MiB frame bound.

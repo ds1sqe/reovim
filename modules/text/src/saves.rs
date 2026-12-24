@@ -149,7 +149,7 @@ impl Text {
         let version =
             if guarded { self.expected(ctx, rd, target)? } else { None };
         if self.saves.borrow().len() >= MAX_SAVES {
-            return Err(Error::NoSpace);
+            return Err(Error::Busy);
         }
         let state = self.state.borrow();
         let Some(Node::Buffer { source, history }) = state.nodes.get(&rd)
@@ -221,7 +221,7 @@ impl Text {
         expected: u64,
     ) -> Result<Rd, Error> {
         if self.saves.borrow().len() >= MAX_SAVES {
-            return Err(Error::NoSpace);
+            return Err(Error::Busy);
         }
         let state = self.state.borrow();
         let Some(Node::Buffer { source: Some(target), history }) =

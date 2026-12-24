@@ -196,6 +196,14 @@ declare! {
 /// ```
 pub const PART_WRITTEN: &str = "PartWritten:";
 
+/// The host failed to write the file. Asking again is no remedy.
+///
+/// ```
+/// use reovim_fs_api::WRITE_FAILED;
+/// assert_eq!(WRITE_FAILED, "I/O error");
+/// ```
+pub const WRITE_FAILED: &str = "I/O error";
+
 /// Prefix of a store error carrying the directory that refused staging.
 ///
 /// ```

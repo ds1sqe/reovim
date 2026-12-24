@@ -1,13 +1,22 @@
 //! Explicit save jobs through the wire, server and retained client draft.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use reovim_client::Host;
 use reovim_client_api::buffers;
-use reovim_kernel_interface::{Calls, Error, Handle, Rights};
+use reovim_kernel_interface::{Calls, Error, Handle, Op, Rd, Rights};
 use reovim_rig::{Rig, SaveSource};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
-use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, text};
+use reovim_text_api::{SAVE_RETRY, SAVE_STATUS_BYTES, history, publish, text};
+
+thread_local! { static NOW: Cell<u64> = const { Cell::new(0) }; }
+
+/// Each look at the clock is a millisecond after the one before.
+fn clock() -> u64 {
+    NOW.set(NOW.get() + 1_000_000);
+    NOW.get()
+}
 
 fn fixture(
     name: &str,
@@ -16,7 +25,7 @@ fn fixture(
     let rig = Rig::new(name);
     let source = SaveSource::new(bytes);
     rig.load("controlled", source.booted()).unwrap();
-    let host = rig.host();
+    let host = Rc::new(Host::over(rig.client(), clock));
     reovim_client::dev::boot(
         &host,
         Box::new(|_| None),
@@ -90,7 +99,10 @@ fn completion_publishes_the_snapshot_while_a_later_edit_stays_modified() {
         decode(&ops::read(&ctx, held, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     assert!(!before.done);
     assert_eq!(source.bytes(), b"before\n");
-    assert_eq!(publish::Call(&mut caller, h).start_save(0), Err(Error::Busy));
+    let next = publish::Call(&mut caller, h).start_save(0).unwrap();
+    let next = ctx.open(next, Rights::READ).unwrap();
+    assert!(!status(&host, next).done, "it waits for the first");
+    ops::close(&ctx, next).unwrap();
     edit(&host, h, "later ");
     source.complete(Ok(()));
     let after: publish::Status =
@@ -206,7 +218,7 @@ fn a_save_keeps_large_existing_buffers_within_their_text_storage_budget() {
     ops::close(&ctx, held).unwrap();
 }
 
-fn framed_job(host: &Host, h: Handle) -> (reovim_kernel_interface::Rd, Handle) {
+fn framed_job(host: &Host, h: Handle) -> (Rd, Handle) {
     let ctx = host.own();
     let mut caller = &ctx as &dyn Calls;
     let job = publish::Call(&mut caller, h).start_save(0).unwrap();
@@ -328,9 +340,7 @@ fn an_external_save_supersedes_b_without_changing_bs_status_revision() {
     let (rig, source, host, h) =
         fixture("save-external-publication", b"before\n");
     let own = host.own();
-    let draft = cell::resolve(&own, ROOT, "/self/dev/buffers/0").unwrap();
-    let pointer = ops::lookup(&own, draft, "over").unwrap();
-    let over = decode(&ops::bytes(&own, pointer).unwrap()).unwrap();
+    let over = over(&host);
     let mut oracle = rig.client();
     let _frame = host.wire().frame_scope();
     edit(&host, h, "saved ");
@@ -388,4 +398,74 @@ fn closed_read(phase: usize) {
     let tree = history::Call(&mut ctx, h).tree().unwrap();
     assert_ne!(tree.head, tree.published, "uncollected phase {phase}");
     assert_eq!(source.bytes(), b"saved before\n");
+}
+
+/// The server's Buffer under the first draft.
+fn over(host: &Host) -> Rd {
+    let ctx = host.own();
+    let draft = cell::resolve(&ctx, ROOT, "/self/dev/buffers/0").unwrap();
+    let pointer = ops::lookup(&ctx, draft, "over").unwrap();
+    decode(&ops::bytes(&ctx, pointer).unwrap()).unwrap()
+}
+
+/// Two editors save one Buffer at the same time.
+#[test]
+fn a_save_waits_for_the_running_save_of_another_client() {
+    for framed in [false, true] {
+        let (rig, source, host, h) = fixture("save-two", b"before\n");
+        let over = over(&host);
+        let first = reovim_sdk::encode(&0u64);
+        rig.client().call_by_name(over, "start_save", first).unwrap();
+        assert!(source.started());
+        let _frame = framed.then(|| host.wire().frame_scope());
+        edit(&host, h, "mine ");
+        let (_, held) = framed_job(&host, h);
+        for _ in 0..64 {
+            host.poll_owned();
+            host.serve();
+            assert!(!status(&host, held).done, "{}", status(&host, held).error);
+        }
+        source.complete(Ok(()));
+        until(&host, || source.started());
+        source.complete(Ok(()));
+        until(&host, || status(&host, held).done);
+        assert_eq!(status(&host, held).error, "");
+        assert_eq!(source.bytes(), b"mine before\n");
+        ops::close(&host.own(), held).unwrap();
+    }
+}
+
+/// The link is free between two questions, and few are asked.
+#[test]
+fn a_save_that_waits_leaves_the_link_to_other_requests() {
+    let (rig, source, host, h) = fixture("save-pace", b"before\n");
+    let over = over(&host);
+    let first = reovim_sdk::encode(&0u64);
+    rig.client().call_by_name(over, "start_save", first).unwrap();
+    edit(&host, h, "mine ");
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    rig.observe(move |op| {
+        let start = matches!(op, Op::Call { api, .. }
+            if *api == publish::hash());
+        count.set(count.get() + u64::from(start));
+    });
+    let (_, held) = framed_job(&host, h);
+    let (began, mut free) = (NOW.get(), 0);
+    let end = began + 40 * SAVE_RETRY;
+    while NOW.get() < end {
+        host.poll_owned();
+        host.serve();
+        free += u64::from(host.wire().info(ROOT).is_ok());
+        assert!(!status(&host, held).done);
+        clock();
+    }
+    let asked = asked.get();
+    assert!((20..=41).contains(&asked), "{asked} questions in 40 pauses");
+    assert!(free > 4 * asked, "{free} requests between {asked}");
+    source.complete(Ok(()));
+    until(&host, || source.started());
+    source.complete(Ok(()));
+    until(&host, || status(&host, held).done);
+    assert_eq!(status(&host, held).error, "");
 }

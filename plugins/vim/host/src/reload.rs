@@ -510,6 +510,7 @@ fn complete(
                 "Denied" => Err(Error::Denied),
                 "NoSpace" => Err(Error::NoSpace),
                 "Unsupported" => Err(Error::Unsupported),
+                "Closed" => Err(Error::Closed),
                 _ => Err(Error::Invalid),
             };
         }

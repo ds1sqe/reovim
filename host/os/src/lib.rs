@@ -93,6 +93,9 @@ pub enum Error {
     Exists,
     /// A file operation found a directory at its destination.
     IsDirectory,
+    /// No room for more work now, or the file has a writer. Nothing
+    /// started; the same request can succeed later.
+    Busy,
     /// Any other host failure.
     Io,
     /// The backend has no such operation.
@@ -228,8 +231,9 @@ pub mod fs {
     /// synchronous replacements. No Kernel or Client context is moved.
     /// A worker waits for a dropped, unsealed stage to finish cleanup.
     /// If the name then resolves elsewhere, it reports [`Error::NotFound`].
-    /// The hosted backend retains at most 64 workers and 64 MiB of write
-    /// payload, including jobs whose observers have closed.
+    /// The hosted backend retains at most 64 workers, including those
+    /// whose observers have closed. The size of `bytes` does not count:
+    /// the caller has them already, whether the write waits or runs.
     ///
     /// `over` is what the save may write over. `wake` is told when the
     /// write ends.
@@ -237,8 +241,7 @@ pub mod fs {
     /// See [`Replacement`] for an example.
     ///
     /// # Errors
-    /// `Io` if the path or writer budget is busy, or a worker cannot
-    /// start; otherwise as
+    /// `Busy` if the path has a writer or no worker is free; otherwise as
     /// [`replace`]. `Unsupported` without a hosted backend.
     pub fn start_replace(
         path: &str,
@@ -322,8 +325,8 @@ pub mod fs {
     /// Start a bounded stream into the existing durable replacement owner.
     ///
     /// Linked targets and unavailable sibling temporaries are Unsupported;
-    /// this path never overwrites a retained source inode in place. Worker
-    /// queues reserve 256 KiB against the existing global write budget.
+    /// this path never overwrites a retained source inode in place. A
+    /// worker's queue holds at most 256 KiB.
     /// Dropping an unsealed stage cancels it without waiting. The next
     /// worker waits for cleanup as in [`start_replace`]. A live or sealed
     /// stage keeps the name until its worker finishes.
@@ -340,7 +343,7 @@ pub mod fs {
     /// ```
     ///
     /// # Errors
-    /// Io for writer admission/startup failure; Unsupported without a
+    /// Busy as in [`start_replace`]; Unsupported without a
     /// backend. Destination failures arrive through poll.
     pub fn start_staged(
         path: &str,

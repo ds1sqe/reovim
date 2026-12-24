@@ -20,7 +20,7 @@ fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
     let deadline = Instant::now() + DISK_WAIT;
     loop {
         match super::start_staged(path, length, Expected::Any, None) {
-            Err(Error::Io) => assert!(Instant::now() < deadline),
+            Err(Error::Busy) => assert!(Instant::now() < deadline),
             result => return result,
         }
         std::thread::yield_now();

@@ -46,8 +46,9 @@ impl<T> Job<T> {
 /// ```
 ///
 /// # Errors
-/// Io when admission is full or the worker cannot start; Unsupported
-/// without a hosted backend. The closure is not run after a refusal.
+/// Busy when admission is full or the system has no thread to spare; Io
+/// when the worker cannot start for another reason; Unsupported without
+/// a hosted backend. The closure is not run after a refusal.
 pub fn start<T: Send + 'static>(
     bytes: usize,
     run: impl FnOnce() -> T + Send + 'static,

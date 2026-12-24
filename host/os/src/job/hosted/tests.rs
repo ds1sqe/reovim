@@ -16,7 +16,7 @@ fn completed<T>(job: &mut Job<T>) -> Result<T, Error> {
 fn completion_and_refusal_preserve_the_owned_value() {
     let mut job = start(3, || b"done".to_vec()).unwrap();
     assert_eq!(completed(&mut job), Ok(b"done".to_vec()));
-    assert!(matches!(start(usize::MAX, || unreachable!()), Err(Error::Io)));
+    assert!(matches!(start(usize::MAX, || unreachable!()), Err(Error::Busy)));
     let mut failed = start(0, || panic!("producer failed")).unwrap();
     assert_eq!(completed(&mut failed), Err(Error::Io));
 }

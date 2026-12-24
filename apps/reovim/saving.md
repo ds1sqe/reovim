@@ -109,6 +109,10 @@ Only typed keys are dropped. A sourced file runs on after a refused `w`, as
 in Neovim, so a `q!` on its next line leaves without the changes. It is the
 same when a key is bound to `source`.
 
+The row says `writing` for as long as a save runs. That includes a save that
+cannot start yet, because another save of the same text runs or too many
+files are being written. It starts by itself and needs no second `:w`.
+
 While keys wait, the row says `waiting for write (4 queued), Ctrl-C stops
 it`. The same words are in `/self/vim/pending`. Type Ctrl-C to stop a save
 that is slow or never ends. The editor takes it however many keys wait.

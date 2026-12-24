@@ -4,7 +4,9 @@ use super::{
     Calls, DriverId, Error, Flags, Fs, Kind, Rd, String, Vec, format, host,
     map, store,
 };
-use reovim_fs_api::{NO_TEMPORARY, PART_WRITTEN, entry::Identity, installed};
+use reovim_fs_api::{
+    NO_TEMPORARY, PART_WRITTEN, WRITE_FAILED, entry::Identity, installed,
+};
 use reovim_kernel_interface::part;
 use reovim_sdk::{encode, ops};
 
@@ -17,7 +19,26 @@ const fn write_error(error: reovim_host::Error) -> Error {
     }
 }
 
-fn cause(error: host::StageError) -> String {
+/// A start that the host refuses for good is a save that has ended: its
+/// status has the cause by name, as after a write that failed later.
+pub fn started(
+    result: Result<Writer, reovim_host::Error>,
+    status: store::Status,
+) -> Result<(Writer, store::Status), Error> {
+    match result {
+        Ok(writer) => Ok((writer, status)),
+        Err(error @ reovim_host::Error::Io) => {
+            let error = cause(error.into());
+            Ok((
+                Writer::Refused,
+                store::Status { done: true, error, ..pending() },
+            ))
+        }
+        Err(error) => Err(write_error(error)),
+    }
+}
+
+pub fn cause(error: host::StageError) -> String {
     use host::StageError::{
         Changed, Group, Host, Mode, ModeChanged, NoTemporary, OtherNames,
         Owner, PartWritten,
@@ -25,6 +46,7 @@ fn cause(error: host::StageError) -> String {
     use reovim_fs_api::{KEEP_GROUP, KEEP_MODE, KEEP_OWNER, MODE_CHANGED};
     match error {
         Host(reovim_host::Error::IsDirectory) => store::IS_DIRECTORY.into(),
+        Host(reovim_host::Error::Io) => WRITE_FAILED.into(),
         Host(error) => format!("{:?}", write_error(error)),
         NoTemporary(dir) => format!("{NO_TEMPORARY}{dir}"),
         PartWritten(path) => format!("{PART_WRITTEN}{path}"),
@@ -58,7 +80,7 @@ impl installed::Api for Fs {
     }
 }
 
-enum Writer {
+pub enum Writer {
     Refused,
     Whole(host::Replacement),
     Stream { writer: host::Staged, at: u64, length: u64, sealed: bool },
@@ -124,7 +146,7 @@ impl Fs {
         bytes: Vec<u8>,
     ) -> Result<Rd, Error> {
         if self.saves.borrow().len() >= MAX_SAVES {
-            return Err(Error::NoSpace);
+            return Err(Error::Busy);
         }
         let path = self.checked(ctx, rd, true)?;
         self.idle(ctx, &path)?;
@@ -150,13 +172,12 @@ impl Fs {
             &[store::version::decl(), installed::decl()],
         )?;
         let (status, over) = self.admitted(ctx, source, expected)?;
-        let writer = if status.done {
-            Writer::Refused
+        let (writer, status) = if status.done {
+            (Writer::Refused, status)
         } else {
-            Writer::Whole(
-                host::start_replace(&path, bytes, over, self.wake.clone())
-                    .map_err(write_error)?,
-            )
+            let writer =
+                host::start_replace(&path, bytes, over, self.wake.clone());
+            started(writer.map(Writer::Whole), status)?
         };
         self.saves.borrow_mut().insert(
             job,
@@ -255,18 +276,17 @@ impl Stage {
         length: u64,
         over: host::Expected,
         wake: Option<reovim_host::wake::Sender>,
-    ) -> Result<Writer, Error> {
+    ) -> Result<Writer, reovim_host::Error> {
         let writer = match self {
             Self::Copy(_) => host::start_copy(path, length, wake),
             Self::New(_) => host::start_new(path, length, wake),
             Self::Atomic(_) => host::start_staged(path, length, over, wake),
-        }
-        .map_err(write_error)?;
+        }?;
         Ok(Writer::Stream { writer, at: 0, length, sealed: false })
     }
 }
 
-const fn pending() -> store::Status {
+pub const fn pending() -> store::Status {
     store::Status {
         done: false,
         error: String::new(),
@@ -443,7 +463,7 @@ impl Fs {
         stage: Stage,
     ) -> Result<Rd, Error> {
         if self.saves.borrow().len() >= MAX_SAVES {
-            return Err(Error::NoSpace);
+            return Err(Error::Busy);
         }
         self.idle(ctx, &path)?;
         let parent = if matches!(stage, Stage::New(_)) {
@@ -493,10 +513,11 @@ impl Fs {
             Stage::Atomic(expected) => self.admitted(ctx, source, expected)?,
             _ => (pending(), host::Expected::Any),
         };
-        let writer = if status.done {
-            Writer::Refused
+        let (writer, status) = if status.done {
+            (Writer::Refused, status)
         } else {
-            stage.start(&path, length, over, self.wake.clone())?
+            let writer = stage.start(&path, length, over, self.wake.clone());
+            started(writer, status)?
         };
         self.saves.borrow_mut().insert(
             job,
@@ -533,7 +554,8 @@ impl Fs {
         if bytes.len() > 65_536 {
             return Err(Error::NoSpace);
         }
-        if !writer.write(offset, bytes).map_err(map)? {
+        // A writer that has ended takes no more. Its status says why.
+        if !writer.write(offset, bytes).unwrap_or(false) {
             return Err(Error::Busy);
         }
         *at = end;
@@ -552,7 +574,7 @@ impl store::staged::Api for Fs {
         if *at != *length {
             return Err(Error::Invalid);
         }
-        if !writer.seal().map_err(map)? {
+        if !writer.seal().unwrap_or(false) {
             return Err(Error::Busy);
         }
         *sealed = true;

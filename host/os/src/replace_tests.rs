@@ -1,6 +1,4 @@
-use super::reservations::{
-    MAX_REPLACEMENT_BYTES, MAX_REPLACEMENTS, Reservations,
-};
+use super::reservations::{MAX_REPLACEMENTS, Reservations};
 use super::{
     Error, ErrorKind, Path, ReplaceStep, Vec, background_replace, io, mpsc,
     replace, staged,
@@ -131,7 +129,7 @@ fn polling_and_dropping_a_blocked_writer_never_wait_and_paths_serialize() {
     let path = file("worker");
     let (release, held) = mpsc::sync_channel(1);
     let (finished, done) = mpsc::sync_channel(1);
-    let mut job = background_replace(&path, 0, None, move |name, dest| {
+    let mut job = background_replace(&path, None, move |name, dest| {
         held.recv().unwrap();
         let installed = replace_inner(name, dest, b"durable", |_| Ok(()))?;
         finished.send(()).unwrap();
@@ -139,7 +137,7 @@ fn polling_and_dropping_a_blocked_writer_never_wait_and_paths_serialize() {
     })
     .unwrap();
     assert_eq!(job.poll(), None);
-    assert_eq!(replace(&path, b"overlap"), Err(Error::Io));
+    assert_eq!(replace(&path, b"overlap"), Err(Error::Busy));
     drop(job);
     release.send(()).unwrap();
     done.recv_timeout(disk::DISK_WAIT).unwrap();
@@ -150,23 +148,9 @@ fn polling_and_dropping_a_blocked_writer_never_wait_and_paths_serialize() {
 #[test]
 fn a_new_relative_path_reserves_the_current_directory() {
     let name = format!("reovim-relative-{}", std::process::id());
-    let reservation = super::REPLACING.reserved(&name, 0).unwrap();
+    let reservation = super::REPLACING.reserved(&name).unwrap();
     let expected = std::fs::canonicalize(".").unwrap().join(name);
     assert_eq!(*reservation.path, expected);
-}
-
-#[test]
-fn write_payload_pressure_lasts_until_the_reservation_is_released() {
-    let held = file("budget-held");
-    let next = file("budget-next");
-    // Own the whole budget without taking it from parallel save tests.
-    let table = Reservations::new();
-    let reservation = table.reserved(&held, MAX_REPLACEMENT_BYTES).unwrap();
-    assert!(matches!(table.reserved(&next, 1), Err(Error::Io)));
-    drop(reservation);
-    assert!(table.reserved(&next, 1).is_ok());
-    std::fs::remove_file(held).unwrap();
-    std::fs::remove_file(next).unwrap();
 }
 
 #[test]
@@ -175,30 +159,12 @@ fn an_abandoned_worker_counts_until_release_even_when_others_wait() {
     let path = file("worker-limit");
     let mut held = Vec::new();
     for _ in 0..MAX_REPLACEMENTS {
-        let worker = table.worker(&path, 0).unwrap();
+        let worker = table.worker(&path).unwrap();
         table.abandon(&worker.path);
         held.push(worker);
     }
-    assert!(matches!(table.worker(&path, 0), Err(Error::Io)));
+    assert!(matches!(table.worker(&path), Err(Error::Busy)));
     drop(held.remove(0));
-    assert!(table.worker(&path, 0).is_ok());
-    std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn a_waiting_write_shares_the_byte_limit_with_the_abandoned_worker() {
-    let table = Reservations::new();
-    let path = file("waiting-bytes");
-    let old = table.worker(&path, 1).unwrap();
-    table.abandon(&old.path);
-    assert!(matches!(
-        table.worker(&path, MAX_REPLACEMENT_BYTES),
-        Err(Error::Io)
-    ));
-    let next = table.worker(&path, MAX_REPLACEMENT_BYTES - 1).unwrap();
-    assert!(matches!(table.reserved("elsewhere", 1), Err(Error::Io)));
-    drop(old);
-    assert!(table.reserved("elsewhere", 1).is_ok());
-    drop(next);
+    assert!(table.worker(&path).is_ok());
     std::fs::remove_file(path).unwrap();
 }
