@@ -511,7 +511,8 @@ pub fn run(
     crate::dump::watch(&kernel);
     let mut links = Links::listen(socket, Some(sender), &kernel)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
-    eprintln!("reovim server: {socket} root {root}");
+    let said = format!("reovim server: {socket} root {root}");
+    eprintln!("{}", crate::plain::lines(&said));
     loop {
         links.wait_for_work(&kernel, &mut waiting)?;
         links.drain(&kernel);

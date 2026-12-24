@@ -18,6 +18,7 @@ use reovim_sdk::ops;
 use reovim_sdk::{cell, decode, walk::ROOT};
 
 use crate::Fail;
+use crate::plain;
 use crate::remote::Remote;
 
 mod command;
@@ -349,7 +350,7 @@ fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
             return last;
         }
         if let Err(fail) = &last {
-            eprintln!("reovim: {fail}");
+            eprintln!("reovim: {}", plain::lines(&fail.to_string()));
         }
     }
     match last {
@@ -407,7 +408,8 @@ fn edit(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
 fn offer(ctx: &dyn Calls, shell: &Shell, line: &mut Line) -> Result<(), Fail> {
     let completion = complete(ctx, shell, line.text());
     if completion.candidates.len() > 1 {
-        raw(format!("\n{}\n", completion.candidates.join("\n")).as_bytes())?;
+        let names = plain::lines(&completion.candidates.join("\n"));
+        raw(format!("\n{names}\n").as_bytes())?;
     }
     line.apply(&completion);
     Ok(())
@@ -427,7 +429,8 @@ fn submit(
         return Ok(());
     }
     if let Err(fail) = once(ctx, host, text, color, Mode::Raw) {
-        raw(format!("reovim: {fail}\n").as_bytes())?;
+        let said = plain::lines(&fail.to_string());
+        raw(format!("reovim: {said}\n").as_bytes())?;
     }
     shell.refresh(ctx)?;
     Ok(())
@@ -435,7 +438,8 @@ fn submit(
 
 /// The prompt and the line on the current row, cursor placed.
 fn draw(line: &Line, shell: &Shell) -> Result<(), Fail> {
-    let (text, column) = line.render(&shell.prompt());
+    let (text, before) = line.render(&shell.prompt());
+    let (text, column) = plain::prompt(&text, before);
     let right =
         if column > 0 { format!("\x1b[{column}C") } else { String::new() };
     write(format!("\r\x1b[2K{text}\r{right}").as_bytes())

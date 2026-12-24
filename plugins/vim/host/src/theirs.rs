@@ -4,7 +4,7 @@
 use super::reload::{load_source, source_lost};
 use super::{Calls, Editor, Error, Handle, Rd, Rights, STALE, decode, ops};
 use alloc::format;
-use reovim_client_api::{draft, outside};
+use reovim_client_api::{draft, one_line, outside};
 use reovim_text_api::history;
 
 const KEPT: &str = "W12: unsaved edits elsewhere: :e! drops them";
@@ -221,6 +221,7 @@ impl Editor {
         self.restore_line(line);
         let root = ops::where_is(ctx, self.root.get().unwrap_or(super::ROOT))?;
         let path = self.listed_path(ctx, &root, theirs.source)?;
+        let path = one_line(&path);
         // A warning in the shared log is shown on the row of every Client.
         let line = format!("\"{path}\" loaded again: unsaved edits dropped");
         super::logged(ctx, 4, &line)?;

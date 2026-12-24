@@ -185,7 +185,7 @@ impl Editor {
             return self.finish_effect(ctx, "substitute", result);
         }
         if self.vim.borrow_mut().rung() {
-            self.fails(&said);
+            self.fails_with(&said);
         } else {
             self.says(&said);
         }

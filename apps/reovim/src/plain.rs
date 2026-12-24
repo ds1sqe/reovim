@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use reovim_client_api::{one_line, visible, width};
+
 /// What a control character becomes. Whoever drew the row had to show it,
 /// so this is the sign that one place forgot to.
 const FORGOTTEN: char = '\u{fffd}';
@@ -34,6 +36,18 @@ pub fn row(text: &str, runs: Runs) -> (Cow<'_, str>, Runs) {
         .map(|(from, to, look)| (moved(from), moved(to), look))
         .collect();
     (Cow::Owned(plain), runs)
+}
+
+/// What the program says before or after the editor, on lines of its own.
+pub fn lines(text: &str) -> String {
+    text.split('\n').map(one_line).collect::<Vec<_>>().join("\n")
+}
+
+/// The line of a prompt, and the cells in front of the cursor that stands
+/// behind `before` of its chars.
+pub fn prompt(text: &str, before: usize) -> (Cow<'_, str>, usize) {
+    let cells = |c| visible(c).map(width).sum::<usize>();
+    (one_line(text), text.chars().take(before).map(cells).sum())
 }
 
 #[cfg(test)]

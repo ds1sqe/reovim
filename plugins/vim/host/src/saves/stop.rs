@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_client_api::keyboard::Press;
+use reovim_client_api::one_line;
 use reovim_plugin_vim::keyed;
 use reovim_sdk::walk::ROOT;
 use reovim_text_api::SAVE_CANCELLED;
@@ -408,7 +409,8 @@ impl Editor {
         let failed = left
             .failed
             .iter()
-            .map(|(_, name, error)| format!("not written: {name}: {error}"));
+            .map(|(_, name, why)| (name, one_line(why)))
+            .map(|(name, why)| format!("not written: {name}: {why}"));
         let unsure = left
             .unsure
             .iter()
@@ -560,10 +562,9 @@ fn gone(ctx: &dyn Calls) -> bool {
     matches!(ops::info(ctx, ROOT), Err(Error::Gone))
 }
 
-/// A name on one line: a line end in it would move the screen.
 fn quoted(name: Option<&str>) -> String {
     let Some(name) = name else { return String::from("[No Name]") };
-    format!("\"{}\"", name.replace(char::is_control, "\u{fffd}"))
+    format!("\"{}\"", one_line(name))
 }
 
 /// The end of a long name says more than its start.

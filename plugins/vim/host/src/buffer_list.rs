@@ -5,6 +5,7 @@ use super::{
 };
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
+use reovim_client_api::one_line;
 
 impl Editor {
     // A new file has a retained name before it has a source. Only
@@ -123,7 +124,8 @@ impl Editor {
         let mut out = String::new();
         for (draft, source) in self.file_drafts(ctx, None)? {
             let line = self.buffer_line(ctx, draft, source)?;
-            let _ = writeln!(out, "{line}");
+            // A name may hold a line end, and one file has one line.
+            let _ = writeln!(out, "{}", one_line(&line));
         }
         self.says(&out);
         Ok(())

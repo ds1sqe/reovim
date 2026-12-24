@@ -6,7 +6,7 @@ use super::{
 };
 use alloc::{format, string::ToString};
 use core::fmt::Write as _;
-use reovim_client_api::{draft, outside};
+use reovim_client_api::{draft, one_line, outside};
 use reovim_sdk::decode;
 use reovim_text_api::{bytes, history, recovery, refresh, text};
 
@@ -101,7 +101,7 @@ impl Editor {
         if !list.is_empty() {
             list.push_str(", ");
         }
-        let _ = write!(list, "{name:?}");
+        let _ = write!(list, "\"{}\"", one_line(name));
     }
 
     pub(super) fn discard_at_exit(
@@ -177,6 +177,7 @@ impl Editor {
             let root =
                 ops::where_is(ctx, self.root.get().unwrap_or(super::ROOT))?;
             let path = self.listed_path(ctx, &root, source)?;
+            let path = one_line(&path);
             let message = format!("\"{path}\" kept: changed by another client");
             // Warnings in the shared log also reach every peer's row.
             super::logged(ctx, 5, &message)?;
@@ -861,6 +862,7 @@ impl Report {
         if place.is_some() || result.is_err() {
             self.told = None;
         }
+        let path = &*one_line(path);
         if let Some(place) = place {
             self.warning = Some(format!("\"{path}\" is {place}"));
             return;

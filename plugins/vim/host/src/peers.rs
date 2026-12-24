@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use reovim_client_api::draft;
+use reovim_client_api::{draft, one_line};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 use reovim_text_api::{history, open};
 
@@ -249,7 +249,7 @@ impl Editor {
         } else {
             format!(
                 "Stopped waiting, still saving \"{}\"",
-                names.join("\", \"")
+                one_line(&names.join("\", \""))
             )
         });
         self.publish_message(ctx).and(dropped)

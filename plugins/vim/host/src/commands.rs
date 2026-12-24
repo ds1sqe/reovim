@@ -151,7 +151,7 @@ fn execute(
     };
     let failed = editor.vim.borrow_mut().rung();
     if failed {
-        editor.fails(&text);
+        editor.fails_with(&text);
     } else {
         editor.says(&text);
     }

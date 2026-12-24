@@ -832,7 +832,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
     assert_eq!(ran("a b", "write"), "E474: Invalid argument: a b");
     assert_eq!(
         ran("<Space>a", "write\nquit"),
-        "E474: Invalid argument: write\nquit"
+        "E474: Invalid argument: write^Jquit"
     );
     assert_eq!(
         cat(&host, "keymap"),

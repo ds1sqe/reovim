@@ -3,6 +3,8 @@
 use alloc::{format, string::String};
 use core::fmt::Write as _;
 
+use reovim_client_api::one_line;
+
 use super::{Calls, Content, Editor, Writing};
 use crate::peers::theirs;
 
@@ -77,6 +79,6 @@ impl Editor {
                 " (could not remove an earlier partial copy {partial})"
             );
         }
-        self.says(&message);
+        self.says(&one_line(&message));
     }
 }

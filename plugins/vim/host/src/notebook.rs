@@ -131,7 +131,7 @@ impl Editor {
         }
         match outcome(&run) {
             Ok(text) => self.says(&text),
-            Err(text) => self.fails(&text),
+            Err(text) => self.fails_with(&text),
         }
         Ok(())
     }

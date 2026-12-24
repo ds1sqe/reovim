@@ -67,7 +67,8 @@ fn a_line_end_in_a_name_stays_on_the_row() {
     let name = "nl\nx";
     rig.file(name, b"text\n");
     let host = rig.utilities();
-    let table = one(Editor::new());
+    let editor = Editor::new();
+    let table = one(editor.clone());
     let clip = rig.clipping();
     let mut tui = opened(&host, table, clip, "", Some(name), None).unwrap();
     let notices = reovim_plugin_notifications::boot();
@@ -77,8 +78,22 @@ fn a_line_end_in_a_name_stays_on_the_row() {
     std::fs::create_dir(rig.dir().join(name)).unwrap();
     completed(&host, &mut tui, ":w<CR>");
     let row = status(&mut tui);
-    assert!(row.ends_with("not written: \"nl\u{fffd}x\""), "{row:?}");
+    assert!(row.ends_with("not written: \"nl^Jx\""), "{row:?}");
     assert!(!row.contains('\n'), "{row:?}");
+    assert_eq!(editor.message(), "E502: \"nl^Jx\" is a directory");
+}
+
+#[test]
+fn a_directory_made_for_a_file_is_named_on_one_line() {
+    let rig = Rig::new("write-refusals-directory");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let table = one(editor.clone());
+    let clip = rig.clipping();
+    let name = Some("d\n\x1b/new");
+    let mut tui = opened(&host, table, clip, "", name, None).unwrap();
+    completed(&host, &mut tui, "ix<Esc>:w<CR>");
+    assert_eq!(editor.message(), "written; made directory d^J^[/");
 }
 
 /// Not as Neovim, on purpose: see `plugins/vim/addresses.md`.

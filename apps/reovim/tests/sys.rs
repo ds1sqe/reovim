@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::io::{BufRead as _, BufReader};
 use std::process::Stdio;
 
 use common::{Server, place, serving};
@@ -49,4 +50,26 @@ fn a_parameter_the_kernel_refuses_refuses_the_start() {
         "reovim: --sys nothing=1: invalid"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_start_line_shows_the_control_characters_of_its_root() {
+    let (dir, socket) = place("shown");
+    let root = "r\x1b]2;T\x07";
+    std::fs::create_dir(dir.join(root)).unwrap();
+    let mut server = common::app(&dir)
+        .current_dir(&dir)
+        .args(["server", "--socket", &socket, "--root", root])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let read =
+        BufReader::new(server.stderr.take().unwrap()).read_line(&mut said);
+    server.kill().unwrap();
+    server.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    read.unwrap();
+    assert_eq!(said, format!("reovim server: {socket} root r^[]2;T^G\n"));
 }

@@ -304,7 +304,8 @@ fn main() -> ExitCode {
                 fail => matches!(fail, Fail::Pipe),
             };
             if !silent {
-                let _ = writeln!(std::io::stderr(), "reovim: {fail}");
+                let said = plain::lines(&fail.to_string());
+                let _ = writeln!(std::io::stderr(), "reovim: {said}");
             }
             match fail {
                 Fail::Typed(tier, _) => ExitCode::from(tier),

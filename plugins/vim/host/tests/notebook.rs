@@ -243,6 +243,25 @@ fn run_all_stops_at_failure_and_restart_retires_names() {
 }
 
 #[test]
+fn a_failed_cell_keeps_the_lines_of_its_output() {
+    let rig = Rig::new("notebook-failed-lines");
+    let source = "failure: Result<I64, String> = Err \"one\\ntwo\"\nfailure\n";
+    rig.file("note.fipe", source.as_bytes());
+    let host = rig.utilities();
+    let vim = Editor::new();
+    let owner = Owner::new(host.clone(), vim.clone());
+    let shown = vim.clone();
+    let table: Table =
+        Box::new(move |_| Some((String::from("vim"), shown.booted())));
+    let tui = opened(&host, table, Clip::none(), "", Some("note.fipe"), None)
+        .unwrap();
+    let mut tui = owner.with(tui);
+    typed(&mut tui, ":FipeRun<CR>");
+    frame(&mut tui);
+    assert_eq!(vim.message(), "one\ntwo");
+}
+
+#[test]
 fn user_init_can_override_the_default_modified_enter_binding() {
     let rig = Rig::new("notebook-key-override");
     rig.file("note.fipe", b"1 + 1\n");

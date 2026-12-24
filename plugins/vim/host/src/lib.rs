@@ -142,7 +142,7 @@ use reovim_client_api::origin::TYPED;
 use reovim_client_api::resolver::Input;
 use reovim_client_api::windows::{tabs, windows::Focus};
 use reovim_client_api::{
-    NONE, buffers, draft, open, part, reply, resolver, saving,
+    NONE, buffers, draft, one_line, open, part, reply, resolver, saving,
 };
 use reovim_client_region::{Region, Surface, bufferlist, count, drafted};
 use reovim_client_sh::{self as sh, Shell};
@@ -1996,6 +1996,11 @@ impl Editor {
         self.vim.borrow_mut().error(message);
     }
 
+    /// The same for what a run put out, which may have several lines.
+    fn fails_with(&self, output: &str) {
+        self.vim.borrow_mut().failed_output(String::from(output));
+    }
+
     /// What `effect` asks of the Client, every answer the editor
     /// stands after caught in [`Self::stale`].
     fn act(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
@@ -2341,7 +2346,7 @@ impl Editor {
         let at = rooted(name.rsplit_once('/').map_or("", |(at, _)| at));
         let word =
             if self.directory(ctx, &at)? { "[New]" } else { "[New DIRECTORY]" };
-        let said = as_given(&dir, &name);
+        let said = one_line(as_given(&dir, &name));
         self.vim.borrow_mut().say(format!("\"{said}\" {word}"));
         Ok(())
     }

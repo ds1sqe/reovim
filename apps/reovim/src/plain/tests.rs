@@ -1,4 +1,4 @@
-use super::row;
+use super::{lines, prompt, row};
 
 #[test]
 fn a_row_keeps_no_control_character_and_its_runs_stay_on_their_text() {
@@ -13,4 +13,15 @@ fn a_row_keeps_no_control_character_and_its_runs_stay_on_their_text() {
     }
     let (plain, runs) = row("a界", vec![(1, 4, 7)]);
     assert_eq!((&*plain, runs), ("a界", vec![(1, 4, 7)]));
+}
+
+#[test]
+fn the_cursor_of_a_prompt_stands_behind_what_is_shown() {
+    assert_eq!(prompt("/ > a\x1b界b", 7), ("/ > a^[界b".into(), 9));
+    assert_eq!(prompt("/ > ls", 6), ("/ > ls".into(), 6));
+}
+
+#[test]
+fn what_the_program_says_keeps_its_lines_only() {
+    assert_eq!(lines("no \"a\x1b]2;x\x07\"\nnext"), "no \"a^[]2;x^G\"\nnext");
 }

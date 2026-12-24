@@ -10,7 +10,7 @@ use crate::visual::{Run, again::Size};
 use crate::{Effect, Fed, Key, Kind, Mode, Pending, Register, Vim};
 use alloc::string::String;
 use alloc::vec::Vec;
-use reovim_client_api::{origin, resolver::Outcome};
+use reovim_client_api::{one_line, origin, resolver::Outcome};
 
 /// Maximum fed keys in one run; typed input starts a fresh budget.
 pub const BUDGET: usize = 100_000;
@@ -406,10 +406,25 @@ impl Vim {
     }
 
     pub fn error(&mut self, message: &str) -> Effect {
-        self.noted(3, String::from(message));
+        // A line end in a name would hide the reason behind it.
+        self.failed_output(one_line(message).into_owned())
+    }
+
+    /// Say what a failed run put out: [`Self::error`] with its lines kept.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.error("no \"a\nb\"");
+    /// assert_eq!(vim.notice().2, "no \"a^Jb\"");
+    /// vim.failed_output("one\ntwo".into());
+    /// assert_eq!(vim.notice().2, "one\ntwo");
+    /// assert!(vim.rung());
+    /// ```
+    pub fn failed_output(&mut self, message: String) -> Effect {
         if !self.macros.runs.is_empty() {
-            self.macros.failed = Some(String::from(message));
+            self.macros.failed = Some(message.clone());
         }
+        self.noted(3, message);
         self.ring();
         Effect::Moved
     }
@@ -424,7 +439,7 @@ impl Vim {
     /// assert!(!vim.ringing());
     /// ```
     pub fn warn(&mut self, message: &str) {
-        self.noted(4, String::from(message));
+        self.noted(4, one_line(message).into_owned());
     }
 
     /// Edits of a fed or global run share its first revision.
