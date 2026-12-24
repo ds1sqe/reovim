@@ -115,6 +115,27 @@ fn closing_a_running_job_releases_it_without_claiming_the_write_was_undone() {
     assert_ne!(tree.head, tree.published, "uncollected is never clean");
 }
 
+/// No other draft is of this Buffer, so none can take the job over.
+#[test]
+fn a_draft_that_closes_during_its_save_closes_the_job() {
+    let (_rig, source, host, h) = fixture("save-draft-closed", b"before\n");
+    edit(&host, h, "saved ");
+    let ctx = host.own();
+    let mut caller = &ctx as &dyn reovim_kernel_interface::Calls;
+    let job = publish::Call(&mut caller, h).start_save(0).unwrap();
+    assert!(source.started());
+    let list = cell::resolve(&ctx, ROOT, "/self/dev/buffers").unwrap();
+    let [draft] = ops::children(&ctx, list).unwrap()[..] else { panic!() };
+    ops::close(&ctx, h).unwrap();
+    let list = ctx.open(list, Rights::WRITE).unwrap();
+    buffers::Call(&mut caller, list).close(draft).unwrap();
+    assert!(ops::info(&ctx, draft).is_err());
+    assert!(ops::info(&ctx, job).is_err());
+    source.complete(Ok(()));
+    host.poll_owned();
+    assert_eq!(source.bytes(), b"saved before\n");
+}
+
 #[test]
 fn collecting_an_older_job_cannot_undo_a_later_synchronous_save_marker() {
     let (_rig, source, host, h) = fixture("save-marker-order", b"before\n");

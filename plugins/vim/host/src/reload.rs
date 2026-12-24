@@ -1,6 +1,6 @@
 //! File commands use the draft's guarded source refresh.
 
-use super::{Calls, E37, Editor, Error, Handle, Rd, Rights, String, ops};
+use super::{Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, String, ops};
 use alloc::{format, string::ToString};
 use core::fmt::Write as _;
 use reovim_client_api::{draft, outside};
@@ -10,6 +10,18 @@ use reovim_text_api::{bytes, history, recovery, refresh};
 const PENDING: &str = "Cannot discard while a flush or save is pending";
 
 impl Editor {
+    /// Whether no edit is open that a flush would cut in two.
+    pub(crate) fn between_edits(&self) -> Result<bool, Error> {
+        let state = self.vim.borrow().state();
+        let insert =
+            matches!(Mode::of(state.mode), Mode::Insert | Mode::Replace);
+        Ok(!insert
+            && !self.stay()?.stale.get()
+            && state.waiting == 0
+            && self.pair_pending.get().is_none()
+            && self.history.borrow().is_none())
+    }
+
     /// Take the warning to log after leaving the terminal frame.
     ///
     /// ```

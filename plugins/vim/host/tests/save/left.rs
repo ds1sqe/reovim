@@ -181,3 +181,84 @@ fn a_forced_quit_leaves_during_the_save_of_a_view_that_is_gone() {
         assert_eq!(named, result.is_err(), "{result:?}");
     }
 }
+
+/// The same file is shown again as Hex before its save has landed.
+fn shown_again(hex: bool) -> Scene {
+    let mut scene = let_go("", hex);
+    let leave = if hex { ":umount<CR>" } else { "" };
+    scene.keys(&format!("{leave}:mount hex<CR>"));
+    assert!(lines(&mut scene.tui)[0].starts_with("00000000"), "{hex}");
+    scene
+}
+
+fn row(scene: &mut Scene) -> String {
+    scene.tui.frame(80, 24).unwrap().status
+}
+
+#[test]
+fn a_view_mounted_during_a_save_knows_that_it_landed() {
+    for hex in [true, false] {
+        let mut scene = shown_again(hex);
+        assert!(row(&mut scene).contains("[+]"), "{hex}");
+        scene.settle();
+        assert_eq!(super::said(&mut scene.tui), "written", "{hex}");
+        assert!(!row(&mut scene).contains("[+]"), "{hex}");
+        scene.keys(":qa<CR>");
+        assert_eq!(scene.left, Some(0), "{hex}");
+    }
+}
+
+#[test]
+fn a_view_mounted_during_a_save_that_fails_stays_changed() {
+    for hex in [true, false] {
+        let mut scene = shown_again(hex);
+        scene.result = Err(Error::Denied);
+        scene.settle();
+        assert!(super::said(&mut scene.tui).starts_with("E212"), "{hex}");
+        scene.keys("l");
+        assert!(row(&mut scene).contains("[+]"), "{hex}");
+        scene.keys(":qa<CR>");
+        assert_eq!(scene.left, None, "{hex}");
+    }
+}
+
+/// Newer than the save: also when the save lands in the middle of it.
+#[test]
+fn a_change_in_a_view_mounted_during_a_save_stays_a_change() {
+    for (before, after) in [("11lr5", ""), ("11lR5", "<Esc>")] {
+        for hex in [true, false] {
+            let case = format!("{before} {hex}");
+            let mut scene = shown_again(hex);
+            scene.keys(before);
+            scene.settle();
+            assert_eq!(scene.disk[1].bytes()[1..], *b"second\n", "{case}");
+            let first = scene.disk[1].bytes()[0];
+            scene.keys(after);
+            scene.turn();
+            assert!(row(&mut scene).contains("[+]"), "{case}");
+            scene.keys(":qa<CR>");
+            assert_eq!(scene.left, None, "{case}");
+            scene.keys(":w<CR>");
+            scene.settle();
+            let now = [first & 0xf0 | 5];
+            assert_eq!(scene.disk[1].bytes()[..1], now, "{case}");
+            assert_eq!(scene.disk[1].bytes()[1..], *b"second\n", "{case}");
+            scene.keys(":qa<CR>");
+            assert_eq!(scene.left, Some(0), "{case}");
+        }
+    }
+}
+
+/// A view that goes takes nothing from a save of another file.
+#[test]
+fn a_view_left_during_the_save_of_another_file_leaves_that_save_its_name() {
+    let mut scene = Scene::new("");
+    scene.rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    scene.keys(":b0<CR>ix<Esc>:w<CR>");
+    assert!(scene.disk[0].started());
+    scene.keys("<C-c>:b1<CR>:mount hex<CR>:umount<CR>");
+    scene.result = Err(Error::Denied);
+    scene.settle();
+    let row = "not written: \"module/controlled/file\"";
+    assert_eq!(word(&scene.host), row);
+}

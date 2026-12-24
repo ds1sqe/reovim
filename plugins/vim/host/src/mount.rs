@@ -23,6 +23,8 @@ pub struct Mounted {
     view: Rd,
     drafts: Vec<(Rd, Rd)>,
     transferring: bool,
+    /// A save of `original` landed that the view does not know of.
+    landed: bool,
 }
 
 fn presentable(ctx: &dyn Calls, view: Rd) -> Result<(), Error> {
@@ -44,6 +46,15 @@ fn refreshed(ctx: &dyn Calls, original: Rd) -> Result<(), Error> {
     let result = draft::Call(&mut calls, h).reload();
     let _ = ops::close(ctx, h);
     result
+}
+
+/// Whether nothing that was typed into `draft` is still on its way.
+pub fn all_sent(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    let h = ctx.open(draft, Rights::READ)?;
+    let status = draft::Call(&mut &*ctx, h).status();
+    let _ = ops::close(ctx, h);
+    let status = status?;
+    Ok(!status.pending && !status.uncertain && status.error.is_empty())
 }
 
 fn forgotten(vim: &mut reovim_plugin_vim::Vim, mounted: &Mounted) {
@@ -97,6 +108,7 @@ impl Editor {
             view,
             drafts: alloc::vec![(draft, view)],
             transferring: false,
+            landed: false,
         }));
         let shown =
             self.shown(ctx, view, "vim", true, "", "").inspect_err(|_| {
@@ -201,6 +213,46 @@ impl Editor {
         let state = self.mounted.borrow();
         let mount = state.as_ref().filter(|m| m.original == original)?;
         mount.drafts.first().map(|(draft, _)| *draft)
+    }
+
+    /// The bytes of `file` are saved. The view that shows them now can
+    /// be another one than the save began in.
+    pub(super) fn view_landed(&self, file: Option<Rd>) {
+        if let Some(mounted) = &mut *self.mounted.borrow_mut()
+            && Some(mounted.original) == file
+        {
+            mounted.landed = true;
+        }
+    }
+
+    /// Let the view read which of its changes are saved. That reads all
+    /// of it again, so it waits until everything typed there is sent.
+    pub(super) fn view_saved(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let landed = |m: &&Mounted| m.landed;
+        let file =
+            self.mounted.borrow().as_ref().filter(landed).map(|m| m.original);
+        let Some(view) = file.and_then(|file| self.view_of(file)) else {
+            return Ok(());
+        };
+        if !self.between_edits()? {
+            return Ok(());
+        }
+        let sent = all_sent(ctx, view);
+        if sent == Ok(false) {
+            return Ok(());
+        }
+        if let Some(mounted) = &mut *self.mounted.borrow_mut() {
+            mounted.landed = false;
+        }
+        let shown = self.vim.borrow().buffer() == Some(view);
+        let read = match sent {
+            Err(error) => Err(error),
+            Ok(_) if shown => self.reload(ctx, true),
+            Ok(_) => refreshed(ctx, view),
+        };
+        let Err(error) = read else { return Ok(()) };
+        self.fails(&format!("Saved, but the view was not read: {error:?}"));
+        self.publish_message(ctx)
     }
 
     fn mount_shown(&self) -> bool {

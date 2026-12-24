@@ -519,7 +519,9 @@ impl Editor {
             .borrow_mut()
             .as_mut()
             .map(|write| (write.held, write.content, write.copy.take()));
-        let Some((held, content, copy)) = job else { return Ok(()) };
+        let Some((held, content, copy)) = job else {
+            return self.view_saved(ctx);
+        };
         let unsealed_copy = copy.is_some();
         let result = copy.map_or_else(
             || status(ctx, held, content),
@@ -575,8 +577,10 @@ impl Editor {
         } else if let Some(refusal) = write.refusal {
             self.says(refusal);
         }
+        self.view_landed(write.draft());
+        let viewed = self.view_saved(ctx);
         let discarded = self.discard_settled(ctx, &write);
-        self.continue_save(ctx, write).and(discarded).and(reported)
+        self.continue_save(ctx, write).and(discarded).and(viewed).and(reported)
     }
 
     /// Drop the changes that a forced quit gave up during this write.

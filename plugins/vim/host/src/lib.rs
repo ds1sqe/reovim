@@ -1375,14 +1375,7 @@ impl Editor {
         // typed just before it goes down at the landing.
         self.refused_behind(ctx)?;
         let state = self.vim.borrow().state();
-        let insert =
-            matches!(Mode::of(state.mode), Mode::Insert | Mode::Replace);
-        if !insert
-            && !self.stay()?.stale.get()
-            && state.waiting == 0
-            && self.pair_pending.get().is_none()
-            && self.history.borrow().is_none()
-        {
+        if self.between_edits()? {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
         let stay = self.stay()?;
@@ -3767,6 +3760,8 @@ mod macro_queue_tests {
             "the two fed keys, and neither of the two they let go"
         );
     }
+
+    mod mount;
 
     struct Refused<'a> {
         calls: &'a dyn Calls,
