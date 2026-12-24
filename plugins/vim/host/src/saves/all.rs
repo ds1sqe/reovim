@@ -103,7 +103,7 @@ impl Editor {
         current: Rd,
         bang: bool,
     ) -> Result<bool, Error> {
-        if !self.unsaved_draft(ctx, draft)? {
+        if !self.is_for_all(ctx, draft)? {
             return Ok(true);
         }
         if draft != current {

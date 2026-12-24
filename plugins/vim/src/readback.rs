@@ -421,6 +421,36 @@ impl Vim {
         }
     }
 
+    /// Load `bytes` that another Client wrote: the cursor and the first
+    /// line shown stay on their text. A window at the text's start stays
+    /// there, so that a line put above the first is seen.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Vim;
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\ndef\n");
+    /// vim.goto("2");
+    /// vim.followed(b"new\nabc\ndef\n");
+    /// assert_eq!(vim.position(), (2, 0));
+    /// ```
+    pub fn followed(&mut self, bytes: &[u8]) -> Option<Edit> {
+        let (text, _) = crate::raw::shown(bytes);
+        let edit = minimal_edit(0, &self.buffer_state.text, &text, false);
+        let moved = crate::edits::Moves::One(&edit);
+        let marks = &self.buffer_state.marks;
+        let top = match self.window.top {
+            0 => 0,
+            line => marks.window_position(Pos { line, column: 0 }, &moved).line,
+        };
+        let cursor = self.pos_at(self.window.cursor);
+        let cursor = marks.window_position(cursor, &moved);
+        let edit = self.loaded_edit(bytes)?;
+        self.window.top = top;
+        self.window.cursor = self.byte_at(cursor);
+        self.resettled();
+        Some(edit)
+    }
+
     /// The undo or redo under way crossed the state numbered `state`
     /// and the Buffer is at `head` now, for the reload after it to place
     /// the cursor. A change that was not made here has no place kept:

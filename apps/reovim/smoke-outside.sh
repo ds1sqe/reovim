@@ -254,3 +254,60 @@ ended theirs
 keys mine : 'qa' Enter
 ended mine
 [[ "$ENDED" == 0 ]] || fail 'the first of two Clients did not quit'
+
+# Two Clients on one plan file: `upstream` says what the one does where
+# the other changed its text. A change on the disk is asked under every
+# value.
+shares="$DIR/shares"
+mkdir "$shares"
+"$BIN" server --root / --socket "$DIR/run/shares.sock" \
+    > "$DIR/shares.log" 2>&1 &
+SERVER_PID=$!
+for ((i = 0; i < 200; i++)); do
+    [[ -S "$DIR/run/shares.sock" ]] && break
+    sleep 0.01
+done
+for value in ask follow keep; do
+    plan="$shares/$value.md"
+    printf 'plan\n' > "$plan"
+    for role in agent person; do
+        sized "$role" "$shares" 132 24 \
+            "$BIN tui --socket $DIR/run/shares.sock $value.md"
+        editing "$role" "$value.md"
+    done
+    keys person ":set upstream=$value" Enter
+    shown person "upstream: .*$value" bottom
+    keys agent O 'agent line' Escape
+    shown agent '^agent line'
+    case "$value" in
+        ask)
+            keys person x
+            shown person 'W12: changed in another Client' bottom
+            shown person '^lan'
+            keys person ':e!' Enter
+            ;;
+        follow) shown person "now shows another Client's text" bottom ;;
+        keep)
+            keys person x
+            shown person "keeps mine over another Client's text" bottom
+            shown person '^lan'
+            keys person u
+            ;;
+    esac
+    shown person '^agent line'
+    sed -i 's/plan/outside/' "$plan"
+    keys person ':w' Enter
+    shown person 'changed since reading it!!!' bottom
+    [[ $(cat "$plan") == outside ]] || fail "$value: the write was forced"
+    for role in agent person; do
+        keys "$role" ':qa!' Enter
+        ended "$role"
+        [[ "$ENDED" == 0 ]] || fail "$value: $role did not quit"
+        "${TMUX[@]}" kill-session -t "$role"
+        rm "$DIR/exit-$role"
+    done
+done
+kill -KILL "$SERVER_PID"
+wait "$SERVER_PID" 2>/dev/null || true
+unset SERVER_PID
+rm -r "$shares"

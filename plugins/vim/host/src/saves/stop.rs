@@ -57,6 +57,9 @@ pub struct Unwritten {
     pub closing: Option<Rd>,
     /// The windows asked for so far, of those that close together.
     pub group: Vec<Rd>,
+    /// By draft, the edit elsewhere that `keep` put the text over. It goes
+    /// once `u` shows that edit or a save has said what it wrote over.
+    pub kept: BTreeMap<Rd, u64>,
     /// The version on the disk that a row told of, by file.
     pub told: BTreeMap<Rd, u64>,
 }
@@ -529,7 +532,7 @@ impl Editor {
     ) -> Vec<(Rd, String)> {
         drafts
             .into_iter()
-            .filter(|draft| self.unsaved_draft(ctx, **draft) != Ok(false))
+            .filter(|draft| self.is_for_all(ctx, **draft) != Ok(false))
             .map(|draft| (*draft, self.file_name(ctx, *draft)))
             .collect()
     }

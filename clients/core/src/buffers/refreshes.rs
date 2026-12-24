@@ -5,6 +5,7 @@ use super::{
     Rights, String, Syntax, Vec, draft, encode, history, ops, part,
 };
 use reovim_client_api::outside;
+use reovim_kernel_interface::Op;
 use reovim_sdk::decode;
 use reovim_text_api::{bytes, recovery, refresh};
 
@@ -75,6 +76,23 @@ impl outside::Api for Buffers {
         self.on(draft, |d| {
             d.inherited = d.inherited.map(|i| Inherited { taken: true, ..i });
         })
+    }
+
+    fn moved(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        cursor: u64,
+    ) -> Result<outside::Moved, Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let (h, over) = self.on(rd, |d| (d.h, d.over))?;
+        if cursor == 0 {
+            ops::ready(ctx.submit(Op::Watch { h, on: true }))?;
+        }
+        let (events, next) = host.polled(cursor);
+        let moved = cursor == 0
+            || events.iter().any(|e| e.rd == over || e.kind == Kind::Overflow);
+        Ok(outside::Moved { cursor: next, moved })
     }
 
     fn can_overwrite(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {

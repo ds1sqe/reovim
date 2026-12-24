@@ -241,5 +241,9 @@ on by default. Vim reads and sets the same values through `:set`.
   wins. Explicit sizing ends enlargement until rest on another line or
   table. The TUI never reinstalls old weights or reopens tools.
 
+`upstream` in the same place is `ask`, `follow` or `keep`: what this Client
+does when another one has changed a text it shows. A write of any other value
+is `Invalid`. See `apps/reovim/saving.md`.
+
 `/self/dev/display/0/info/manualsize` counts successful resize, fit, share
 and equalize commands in read-only decimal, including unchanged sizes.

@@ -422,6 +422,7 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "autoresize",
             "autozoom",
             "focuscolumns",
+            "upstream",
             "showtabline",
             "colorscheme",
             "output",

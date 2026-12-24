@@ -214,7 +214,7 @@ impl Editor {
             && watched
             && matches!(overwrite, Overwrite::Staged(true))
         {
-            write.others = Others::Replaced;
+            write.others = write.others.max(Others::Replaced);
         }
     }
 

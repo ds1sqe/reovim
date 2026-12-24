@@ -53,6 +53,7 @@ mod pointer;
 mod tabs;
 mod windows;
 
+use display_options::{ASK, Choice};
 use pane::{InputStart, Pane, Part as PanePart};
 
 use reovim_client_api::chrome::{regions, rows, theme};
@@ -210,12 +211,8 @@ enum Held {
     Cwd,
     Display(Part),
     Exit,
-    Showtabline,
-    Scrollbar,
-    Autoresize,
-    Autozoom,
+    Choice(Choice),
     ManualSize,
-    FocusColumns,
     Keyboard,
     Pointer,
     Scrolling,
@@ -286,6 +283,7 @@ struct State {
     showtabline: u8,
     scrollbar: bool,
     focus_columns: bool,
+    upstream: &'static str,
     manual_size: (Rd, u64),
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<input::Opening>,
@@ -408,6 +406,7 @@ impl Dev {
             showtabline: 1,
             scrollbar: true,
             focus_columns: true,
+            upstream: ASK,
             manual_size: (NONE, 0),
             opening: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
@@ -456,18 +455,13 @@ impl Dev {
     /// The bytes a cell that holds a record or a line of text answers.
     fn kept(&self, held: Held) -> Result<Vec<u8>, Error> {
         let s = self.state.borrow();
-        let boolean = |v: bool| alloc::vec![b'0' + u8::from(v), b'\n'];
         Ok(match held {
             Held::Cwd => s.dir.clone().into_bytes(),
             Held::Clock => {
                 encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
             }
-            Held::Showtabline => format!("{}\n", s.showtabline).into_bytes(),
-            Held::Autoresize => boolean(s.model.autoresize),
+            Held::Choice(choice) => s.chosen(choice),
             Held::ManualSize => format!("{}\n", s.manual_size.1).into_bytes(),
-            Held::Autozoom => boolean(s.model.autozoom),
-            Held::FocusColumns => boolean(s.focus_columns),
-            Held::Scrollbar => boolean(s.scrollbar),
             Held::Exit => s
                 .exit
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
@@ -1369,14 +1363,8 @@ impl Dev {
             Held::Keyboard => self.typed(buf),
             Held::Pointer if at == 0 => self.pointer_write(ctx, rd, buf),
             Held::Exit => self.ending(buf),
-            Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
-            Held::Scrollbar
-            | Held::Autoresize
-            | Held::Autozoom
-            | Held::FocusColumns
-                if at == 0 =>
-            {
-                self.boolean_option(ctx, rd, held, buf)
+            Held::Choice(choice) if at == 0 => {
+                self.choose(ctx, rd, choice, buf)
             }
             // The size the region is drawn for, which the tui writes
             // and a Plugin following the cell is told of, as it is
@@ -1404,10 +1392,7 @@ impl Dev {
             }
             Held::Pointer
             | Held::Clipboard
-            | Held::Scrollbar
-            | Held::Autoresize
-            | Held::Autozoom
-            | Held::FocusColumns
+            | Held::Choice(_)
             | Held::Display(_) => Err(Error::Invalid),
             _ => Err(Error::Unsupported),
         }

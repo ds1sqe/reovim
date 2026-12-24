@@ -39,6 +39,14 @@ pub const FOCUSCOLUMNS: &str = "focuscolumns";
 /// ```
 pub const AUTOZOOM: &str = "autozoom";
 
+/// Display option for what happens when another Client changed the text:
+/// `ask`, `follow` or `keep`.
+///
+/// ```
+/// assert_eq!(reovim_client_api::windows::UPSTREAM, "upstream");
+/// ```
+pub const UPSTREAM: &str = "upstream";
+
 /// Counter of successful explicit sizing commands under display/0/info.
 ///
 /// ```

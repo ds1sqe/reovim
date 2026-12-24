@@ -109,6 +109,37 @@ program that writes while the bytes go in mixes with them. A mode set
 while the copy is stored is kept. One set in the moment the names are
 swapped can be lost.
 
+## Another editor changes the text you see
+
+The option `upstream` says what this editor does when another one on the
+same server has changed a text that it shows. Set it with
+`:set upstream=follow`, or in your script. Each editor has its own value,
+which `cat /self/vim/options/upstream` reads.
+
+- `ask` (the default): your window shows the older text until you edit it,
+  save it or type `u`. Then the row says `W12` and names the ways out.
+- `follow`: your window shows the other text at once and the row says so. It
+  waits while you insert, select or are inside a command. If you typed `u`
+  just before the text came, that `u` is not run. `:wa` leaves a file alone
+  whose unsaved changes are all another editor's; `:w` in its window writes
+  them. `:q` and `:wqa` ask only if no other editor holds them any more.
+- `keep`: your edit goes over the other text, as with `:w!` but without a
+  save, and the row says so. One `u` shows the other text. The next save says
+  `written over edits elsewhere: u shows them`, unless you have been back to
+  that text. `:wq`, `:x`, `ZZ` and `:wqa` save, say it and stay this once, as
+  the disk no longer has the other text; the same command again leaves.
+
+These two can meet: you `follow`, and an editor with `keep` still shows older
+text. Its next edit goes over what you typed and saved, and your window shows
+that at once. The row says only that another editor's text is shown; one `u`
+brings yours back.
+
+An edit of your own that is not saved is never followed over: the window asks.
+So does `keep` when another program has changed the file as well, as `u` could
+not bring that text back; the row then says `and on disk`. A view that
+`:mount hex` shows, and a file over 64 MiB, ask under every value. No value
+looks at the disk by itself: `:checktime` does.
+
 ## A file that is not UTF-8
 
 A byte that is not UTF-8 is shown as `�`. Such a text can be read and

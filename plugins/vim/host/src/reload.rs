@@ -19,11 +19,15 @@ impl Editor {
         let state = self.vim.borrow().state();
         let insert =
             matches!(Mode::of(state.mode), Mode::Insert | Mode::Replace);
-        Ok(!insert
-            && !warned
-            && state.waiting == 0
+        Ok(!insert && !warned && self.nothing_waits())
+    }
+
+    /// Whether the engine waits for no answer: a search, a tree, a put,
+    /// a pair or a step of the history.
+    pub(super) fn nothing_waits(&self) -> bool {
+        self.vim.borrow().state().waiting == 0
             && self.pair_pending.get().is_none()
-            && self.history.borrow().is_none())
+            && self.history.borrow().is_none()
     }
 
     pub(crate) fn frame_flush(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -344,12 +348,17 @@ impl Editor {
             Some(_) => ":e! takes theirs",
             None => super::saves::advice(ctx, draft)?,
         };
+        let disk = if super::upstream::disk_moved(ctx, draft)? {
+            " and on disk"
+        } else {
+            ""
+        };
         let name = if here {
             String::new()
         } else {
             format!(": {}", self.file_name(ctx, draft))
         };
-        Ok(format!("W12: changed in another Client. {advice}{name}"))
+        Ok(format!("W12: changed in another Client{disk}. {advice}{name}"))
     }
 
     pub(super) fn edit_current(
@@ -548,6 +557,9 @@ impl Editor {
         let current = self.stay()?.draft;
         let closing = closing.filter(|draft| *draft != current);
         let other = other.or(closing);
+        if other.is_none() && self.caught_up(ctx)? {
+            return Ok(());
+        }
         let line = self.stale_line(ctx, other)?;
         self.fails(&line);
         if other.is_none() {

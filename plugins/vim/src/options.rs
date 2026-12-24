@@ -4,7 +4,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use reovim_client_api::chrome::view_options::Values;
-use reovim_client_api::windows::{AUTORESIZE, AUTOZOOM, FOCUSCOLUMNS};
+use reovim_client_api::windows::{
+    AUTORESIZE, AUTOZOOM, FOCUSCOLUMNS, UPSTREAM,
+};
 
 use crate::{Effect, Vim, search::Options};
 
@@ -200,6 +202,7 @@ pub static OPTIONS: &[OptionSpec] = &[
     client(AUTORESIZE, "", Kind::Boolean, "1"),
     client(AUTOZOOM, "", Kind::Boolean, "1"),
     client(FOCUSCOLUMNS, "", Kind::Boolean, "1"),
+    client(UPSTREAM, "", Kind::Value, "ask"),
     client("showtabline", "stal", Kind::Value, "1"),
     client("colorscheme", "", Kind::Presets("/self/dev/theme"), "default"),
     OptionSpec {

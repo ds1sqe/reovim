@@ -58,6 +58,12 @@ head is unsaved, a later `abandon` of the draft returns to it. A plain
 `draft.reload` does not promise that, as it also follows a person's own
 edits made through a view of the same Buffer.
 
+`outside.moved(cursor)` tells whether the Buffer of a draft has changed
+since `cursor`, from the events that have already been polled: it sends
+nothing. A cursor of 0 starts the watch and answers that it moved, so the
+caller compares the two once. The answer has the next cursor. A Client's
+own flush moves the Buffer too.
+
 `outside.abandon` restores the shared head before retiring the draft.
 If another Client changed the head or publication, the shared history is
 left alone. Only a closing draft can be released without adopting the new

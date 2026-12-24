@@ -2,6 +2,7 @@
 
 use crate::{Editor, draft};
 use reovim_kernel_interface::{Calls, Error};
+use reovim_sdk::ops;
 use reovim_text_api::history;
 
 impl Editor {
@@ -21,6 +22,21 @@ impl Editor {
         }
         let head = self.head(ctx)?;
         self.vim.borrow_mut().numbered(head);
+        Ok(())
+    }
+
+    /// The draft read whole into the engine: what a flush that moved
+    /// the bytes and a walk of the history both end with.
+    pub(super) fn reloaded(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.pair_clear(ctx);
+        if self.page_reload(ctx)? {
+            return Ok(());
+        }
+        let bytes = ops::whole(ctx, self.handle()?)?;
+        let edit = self.vim.borrow_mut().loaded_edit(&bytes);
+        if let Some(edit) = edit {
+            self.repl_moved(&edit);
+        }
         Ok(())
     }
 

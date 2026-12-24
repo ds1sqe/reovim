@@ -22,9 +22,17 @@ fn refused(mut ctx: &dyn Calls, h: Handle) -> Result<Option<Error>, Error> {
 
 impl Editor {
     /// The draft flushed: what it holds goes down as one revision, or
-    /// `Stale` where the server refused it — read by [`Self::stale`],
-    /// the one place that answer is read.
-    pub(crate) fn sync(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
+    /// `Stale` where the server refused it and this Client does not keep
+    /// its own text — read by [`Self::stale`], the one place that answer
+    /// is read.
+    pub(crate) fn sync(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        match self.flushed(ctx) {
+            Err(Error::Stale) if self.keeps_mine(ctx)? => self.flushed(ctx),
+            result => result,
+        }
+    }
+
+    fn flushed(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
         let h = self.handle()?;
         if let Some(error) = refused(ctx, h)? {
             return Err(error);

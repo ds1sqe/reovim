@@ -501,7 +501,7 @@ impl Editor {
             Err(start) => (Begun::NONE, Some(start)),
         };
         let named = self.named(ctx, target, content);
-        let others = Others::of(ctx, content);
+        let others = self.others(ctx, content, target);
         self.writing.replace(Some(Writing {
             job,
             held,
@@ -677,10 +677,12 @@ impl Editor {
             Ok(())
         };
         self.saved_after_all(ctx, &write);
+        let stayed = self.kept_landed(ctx, &mut write);
         let row = self.over_row(ctx, &mut write);
         let made = write.made.as_deref().unwrap_or(&directory);
         self.written(row, made, &partial);
-        let mut reported = self.publish_message(ctx);
+        let told = self.publish_message(ctx);
+        let mut reported = stayed.and(told);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
             let diagnostic = self.publish_message(ctx);

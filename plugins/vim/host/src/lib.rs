@@ -90,6 +90,7 @@ mod saves;
 mod source_names;
 mod theirs;
 mod tree;
+mod upstream;
 mod write_targets;
 
 mod bdelete;
@@ -557,6 +558,7 @@ struct Stay {
     /// The unsaved head of another Client that `:e` spoke of, and the
     /// published one then.
     told: Cell<(u64, u64)>,
+    upstream: upstream::Seen,
     /// A file switch leaves the queued input for the following stay.
     leaving: Cell<bool>,
     /// A successful request to replace this stay or leave the editor.
@@ -913,6 +915,7 @@ impl Editor {
             fold_published: Cell::new(None),
             warned: Cell::new(false),
             told: Cell::new((0, 0)),
+            upstream: upstream::Seen::default(),
             leaving: Cell::new(false),
             asked: Cell::new(false),
             tool_after_dismiss: Cell::new(None),
@@ -1423,6 +1426,7 @@ impl Editor {
         if self.between_edits(ctx)? && !self.model_held.get() {
             self.frame_flush(ctx)?;
         }
+        self.follow(ctx)?;
         let stay = self.stay()?;
         let generation = draft::Call(&mut &*ctx, stay.h).generation()?;
         self.remember_fold_content(stay.draft, generation);
@@ -1496,6 +1500,7 @@ impl Editor {
         let listing = self.before_directory_key(ctx, &stay);
         stay.keyboard_pending
             .set(stay.keyboard_pending.get() + keys.len() as u64);
+        self.heard(&keys);
         for press in keys {
             self.notebook_input(ctx, press)?;
         }
@@ -1921,21 +1926,6 @@ impl Editor {
         self.dropped_behind();
         let name = self.file_name(ctx, self.stay()?.draft);
         self.not_written(ctx, name, None)
-    }
-
-    /// The draft read whole into the engine: what a flush that moved
-    /// the bytes and a walk of the history both end with.
-    fn reloaded(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        self.pair_clear(ctx);
-        if self.page_reload(ctx)? {
-            return Ok(());
-        }
-        let bytes = ops::whole(ctx, self.handle()?)?;
-        let edit = self.vim.borrow_mut().loaded_edit(&bytes);
-        if let Some(edit) = edit {
-            self.repl_moved(&edit);
-        }
-        Ok(())
     }
 
     /// The rows the bound window's Size declares.

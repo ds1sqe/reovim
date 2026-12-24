@@ -1,8 +1,39 @@
-//! Shared presentation choices for this Client.
-use super::{Calls, Dev, Error, Flags, Held, Kind, Part, Rd};
+//! Choices of the person at this Client, one cell each.
+use super::{Calls, Dev, Error, Flags, Held, Kind, Part, Rd, State, Vec};
+use alloc::format;
 use reovim_client_api::windows::{
-    AUTORESIZE, AUTOZOOM, FOCUSCOLUMNS, MANUAL_SIZE,
+    AUTORESIZE, AUTOZOOM, FOCUSCOLUMNS, MANUAL_SIZE, UPSTREAM,
 };
+
+/// What `upstream` is until the person sets it.
+pub(super) const ASK: &str = "ask";
+
+/// The cells below `display/0/options`.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Choice {
+    Showtabline,
+    Scrollbar,
+    Autoresize,
+    Autozoom,
+    FocusColumns,
+    Upstream,
+}
+
+impl State {
+    pub(super) fn chosen(&self, choice: Choice) -> Vec<u8> {
+        let on = match choice {
+            Choice::Showtabline => self.showtabline,
+            Choice::Scrollbar => u8::from(self.scrollbar),
+            Choice::Autoresize => u8::from(self.model.autoresize),
+            Choice::Autozoom => u8::from(self.model.autozoom),
+            Choice::FocusColumns => u8::from(self.focus_columns),
+            Choice::Upstream => {
+                return format!("{}\n", self.upstream).into_bytes();
+            }
+        };
+        format!("{on}\n").into_bytes()
+    }
+}
 
 impl Dev {
     pub(super) fn display_cells(
@@ -16,11 +47,16 @@ impl Dev {
         let screen = self.add(ctx, display, "0", dir, Held::Dir)?;
         self.add(ctx, screen, "text", rw, Held::Display(Part::Text))?;
         let options = self.add(ctx, screen, "options", dir, Held::Dir)?;
-        self.add(ctx, options, "showtabline", rw, Held::Showtabline)?;
-        self.add(ctx, options, "scrollbar", rw, Held::Scrollbar)?;
-        self.add(ctx, options, AUTORESIZE, rw, Held::Autoresize)?;
-        self.add(ctx, options, AUTOZOOM, rw, Held::Autozoom)?;
-        self.add(ctx, options, FOCUSCOLUMNS, rw, Held::FocusColumns)?;
+        for (name, choice) in [
+            ("showtabline", Choice::Showtabline),
+            ("scrollbar", Choice::Scrollbar),
+            (AUTORESIZE, Choice::Autoresize),
+            (AUTOZOOM, Choice::Autozoom),
+            (FOCUSCOLUMNS, Choice::FocusColumns),
+            (UPSTREAM, Choice::Upstream),
+        ] {
+            self.add(ctx, options, name, rw, Held::Choice(choice))?;
+        }
         let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
         self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
         self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
@@ -45,7 +81,39 @@ impl Dev {
         self.notify_windows(ctx)
     }
 
-    pub(super) fn tabline_option(
+    pub(super) fn choose(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        choice: Choice,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        match choice {
+            Choice::Showtabline => self.tabline_option(ctx, rd, bytes),
+            Choice::Upstream => self.upstream_option(ctx, rd, bytes),
+            choice => self.boolean_option(ctx, rd, choice, bytes),
+        }
+    }
+
+    fn upstream_option(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        let value = [ASK, "follow", "keep"]
+            .into_iter()
+            .find(|name| name.as_bytes() == bytes.trim_ascii())
+            .ok_or(Error::Invalid)?;
+        let previous =
+            core::mem::replace(&mut self.state.borrow_mut().upstream, value);
+        if previous != value {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn tabline_option(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
@@ -67,11 +135,11 @@ impl Dev {
         Ok(bytes.len())
     }
 
-    pub(super) fn boolean_option(
+    fn boolean_option(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        held: Held,
+        choice: Choice,
         bytes: &[u8],
     ) -> Result<usize, Error> {
         let value = match bytes.trim_ascii() {
@@ -80,19 +148,21 @@ impl Dev {
             _ => return Err(Error::Invalid),
         };
         let mut state = self.state.borrow_mut();
-        if held == Held::Autoresize
+        if choice == Choice::Autoresize
             && value
             && state.model.changing
             && !state.model.autoresize
         {
             return Err(Error::Busy);
         }
-        let setting = match held {
-            Held::Scrollbar => &mut state.scrollbar,
-            Held::Autoresize => &mut state.model.autoresize,
-            Held::Autozoom => &mut state.model.autozoom,
-            Held::FocusColumns => &mut state.focus_columns,
-            _ => return Err(Error::Invalid),
+        let setting = match choice {
+            Choice::Scrollbar => &mut state.scrollbar,
+            Choice::Autoresize => &mut state.model.autoresize,
+            Choice::Autozoom => &mut state.model.autozoom,
+            Choice::FocusColumns => &mut state.focus_columns,
+            Choice::Showtabline | Choice::Upstream => {
+                return Err(Error::Invalid);
+            }
         };
         if *setting == value {
             return Ok(bytes.len());
@@ -100,7 +170,7 @@ impl Dev {
         *setting = value;
         drop(state);
         ctx.changed(rd, Kind::Modify)?;
-        if held == Held::Autoresize && value {
+        if choice == Choice::Autoresize && value {
             self.model_change(|| self.fit_enabled(ctx))?;
         }
         Ok(bytes.len())

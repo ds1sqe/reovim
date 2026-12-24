@@ -138,6 +138,7 @@ impl Editor {
     /// Tell the engine which state the step went over, and where it is.
     fn crossed(&self, ctx: &dyn Calls, history: &History) -> Result<(), Error> {
         let to = self.head(ctx)?;
+        self.theirs_shown(self.stay()?.draft, to);
         let mut vim = self.vim.borrow_mut();
         vim.numbered(history.from);
         vim.crossed(if history.back { history.from } else { to }, to);
