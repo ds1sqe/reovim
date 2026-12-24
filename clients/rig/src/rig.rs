@@ -37,6 +37,9 @@ struct Local {
     held_paths: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
     reply: ReplyOverride,
+    /// Whether the last reply was a substitute: such a link can be opened
+    /// again, a lost one cannot.
+    replaced: bool,
     observer: Observer,
     queued: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
@@ -70,7 +73,9 @@ impl Carrier for Local {
             return Ok(None);
         }
         let Some(bytes) = self.ready.take() else { return Ok(None) };
-        self.reply.take().unwrap_or(Ok(bytes)).map(Some)
+        let substitute = self.reply.take();
+        self.replaced = matches!(substitute, Some(Ok(_)));
+        substitute.unwrap_or(Ok(bytes)).map(Some)
     }
 
     fn reconnect_owned(&mut self) -> Result<(), Fault> {
@@ -78,7 +83,13 @@ impl Carrier for Local {
         if self.ready.is_some() {
             return Err(reovim_kernel_interface::Error::Busy.into());
         }
-        Err(Fault::Carrier)
+        if !self.replaced {
+            return Err(Fault::Carrier);
+        }
+        let mut connection = self.connection.borrow_mut();
+        connection.end(&self.kernel);
+        *connection = Connection::new();
+        Ok(())
     }
 
     /// One turn of every Client that was here first, which is what
@@ -367,6 +378,7 @@ impl Rig {
     }
 
     /// Substitute the next owned reply after the Kernel handled the call.
+    /// The link can be opened again after bytes, and not after a fault.
     ///
     /// ```
     /// use reovim_kernel_interface::Op;
@@ -375,9 +387,9 @@ impl Rig {
     /// let mut client = rig.client();
     /// rig.replace_owned_reply(Ok(Vec::new()));
     /// let id = client.submit_owned(Op::Info { rd: ROOT }).unwrap();
-    /// for _ in 0..3 { client.poll_owned(); }
-    /// assert_eq!(client.take_completion(id).unwrap().result,
-    ///            Err(reovim_client::Fault::Wire));
+    /// while client.owned_waiting() { client.poll_owned(); }
+    /// assert_eq!(client.take_broken_reply(), Some("Info"));
+    /// assert!(client.take_completion(id).unwrap().result.is_ok());
     /// ```
     pub fn replace_owned_reply(&self, reply: Result<Vec<u8>, Fault>) {
         self.reply.set(Some(reply));
@@ -403,13 +415,15 @@ impl Rig {
             held_paths: self.held_paths.clone(),
             lost_history: self.lost_history.clone(),
             reply: self.reply.clone(),
+            replaced: false,
             observer: self.observer.clone(),
             queued: None,
             ready: None,
             gated: false,
         };
-        Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
-            .unwrap()
+        // Named as an app names itself, so that it can come back.
+        let name = format!("rig:{}", self.links.borrow().len()).into_bytes();
+        Client::connect(Box::new(carrier), name, None, clock::now).unwrap()
     }
 
     /// The link of the Client that connected as number `nth` ends, as

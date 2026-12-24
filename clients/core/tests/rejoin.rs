@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use reovim_client::{Carrier, Client, Delivery, Fault};
+use reovim_client::{Carrier, Client, Completion, Delivery, Fault};
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_kernel_interface::{Error, Handle, Op, Out, Rd, Reply};
 
@@ -30,7 +30,9 @@ struct State {
     /// Every request but the lost one, and how often it was put.
     requests: Vec<Vec<u8>>,
     pauses: u32,
-    lost: bool,
+    /// How many replies are yet to be lost, or broken.
+    lost: u32,
+    broken: bool,
 }
 
 struct Link {
@@ -48,12 +50,7 @@ impl Link {
                 state.connects.push(NOW.with(Cell::get));
                 state.returning()
             }
-            _ => {
-                state.requests.push(bytes.to_vec());
-                let again = std::mem::replace(&mut state.lost, true);
-                again.then_some(()).ok_or(Fault::Carrier)?;
-                Reply::ok(Out::Bytes(b"once".to_vec()))
-            }
+            _ => return state.asked(seq, bytes),
         };
         Ok(wire::encode(seq, &Message::Reply(reply)))
     }
@@ -64,6 +61,17 @@ fn joined() -> Reply<Out> {
 }
 
 impl State {
+    fn asked(&mut self, seq: u64, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.requests.push(bytes.to_vec());
+        if let Some(left) = self.lost.checked_sub(1) {
+            self.lost = left;
+            let garbled = self.broken.then(|| vec![0xff]);
+            return garbled.ok_or(Fault::Carrier);
+        }
+        let once = Reply::ok(Out::Bytes(b"once".to_vec()));
+        Ok(wire::encode(seq, &Message::Reply(once)))
+    }
+
     fn returning(&mut self) -> Reply<Out> {
         match &mut self.refusal {
             Some((error, left)) if *left > 0 => {
@@ -108,7 +116,8 @@ fn asked(
     refusal: Option<(Error, u32)>,
     queued: bool,
 ) -> (Result<Out, Fault>, Client, Rc<RefCell<State>>) {
-    let state = Rc::new(RefCell::new(State { refusal, ..State::default() }));
+    let state =
+        Rc::new(RefCell::new(State { refusal, lost: 1, ..State::default() }));
     let link = Link { state: state.clone(), reply: None };
     let mut client =
         Client::connect(Box::new(link), b"me".to_vec(), None, now).unwrap();
@@ -171,4 +180,80 @@ fn any_other_refusal_ends_the_link_at_once() {
             assert_eq!(state.borrow().connects.len(), 1);
         }
     }
+}
+
+const READS: [Op; 3] = [
+    Op::Read { h: Handle(7), at: 0, len: 8 },
+    Op::Read { h: Handle(7), at: 8, len: 8 },
+    Op::Close { h: Handle(7) },
+];
+
+/// Three requests in the queue, the reply to the first `lost` times
+/// broken, and how the queue ends.
+fn broken(
+    name: &[u8],
+    lost: u32,
+) -> (Client, Rc<RefCell<State>>, Vec<Completion>) {
+    let state =
+        Rc::new(RefCell::new(State { lost, broken: true, ..State::default() }));
+    let link = Link { state: state.clone(), reply: None };
+    let mut client =
+        Client::connect(Box::new(link), name.to_vec(), None, now).unwrap();
+    let ids = READS.map(|op| client.submit_owned(op).unwrap());
+    let mut turns = 0;
+    while client.owned_waiting() && turns < 100 {
+        client.poll_owned();
+        let returned = !state.borrow().connects.is_empty();
+        if !returned {
+            assert_eq!(client.take_broken_reply(), None, "not back yet");
+        }
+        turns += 1;
+    }
+    let done = ids.map(|id| client.take_completion(id).unwrap());
+    (client, state, done.into())
+}
+
+#[test]
+fn a_broken_reply_in_the_queue_costs_only_its_link() {
+    let (mut client, state, done) = broken(b"me", 1);
+    for receipt in done {
+        assert_eq!(receipt.result, Ok(Out::Bytes(b"once".to_vec())));
+        assert_eq!(receipt.delivery, Delivery::Delivered);
+    }
+    let state = state.borrow();
+    let asked: Vec<_> = state
+        .requests
+        .iter()
+        .map(|bytes| wire::decode(bytes).unwrap().1)
+        .collect();
+    let [first, second, third] = READS.map(Message::Request);
+    assert_eq!(asked, [first.clone(), first, second, third]);
+    assert_eq!(state.requests[0], state.requests[1], "the same request");
+    assert_eq!(state.connects.len(), 1);
+    assert_eq!(client.take_broken_reply(), Some("Read"));
+    assert!(client.submit_owned(Op::Info { rd: Rd(0) }).is_ok());
+}
+
+#[test]
+fn a_reply_broken_twice_ends_the_link_and_says_so() {
+    let (mut client, state, done) = broken(b"me", 2);
+    assert!(client.server_lost());
+    assert_eq!(state.borrow().requests.len(), 2);
+    for receipt in &done {
+        assert_eq!(receipt.result, Err(Fault::Carrier));
+    }
+    let uncertain = done.iter().map(|r| r.delivery == Delivery::Uncertain);
+    assert_eq!(uncertain.collect::<Vec<_>>(), [true, false, false]);
+    assert_eq!(client.take_broken_reply(), Some("Read"));
+}
+
+/// The server would take it for a new caller and know nothing of it.
+#[test]
+fn a_client_without_a_name_does_not_come_back_from_a_broken_reply() {
+    let (client, state, done) = broken(b"", 1);
+    assert_eq!(done[0].result, Err(Fault::Wire));
+    assert_eq!(done[0].delivery, Delivery::Uncertain);
+    assert!(!client.server_lost());
+    assert_eq!(state.borrow().requests.len(), 1);
+    assert_eq!(state.borrow().connects.len(), 0);
 }

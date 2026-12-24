@@ -1793,11 +1793,11 @@ fn broken_link(
     let lost = reply == Err(reovim_client::Fault::Carrier);
     rig.replace_owned_reply(reply);
     let id = host.wire().submit_owned(Op::Info { rd: ROOT }).unwrap();
-    for _ in 0..4 {
+    for _ in 0..8 {
         host.poll_owned();
     }
     let receipt = host.wire().take_completion(id).unwrap();
-    assert_eq!(receipt.delivery, reovim_client::Delivery::Uncertain);
+    assert_eq!(receipt.result.is_err(), lost);
     assert_eq!(host.wire().server_lost(), lost);
     tui
 }

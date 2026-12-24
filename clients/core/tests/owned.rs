@@ -338,16 +338,29 @@ fn refused_blocking_and_withdrawn_owned_closes_preserve_handle_ownership() {
 }
 
 #[test]
-fn a_wrong_sequence_is_uncertain_and_never_retried_as_new_work() {
+fn a_wrong_sequence_is_replayed_and_never_retried_as_new_work() {
     let (mut client, state) = client();
     let id = client.submit_owned(Op::Info { rd: ROOT }).unwrap();
     let (seq, _) = send(&mut client, &state);
+    let original = state.borrow().sent.last().unwrap().clone();
+    reply(&state, seq + 1, Reply::ok(Out::Unit));
+    client.poll_owned();
+    client.poll_owned(); // Queue reconnect and encode Connect.
+    client.poll_owned(); // Send Connect.
+    let (connect, _) =
+        wire::decode(state.borrow().sent.last().unwrap()).unwrap();
+    reply(&state, connect, Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])));
+    client.poll_owned(); // Observe Connect.
+    client.poll_owned(); // Replay the original encoded frame.
+    assert_eq!(state.borrow().sent.last(), Some(&original));
+    assert_eq!(state.borrow().reconnects, 1);
     reply(&state, seq + 1, Reply::ok(Out::Unit));
     client.poll_owned();
     let receipt = client.take_completion(id).unwrap();
     assert_eq!(receipt.sequence, Some(seq));
     assert_eq!(receipt.delivery, Delivery::Uncertain);
-    assert_eq!(receipt.result, Err(Fault::Wire));
+    assert_eq!(receipt.result, Err(Fault::Carrier));
+    assert!(client.server_lost());
     assert_eq!(client.submit_owned(Op::Info { rd: ROOT }), Err(Fault::Carrier));
 }
 

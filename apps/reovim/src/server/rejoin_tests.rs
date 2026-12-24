@@ -21,6 +21,8 @@ type Picks = fn(&[u8]) -> bool;
 struct Break {
     /// The reply to the next message this picks is lost.
     next: Cell<Option<Picks>>,
+    /// Whether it comes, but cannot be read.
+    garbled: Cell<bool>,
     /// For how long the server keeps the link that broke.
     stays: Cell<Duration>,
     /// The broken link, and until when it lives.
@@ -67,7 +69,7 @@ impl Returning {
         broken
             .lost
             .set((queued + u32::from(owned), waited + u32::from(!owned)));
-        Err(Fault::Carrier)
+        if broken.garbled.get() { Ok(vec![0xff]) } else { Err(Fault::Carrier) }
     }
 }
 
@@ -281,10 +283,10 @@ impl Queued<'_> {
     }
 }
 
-#[test]
-fn a_queued_request_comes_back_while_its_old_link_still_lives() {
+fn queue_comes_back(name: &str, garbled: bool) {
     const STAYS: u64 = 300;
-    let mut scene = Scene::new("rejoin-queue");
+    let mut scene = Scene::new(name);
+    scene.broken.garbled.set(garbled);
     let host = scene.host.clone();
     let ctx = host.own();
     let rights = Rights::READ.union(Rights::WRITE);
@@ -303,4 +305,14 @@ fn a_queued_request_comes_back_while_its_old_link_still_lives() {
     assert_eq!(queue.text(), b"before\n", "the history is as it was");
     assert_eq!(scene.broken.lost.get(), (4, 0));
     drop(frame);
+}
+
+#[test]
+fn a_queued_request_comes_back_while_its_old_link_still_lives() {
+    queue_comes_back("rejoin-queue", false);
+}
+
+#[test]
+fn a_queued_request_with_a_broken_reply_comes_back() {
+    queue_comes_back("rejoin-garbled", true);
 }

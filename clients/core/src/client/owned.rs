@@ -122,6 +122,9 @@ struct Active {
     connect: Option<(u64, Vec<u8>)>,
     /// When the fresh link opened, and when to send `Connect` again.
     rejoin: (u64, u64),
+    /// The operation whose broken reply cost the link, told of once the
+    /// server is back or lost.
+    broken: Option<&'static str>,
     cancelling: bool,
     admitted: bool,
     back: usize,
@@ -380,20 +383,26 @@ impl Owned {
             && active.flight == Flight::ReplaySend
         {
             self.fault = None;
+            tree.broken_reply = active.broken.take().or(tree.broken_reply);
         }
         match result {
             Ok(Some(reply)) => self.received(tree, &active, reply),
             Ok(None) => self.active = Some(active),
-            Err(Fault::Carrier) if active.flight == Flight::Receive => {
+            Err(fault) if active.recovers(tree, &fault) => {
+                active.broken = active.broken_by(&fault);
                 self.fault = Some(Fault::Carrier);
                 self.records.iter_mut().for_each(mark_uncertain);
                 active.flight = Flight::Reconnect;
                 self.active = Some(active);
             }
-            Err(fault) => {
-                tree.lost |= active.admitted && fault == Fault::Carrier;
-                self.failed(&active, &fault);
+            Err(fault) if active.returning() => {
+                let broken = active.broken_by(&fault).or(active.broken);
+                tree.broken_reply = broken.or(tree.broken_reply);
+                // As where the Client waits: there is no second way back.
+                tree.lost = true;
+                self.failed(&active, &Fault::Carrier);
             }
+            Err(fault) => self.failed(&active, &fault),
         }
     }
 
@@ -420,6 +429,7 @@ impl Owned {
                     flight: Flight::Send,
                     connect: None,
                     rejoin: (0, 0),
+                    broken: None,
                     cancelling,
                     admitted: false,
                     back: 0,
@@ -487,6 +497,26 @@ fn finish_lost(record: &mut Record, fault: &Fault) {
 }
 
 impl Active {
+    /// Whether the request goes out again on a fresh link. Nothing more is
+    /// read from one that returned bytes nobody can read. The Session
+    /// answers the same request once more, but only to a caller it knows
+    /// by name.
+    fn recovers(&self, tree: &Tree, fault: &Fault) -> bool {
+        let named = !tree.credential.is_empty();
+        self.flight == Flight::Receive
+            && (*fault == Fault::Carrier || (named && *fault == Fault::Wire))
+    }
+
+    /// Whether the link was lost under the request.
+    fn returning(&self) -> bool {
+        self.admitted && self.flight != Flight::Receive
+    }
+
+    fn broken_by(&self, fault: &Fault) -> Option<&'static str> {
+        let (_, message) = wire::decode(&self.bytes)?;
+        (*fault == Fault::Wire).then(|| super::operation(&message))
+    }
+
     fn turn(&mut self, tree: &mut Tree) -> Result<Option<Reply<Out>>, Fault> {
         match self.flight {
             Flight::Send | Flight::ReplaySend => self.send(tree),
