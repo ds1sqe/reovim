@@ -10,7 +10,8 @@ use reovim_text_api::history;
 pub fn word(host: &Host) -> String {
     let ctx = host.own();
     let rd = cell::resolve(&ctx, ROOT, "/self/vim/pending").unwrap();
-    String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap()
+    let word = String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap();
+    word.trim_start().replace('\n', "; ")
 }
 
 fn message(scene: &mut Scene) -> String {

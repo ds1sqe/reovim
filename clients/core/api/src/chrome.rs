@@ -44,10 +44,12 @@ declare! {
     ///
     /// Each editing window's `context` is a READ cell of `Context`:
     /// source Rds, NONE when absent. Mode is UTF-8 text; pending is
-    /// showcmd text; recording is register text or empty; search is
-    /// an encoded Rd of a search being filled, or NONE. Completion,
-    /// cancellation or replacement clears that source. Changes to a
-    /// source or its binding emit Modify on that source or context.
+    /// showcmd text, and on a second line what gives way to a message
+    /// that has no room beside it; recording is register text or
+    /// empty; search is an encoded Rd of a search being filled, or
+    /// NONE. Completion, cancellation or replacement clears that
+    /// source. Changes to a source or its binding emit Modify on that
+    /// source or context.
     /// Keymap and options name declared keymap and view_options sources;
     /// NONE means the active provider does not support that contract.
     /// Folds names the window owner's declared folds READ snapshot;

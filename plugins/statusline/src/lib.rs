@@ -248,7 +248,7 @@ fn row(
     if word.is_empty() && !matches!(mode.as_str(), "" | "normal" | "command") {
         word = format!("-- {} --", mode.to_uppercase());
     }
-    let pending = fact(ctx, context.pending)?;
+    let pending = pending_word(&fact(ctx, context.pending)?);
     append(&mut word, &pending);
     let recording = fact(ctx, context.recording)?;
     if !recording.is_empty() {
@@ -308,6 +308,12 @@ fn append(word: &mut String, extra: &str) {
         word.push(' ');
     }
     word.push_str(extra);
+}
+
+/// Both lines of the pending cell; either can be empty.
+fn pending_word(fact: &str) -> String {
+    let lines: Vec<_> = fact.lines().filter(|line| !line.is_empty()).collect();
+    lines.join("; ")
 }
 
 fn fact(ctx: &dyn Calls, rd: Rd) -> Result<String, Error> {

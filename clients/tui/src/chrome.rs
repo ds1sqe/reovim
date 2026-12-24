@@ -191,7 +191,6 @@ impl Chrome {
                 .map_err(|_| Error::Invalid)?,
             None => String::new(),
         };
-        let text = String::from(text.lines().next().unwrap_or(""));
         let moved = text != self.pending_text;
         self.pending_text = text;
         Ok(moved)
@@ -834,15 +833,25 @@ fn affected(events: &[Event], rd: Rd) -> bool {
     events.iter().any(|event| event.rd == rd || event.kind == Kind::Overflow)
 }
 
+/// `notice`, cut for the first line of `pending`, which says what the
+/// editor waits for. The second line stands beside a whole notice only.
 fn notification_line(notice: &str, pending: &str, width: usize) -> String {
+    let cells = |text: &str| {
+        text.chars().fold(0, |cell, c| super::next_cell(cell, c, 8))
+    };
+    let (first, second) = pending.split_once('\n').unwrap_or((pending, ""));
+    let both = [first, second.trim_end_matches('\n')];
+    let both = both.into_iter().filter(|line| !line.is_empty());
+    let both = both.collect::<Vec<_>>().join("; ");
+    let fits = cells(notice) + 1 + cells(&both) <= width;
+    let pending = if fits { both.as_str() } else { first };
     if pending.is_empty() {
         return String::from(notice);
     }
     let pending = shown(pending, width);
-    let wanted =
-        pending.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
+    let wanted = cells(&pending);
     let mut line = shown(notice, width.saturating_sub(wanted + 1));
-    let used = line.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
+    let used = cells(&line);
     line.extend(core::iter::repeat_n(' ', width.saturating_sub(used + wanted)));
     line.push_str(&pending);
     line
@@ -857,5 +866,18 @@ mod notification_tests {
         assert_eq!(notification_line("漢字", "22", 6), "漢  22");
         assert_eq!(notification_line("writing", "22", 1), "2");
         assert_eq!(notification_line("writing", "", 12), "writing");
+    }
+
+    #[test]
+    fn a_notice_goes_whole_before_the_second_line_of_what_is_pending() {
+        for (pending, width, row) in [
+            ("\nfile", 11, "reason file"),
+            ("\nfile", 10, "reason"),
+            ("2d\nfile", 15, "reason 2d; file"),
+            ("2d\nfile", 14, "reason      2d"),
+            ("2d\nfile", 8, "reaso 2d"),
+        ] {
+            assert_eq!(notification_line("reason", pending, width), row);
+        }
     }
 }

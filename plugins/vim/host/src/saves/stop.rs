@@ -44,17 +44,17 @@ pub struct Unwritten {
 }
 
 impl Editor {
-    /// What the row says while a save runs, or keys or a quit wait for it, and
-    /// then which files the save left unwritten.
+    /// What the row says while a save runs, or keys or a quit wait for it.
+    /// The second line is which files a save left unwritten: a message
+    /// that has no room beside them goes first, as it says why.
     pub(crate) fn save_word(&self) -> Option<Vec<u8>> {
         let left = self.unwritten.borrow();
         let names: Vec<_> =
             left.names.iter().map(|(name, _)| cut(name)).collect();
         let word = format!("not written: {}", names.join(", "));
-        let word = (!names.is_empty()).then_some(word);
+        let word = (!names.is_empty()).then(|| format!("\n{word}"));
         if left.waits {
-            let word =
-                word.map_or_else(String::new, |word| format!("; {word}"));
+            let word = word.unwrap_or_default();
             return Some(format!("{DROPPED}{word}").into_bytes());
         }
         let word = word.map(String::into_bytes);

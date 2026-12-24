@@ -56,7 +56,8 @@ fn cancelled(scene: &Scene, name: &str, sequence: u64) {
 fn word(scene: &Scene) -> String {
     let ctx = scene.host.own();
     let rd = scene.rd("/self/vim/pending");
-    String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap()
+    let word = String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap();
+    word.trim_start().replace('\n', "; ")
 }
 
 /// What the end of the write did. A busy machine can need more time

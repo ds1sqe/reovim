@@ -78,7 +78,8 @@ impl Person {
     fn pending(&self) -> String {
         let own = self.host.own();
         let rd = cell::resolve(&own, ROOT, "/self/vim/pending").unwrap();
-        String::from_utf8(ops::bytes(&own, rd).unwrap()).unwrap()
+        let word = String::from_utf8(ops::bytes(&own, rd).unwrap()).unwrap();
+        word.trim_start().replace('\n', "; ")
     }
 
     /// Another Client with the same Buffer open.

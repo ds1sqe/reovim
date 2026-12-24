@@ -127,7 +127,8 @@ save. `:q!` throws away only changes that nobody asked to save, and
 If a save is refused or fails, the keys typed behind it are dropped, a
 paste as a whole, and the editor stays open. The other files of a `:wa` or `:wqa` are still
 written. The row says `not written: "NAME"` until the next key, even if
-another file is written in the meantime. A long name loses its start, so
+another file is written in the meantime. While a message says why, the names
+stand beside it only if there is room for both. A long name loses its start, so
 that the words stay. A buffer with no name is an exception: `:wa` passes
 over it with E141, and the keys behind it run. A refused write of some lines,
 such as `:2,3w NAME`, is no save of the buffer and drops nothing.
@@ -154,7 +155,8 @@ cannot start yet, because another save of the same text runs or too many
 files are being written. It starts by itself and needs no second `:w`.
 
 While keys wait, the row says `waiting for write (4 queued), Ctrl-C stops
-it`. The same words are in `/self/vim/pending`. Type Ctrl-C to stop a save
+it`. The same words are in `/self/vim/pending`, and on its second line the
+files that were not written. Type Ctrl-C to stop a save
 that is slow or never ends. The editor takes it however many keys wait.
 It drops the keys typed before the Ctrl-C, a quit among them, and the
 files a `:wa` or `:wqa` had not begun. The row names what was not written,
