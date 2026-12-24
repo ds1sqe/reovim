@@ -148,3 +148,7 @@ xuI?<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,0 |
 xuI?<Esc> | x | jVj@au | one two/three four/five six/seven eight/nine ten | 1,0 | normal
 A?<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
 xu0. | x | A!<Esc>0jw@au | one two!/three four/five six/seven eight/nine ten | 1,0 | normal
+x | jVj@a | @bu | one two/three four/five six/seven eight/nine ten | 0,0 | normal
+x | jwVj@a | w@bu | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+x | wVj@a | j@bu | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+A!<Esc> | jVj@a | w@bu | one two/three four/five six/seven eight/nine ten | 0,4 | normal

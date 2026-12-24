@@ -473,6 +473,23 @@ fn a_macro_over_whole_lines_waits_for_its_first_line() {
     assert_eq!(vim.next_line(), None);
 }
 
+/// A line's error is said again at the end of its own run only.
+#[test]
+fn a_run_that_a_key_ends_leaves_no_error_behind() {
+    let mut vim = on(TEXT);
+    vim.recorded_keys('a', &[Key::Char('x').code()]);
+    typed(&mut vim, "Vj@a");
+    assert!(vim.next_line().is_some());
+    for key in ['\'', 'q'] {
+        vim.key(as_of(Key::Char(key), origin::FED));
+    }
+    assert_eq!(vim.notice().2, "E20: Mark not set");
+    typed(&mut vim, "V@a");
+    assert!(vim.next_line().is_some());
+    assert_eq!(vim.next_line(), None);
+    assert_eq!(vim.notice().2, "");
+}
+
 /// The clipboard's text is put over a selection as many times.
 #[test]
 fn a_count_puts_the_clipboard_that_many_times() {

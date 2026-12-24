@@ -207,12 +207,12 @@ fn a_key_that_might_begin_a_binding_runs_on_its_line() {
     assert_eq!(text(&vim), after);
 }
 
-/// The first line's change is refused, and those of the others with it.
+/// The first line's change is refused, and the other lines do not run.
 #[test]
 fn a_peers_edit_ends_every_line() {
     let rig = Rig::new("each-line-stale");
     let [vim, peer] = [Editor::new(), Editor::new()];
-    let (host, mut tui) = started(&rig, &vim, ["x", "x"], TEXT);
+    let (host, mut tui) = started(&rig, &vim, ["\"qylx", "x"], TEXT);
     let utilities = rig.utilities();
     let table = one(peer);
     let mut other =
@@ -226,6 +226,7 @@ fn a_peers_edit_ends_every_line() {
     assert!(said(&mut tui).starts_with("W12"), "{}", said(&mut tui));
     let mine = "ne two/three four/five six/seven eight/nine ten";
     assert_eq!(text(&vim), mine, "the typed one stands alone");
+    assert_eq!((vim.position(), &*cat(&host, "registers/q")), ((0, 0), "n"));
 }
 
 #[test]
