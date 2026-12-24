@@ -57,7 +57,7 @@ impl Text {
     }
 
     #[cfg(test)]
-    fn walked(&self) {
+    pub fn walked(&self) {
         self.walks.set(self.walks.get() + 1);
     }
 }

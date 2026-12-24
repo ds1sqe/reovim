@@ -60,3 +60,22 @@ fn several_windows_on_one_text_do_not_walk_it_again() {
         walks = now;
     }
 }
+
+#[test]
+fn a_count_of_chars_looks_for_the_ends_of_its_line_once() {
+    let line = "ab cd ".repeat(1000);
+    let walks = |count: &str, key| {
+        let mut vim = Vim::default();
+        vim.loaded(line.as_bytes());
+        pressed(&mut vim, "3000l");
+        pressed(&mut vim, count);
+        let before = vim.buffer_state.text.walks.get();
+        vim.key(crate::tapped(key, 0));
+        assert_ne!((count, vim.position().1), (count, 3000));
+        vim.buffer_state.text.walks.get() - before
+    };
+    for key in ['l', 'h', 'X', '~', 'w', 'b'].map(Key::Char) {
+        assert_eq!(walks("2", key), walks("500", key), "{key:?}");
+    }
+    assert_eq!(walks("2", Key::Backspace), walks("500", Key::Backspace));
+}

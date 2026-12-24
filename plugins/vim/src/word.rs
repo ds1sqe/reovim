@@ -33,8 +33,7 @@ impl Vim {
 
     /// `at` is an empty line: on a `\n` that starts its line.
     pub(crate) fn empty_line(&self, at: usize) -> bool {
-        self.buffer_state.text[at..].starts_with('\n')
-            && self.line_start(at) == at
+        self.buffer_state.text[at..].starts_with('\n') && self.starts_line(at)
     }
 
     /// Forward over chars of `class` from `at`; blanks stop at an

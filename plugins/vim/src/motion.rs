@@ -58,15 +58,33 @@ impl Vim {
 
     /// Byte index where the line `at` is on starts.
     pub(crate) fn line_start(&self, at: usize) -> usize {
+        #[cfg(test)]
+        self.buffer_state.text.walked();
         self.buffer_state.text[..at].rfind('\n').map_or(0, |i| i + 1)
     }
 
     /// Byte index of the newline ending the line `at` is on, or the
     /// end of the text.
     pub(crate) fn line_end(&self, at: usize) -> usize {
+        #[cfg(test)]
+        self.buffer_state.text.walked();
         self.buffer_state.text[at..]
             .find('\n')
             .map_or(self.buffer_state.text.len(), |i| at + i)
+    }
+
+    /// Whether a line starts at `at`. Unlike `line_start`, which walks back
+    /// to it, this may be asked at every step of a count.
+    pub(crate) fn starts_line(&self, at: usize) -> bool {
+        self.buffer_state.text[..at]
+            .bytes()
+            .next_back()
+            .is_none_or(|b| b == b'\n')
+    }
+
+    /// Whether a line ends at `at`, without the walk of `line_end`.
+    fn ends_line(&self, at: usize) -> bool {
+        matches!(self.char_at(at), None | Some('\n'))
     }
 
     /// The first char of the line `at` is on that is not a blank, or
@@ -90,8 +108,8 @@ impl Vim {
 
     /// The last char of the line `at` is on, or its start when empty.
     pub(crate) fn last_char(&self, at: usize) -> usize {
-        let (start, end) = (self.line_start(at), self.line_end(at));
-        if end == start { start } else { self.prev_char(end) }
+        let end = self.line_end(at);
+        if self.starts_line(end) { end } else { self.prev_char(end) }
     }
 
     /// The byte index of the char before `at`, its marks with it.
@@ -190,7 +208,7 @@ impl Vim {
     /// Where Esc leaves the cursor: one char back unless at the
     /// line's start, as Vim does.
     pub(crate) fn stepped_back(&self) -> usize {
-        if self.window.cursor == self.line_start(self.window.cursor) {
+        if self.starts_line(self.window.cursor) {
             self.window.cursor
         } else {
             self.prev_char(self.window.cursor)
@@ -200,14 +218,13 @@ impl Vim {
     /// Normal mode's cursor: on the last char, not past it.
     pub(crate) fn clamp(&mut self) {
         self.window.cursor = self.window.cursor.min(self.bound());
-        let end = self.line_end(self.window.cursor);
-        if self.window.cursor == end {
+        if self.ends_line(self.window.cursor) {
             self.window.cursor = self.last_char(self.window.cursor);
         }
     }
 
     pub(crate) fn left(&mut self) -> Effect {
-        if self.window.cursor == self.line_start(self.window.cursor) {
+        if self.starts_line(self.window.cursor) {
             return Effect::Nothing;
         }
         self.go(self.prev_char(self.window.cursor))
@@ -218,7 +235,7 @@ impl Vim {
     /// line's break is taken, as nvim has it.
     pub(crate) fn back(&mut self, taking: bool) -> Effect {
         let at = self.window.cursor;
-        if at == 0 || at != self.line_start(at) {
+        if at == 0 || !self.starts_line(at) {
             return self.left();
         }
         let past = taking || matches!(self.mode, Mode::Visual(_));
@@ -270,16 +287,12 @@ impl Vim {
         let past =
             matches!(self.mode, Mode::Insert | Mode::Replace | Mode::Visual(_))
                 || self.pending.running;
-        let limit = if past {
-            self.line_end(self.window.cursor)
-        } else {
-            self.last_char(self.window.cursor)
-        };
-        if self.window.cursor < limit {
-            self.go(self.forward_char(self.window.cursor))
-        } else {
-            Effect::Nothing
+        let at = self.window.cursor;
+        let next = self.forward_char(at);
+        if self.ends_line(at) || !past && self.ends_line(next) {
+            return Effect::Nothing;
         }
+        self.go(next)
     }
 
     /// `$` with a count: `n - 1` lines down, then the last char, or
