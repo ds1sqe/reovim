@@ -1,4 +1,7 @@
 //! Bounded tty bytes and observed-time Escape decisions.
+//!
+//! No bytes are an error: what they are is a key, or they are dropped. A
+//! link may bring a sequence in pieces, however far apart.
 
 use std::time::{Duration, Instant};
 
@@ -8,6 +11,10 @@ use crate::Error;
 use crate::term::{Event, Key, Pointer};
 
 pub(super) const ESC_WAIT: Duration = Duration::from_millis(10);
+/// `ESC [` and `ESC O` begin a sequence, and are Alt and a letter too. A
+/// slow link has this long to bring the rest.
+const REST_WAIT: Duration = Duration::from_secs(3);
+/// A longer sequence is dropped, up to its last byte.
 const SEQUENCE: usize = 64;
 
 pub(super) struct Decoder {
@@ -21,6 +28,8 @@ pub(super) struct Decoder {
 enum Token {
     More,
     Skip,
+    /// The last byte does not go on with those before it.
+    Broken,
     Key(KeyEvent),
     Pointer(Pointer),
     Legacy(KeyEvent),
@@ -38,10 +47,16 @@ impl Decoder {
         }
     }
 
+    /// When the bytes so far are keys if no more come. A sequence past
+    /// its first two bytes has none: nobody types one, so the rest is
+    /// still on its way.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        (self.used > 0 && self.bytes[0] == 27)
-            .then(|| self.started.map(|at| at + ESC_WAIT))
-            .flatten()
+        let wait = match self.bytes[..self.used] {
+            [27] => ESC_WAIT,
+            [27, b'[' | b'O'] => REST_WAIT,
+            _ => return None,
+        };
+        self.started.map(|at| at + wait)
     }
 
     pub(super) fn expire(
@@ -71,12 +86,27 @@ fn expire(
     if decoder.deadline().is_none_or(|deadline| now < deadline) {
         return Ok(());
     }
-    if decoder.used != 1 {
-        return Err(Error::Io);
+    cut(decoder, now, emit)
+}
+
+/// No more comes of the bytes so far: they are the keys they can be when
+/// typed, and half a sequence or half a letter is none.
+fn cut(
+    decoder: &mut Decoder,
+    now: Instant,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let at = decoder.started.take().unwrap_or(now);
+    let used = core::mem::take(&mut decoder.used);
+    match decoder.bytes[..used] {
+        // Behind an Escape typed the half of a letter is dropped alone.
+        [27] | [27, 128..=255, ..] => emit(Event::Key(Key::Esc), at),
+        [27, byte @ (b'[' | b'O')] => {
+            let key = KeyEvent::from(KeyCode::Char(char::from(byte)));
+            legacy(key, decoder.explicit_alt, at, emit)
+        }
+        _ => Ok(()),
     }
-    let at = decoder.started.take().ok_or(Error::Io)?;
-    decoder.used = 0;
-    emit(Event::Key(Key::Esc), at)
 }
 
 fn push(
@@ -85,14 +115,22 @@ fn push(
     at: Instant,
     emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if decoder.used == SEQUENCE {
-        return Err(Error::Io);
+    put(decoder, byte, at);
+    let mut found = token(&decoder.bytes[..decoder.used]);
+    if matches!(found, Token::Broken) {
+        decoder.used -= 1;
+        cut(decoder, at, emit)?;
+        put(decoder, byte, at);
+        found = token(&decoder.bytes[..1]);
     }
+    deliver(decoder, found, at, emit)
+}
+
+/// Keep `byte`; past the most a sequence holds only the last one counts.
+fn put(decoder: &mut Decoder, byte: u8, at: Instant) {
     decoder.started.get_or_insert(at);
-    decoder.bytes[decoder.used] = byte;
-    decoder.used += 1;
-    let token = token(&decoder.bytes[..decoder.used])?;
-    deliver(decoder, token, at, emit)
+    decoder.used = (decoder.used + 1).min(SEQUENCE);
+    decoder.bytes[decoder.used - 1] = byte;
 }
 
 fn deliver(
@@ -101,7 +139,7 @@ fn deliver(
     now: Instant,
     emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let at = decoder.started.ok_or(Error::Io)?;
+    let at = decoder.started.unwrap_or(now);
     match token {
         Token::More => return Ok(()),
         Token::Escape => {
@@ -120,7 +158,7 @@ fn deliver(
             legacy(event, decoder.explicit_alt, at, emit)?;
         }
         Token::Evidence(explicit) => decoder.explicit_alt |= explicit,
-        Token::Skip => {}
+        Token::Skip | Token::Broken => {}
     }
     decoder.used = 0;
     decoder.started = None;
@@ -155,58 +193,63 @@ fn legacy(
     native(event, at, emit)
 }
 
-fn token(bytes: &[u8]) -> Result<Token, Error> {
+fn token(bytes: &[u8]) -> Token {
     if bytes[0] != 27 {
         return plain(bytes);
     }
-    let Some(next) = bytes.get(1) else { return Ok(Token::More) };
+    let Some(next) = bytes.get(1) else { return Token::More };
     match next {
-        27 => Ok(Token::Escape),
+        27 => Token::Escape,
         b'[' => csi(&bytes[2..]),
-        b'O' => Ok(ss3(&bytes[2..])),
+        b'O' => ss3(&bytes[2..]),
         _ => legacy_token(&bytes[1..]),
     }
 }
 
-fn legacy_token(bytes: &[u8]) -> Result<Token, Error> {
-    match plain(bytes)? {
-        Token::Key(event) => Ok(Token::Legacy(event)),
-        other => Ok(other),
+fn legacy_token(bytes: &[u8]) -> Token {
+    match plain(bytes) {
+        Token::Key(event) => Token::Legacy(event),
+        Token::Skip => Token::Broken,
+        other => other,
     }
 }
 
-fn plain(bytes: &[u8]) -> Result<Token, Error> {
+fn plain(bytes: &[u8]) -> Token {
     let code = match bytes[0] {
         b'\r' => KeyCode::Enter,
         b'\t' => KeyCode::Tab,
         127 => KeyCode::Backspace,
-        0 => return Ok(control(' ')),
-        byte @ 1..=26 => return Ok(control(char::from(byte - 1 + b'a'))),
-        byte @ 28..=31 => return Ok(control(char::from(byte - 28 + b'4'))),
+        0 => return control(' '),
+        byte @ 1..=26 => return control(char::from(byte - 1 + b'a')),
+        byte @ 28..=31 => return control(char::from(byte - 28 + b'4')),
         _ => return utf8(bytes),
     };
-    Ok(Token::Key(KeyEvent::from(code)))
+    Token::Key(KeyEvent::from(code))
 }
 
 const fn control(c: char) -> Token {
     Token::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
 }
 
-fn utf8(bytes: &[u8]) -> Result<Token, Error> {
+fn utf8(bytes: &[u8]) -> Token {
     match core::str::from_utf8(bytes) {
-        Ok(text) => Ok(Token::Key(KeyEvent::from(KeyCode::Char(
-            text.chars().next().ok_or(Error::Io)?,
-        )))),
-        Err(error) if error.error_len().is_none() && bytes.len() < 4 => {
-            Ok(Token::More)
-        }
-        Err(_) => Err(Error::Io),
+        Ok(text) => text.chars().next().map_or(Token::Skip, |c| {
+            Token::Key(KeyEvent::from(KeyCode::Char(c)))
+        }),
+        Err(error) if error.error_len().is_none() => Token::More,
+        // Of no letter, alone or after the half of one.
+        Err(_) if bytes.len() == 1 => Token::Skip,
+        Err(_) => Token::Broken,
     }
 }
 
 fn ss3(bytes: &[u8]) -> Token {
-    let Some(code) = bytes.first() else { return Token::More };
-    direction(*code).map_or(Token::Skip, |key| Token::Key(KeyEvent::from(key)))
+    let code = match bytes.last() {
+        None | Some(0x20..=0x3f) => return Token::More,
+        Some(code @ 0x40..=0x7e) => *code,
+        Some(_) => return Token::Broken,
+    };
+    direction(code).map_or(Token::Skip, |key| Token::Key(KeyEvent::from(key)))
 }
 
 const fn direction(code: u8) -> Option<KeyCode> {
@@ -221,23 +264,34 @@ const fn direction(code: u8) -> Option<KeyCode> {
     }
 }
 
-fn csi(bytes: &[u8]) -> Result<Token, Error> {
-    let Some(final_byte) = bytes.last() else { return Ok(Token::More) };
-    if !(0x40..=0x7e).contains(final_byte) {
-        return Ok(Token::More);
+fn csi(bytes: &[u8]) -> Token {
+    match bytes.last() {
+        // The function keys of a Linux console: `ESC [ [ A`.
+        Some(b'[') if bytes.len() == 1 => return Token::More,
+        None | Some(0x20..=0x3f) => return Token::More,
+        Some(0x40..=0x7e) => {}
+        Some(_) => return Token::Broken,
     }
-    let params = core::str::from_utf8(&bytes[..bytes.len() - 1])
-        .map_err(|_| Error::Io)?;
+    // What a terminal should not have sent is no key.
+    let whole = bytes.len() + 2 < SEQUENCE;
+    let text = core::str::from_utf8(bytes).ok().filter(|_| whole);
+    text.and_then(|text| sequence(text).ok()).unwrap_or(Token::Skip)
+}
+
+/// The sequence of parameters and a last byte that `text` is.
+fn sequence(text: &str) -> Result<Token, Error> {
+    let (params, last) = text.split_at(text.len() - 1);
+    let final_byte = last.as_bytes()[0];
     if let Some(flags) = params.strip_prefix('?') {
-        return reply(*final_byte, flags);
+        return reply(final_byte, flags);
     }
     if let Some(params) = params.strip_prefix('<') {
-        return mouse(params, *final_byte);
+        return mouse(params, final_byte);
     }
-    if params.starts_with(['>', '=']) {
+    if params.starts_with(['>', '=', '[']) {
         return Ok(Token::Skip);
     }
-    csi_key(*final_byte, params)
+    csi_key(final_byte, params)
 }
 
 fn reply(final_byte: u8, params: &str) -> Result<Token, Error> {

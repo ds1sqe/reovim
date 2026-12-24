@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use std::time::{Duration, Instant};
 
-use super::{Decoder, ESC_WAIT};
+use super::{Decoder, ESC_WAIT, REST_WAIT};
 use crate::Error;
 use crate::term::{Event, Key, Pointer};
 
@@ -207,32 +207,182 @@ fn malformed_mouse_coordinates_do_not_become_pointer_events() {
         b"\x1b[<0;1;2;3M",
         b"\x1b[<0;65537;1M",
     ] {
-        assert_eq!(
-            feed(&mut Decoder::new(), bytes, at, &mut Vec::new()),
-            Err(Error::Io),
-        );
+        assert_eq!(whole(bytes, at), []);
+    }
+}
+
+/// The events of `parts`, each with how long after the one before it came.
+fn events(parts: &[(&[u8], Duration)], mut at: Instant) -> Vec<Event> {
+    let mut decoder = Decoder::new();
+    let mut events = Vec::new();
+    let mut emit = |event, _| {
+        events.push(event);
+        Ok(())
+    };
+    for (bytes, gap) in parts {
+        at += *gap;
+        decoder.expire(at, &mut emit).unwrap();
+        decoder.feed(bytes, at, &mut emit).unwrap();
+    }
+    decoder.expire(at + REST_WAIT, &mut emit).unwrap();
+    events
+}
+
+fn whole(bytes: &[u8], at: Instant) -> Vec<Event> {
+    events(&[(bytes, Duration::ZERO)], at)
+}
+
+/// Every kind a terminal sends, and how many events each is.
+const KNOWN: [(&[u8], usize); 27] = [
+    (b"\x1b[A", 1),
+    (b"\x1b[1;5C", 1),
+    (b"\x1bOB", 1),
+    (b"\x1bOH", 1),
+    (b"\x1b[7~", 1),
+    (b"\x1b[27;3;120~", 1),
+    (b"\x1b[120;5u", 1),
+    (b"\x1b[97:65;2u", 1),
+    (b"\x1b[120;1:3u", 0),
+    (b"\x1b[57352u", 1),
+    (b"\x1b[?1u", 0),
+    (b"\x1b[<0;12;7M", 1),
+    (b"\x1b[<0;12;7m", 1),
+    (b"\x1b[<65;12;7M", 1),
+    (b"\x1b[I", 0),
+    (b"\x1b[O", 0),
+    (b"\x1b[200~", 0),
+    (b"\x1b[201~", 0),
+    (b"\x1bOP", 0),
+    (b"\x1bO5P", 0),
+    (b"\x1b[15;5~", 0),
+    (b"\x1b[[A", 0),
+    ("é".as_bytes(), 1),
+    ("한".as_bytes(), 1),
+    ("\u{1f600}".as_bytes(), 1),
+    ("\x1bé".as_bytes(), 1),
+    ("\x1b한".as_bytes(), 1),
+];
+
+#[test]
+fn a_sequence_in_pieces_is_the_sequence_and_never_an_error() {
+    let at = Instant::now();
+    let gaps = [5, 15, 60, 500, 2000].map(Duration::from_millis);
+    for (bytes, count) in KNOWN {
+        let mut want = whole(bytes, at);
+        assert_eq!(want.len(), count, "{}", bytes.escape_ascii());
+        want.push(Event::Key(Key::Char('x')));
+        for gap in gaps {
+            for cut in 1..bytes.len() {
+                if bytes[..cut] == [27] && gap >= ESC_WAIT {
+                    // An Escape by itself is the key.
+                    continue;
+                }
+                let (first, rest) = bytes.split_at(cut);
+                let parts = [(first, gap), (rest, gap), (&b"x"[..], gap)];
+                let text = bytes.escape_ascii();
+                assert_eq!(events(&parts, at), want, "{text} {cut} {gap:?}");
+            }
+        }
     }
 }
 
 #[test]
-fn malformed_oversized_or_timed_out_sequences_fail_explicitly() {
+fn what_is_no_key_is_dropped_alone() {
     let at = Instant::now();
-    for bytes in [&b"\xff"[..], b"\x1b[55296u", b"\x1b[13;0u"] {
-        assert_eq!(
-            feed(&mut Decoder::new(), bytes, at, &mut Vec::new()),
-            Err(Error::Io)
-        );
+    let long = [&b"\x1b["[..], &[b'1'; 200], b"A"].concat();
+    // As long, and a pointer if its middle were left out.
+    let far = [&b"\x1b[<0;1"[..], &[b'0'; 80], b";1M"].concat();
+    for bytes in [
+        &b"\xff"[..],
+        b"\xc3",
+        b"\xe2\x82",
+        b"\x1b[55296u",
+        b"\x1b[13;0u",
+        b"\x1b[120;1:9u",
+        b"\x1b[u",
+        b"\x1b[~",
+        b"\x1b[99999999999~",
+        b"\x1b[!p",
+        &long,
+        &far,
+    ] {
+        let mut text = bytes.to_vec();
+        text.push(b'x');
+        let text = whole(&text, at);
+        assert_eq!(text, [Event::Key(Key::Char('x'))], "{bytes:?}");
     }
+}
+
+/// A key typed behind the half of a sequence is that key.
+#[test]
+fn half_a_sequence_ends_where_another_key_begins() {
+    let at = Instant::now();
+    let up = Event::Key(Key::Up);
+    for half in [&b"\x1b[1;"[..], b"\x1b[<0;1", b"\x1bO5", b"\xe2\x82"] {
+        for (next, key) in [
+            (&b"\x1b[A"[..], Key::Up),
+            (b"\x03", Key::Ctrl('c')),
+            (b"\r", Key::Enter),
+            ("é".as_bytes(), Key::Char('é')),
+        ] {
+            let bytes = [half, next, b"\x1b[A"].concat();
+            assert_eq!(whole(&bytes, at), [Event::Key(key), up], "{bytes:?}");
+        }
+    }
+    let [esc, x] = [Key::Esc, Key::Char('x')].map(Event::Key);
+    assert_eq!(whole(b"\x1b\xffx", at), [esc, x]);
+    assert_eq!(whole(b"\x1b\xc3x", at), [esc, x]);
+}
+
+/// Alt and `[` or `O` begin a sequence too: with nothing behind them for
+/// long enough they are that key.
+#[test]
+fn alt_and_a_letter_that_begins_a_sequence_is_a_key_in_the_end() {
+    let at = Instant::now();
+    for c in ['[', 'O'] {
+        let typed = [27, u8::try_from(c).unwrap()];
+        let alt = Event::Key(Key::Alt(c));
+        assert_eq!(whole(&typed, at), [alt]);
+        let ctrl = [&typed[..], b"\x03"].concat();
+        assert_eq!(whole(&ctrl, at), [alt, Event::Key(Key::Ctrl('c'))]);
+        // A terminal that tells Alt by itself sent an Escape and `c`.
+        let told = [&b"\x1b[?1u"[..], &typed].concat();
+        let keys = [Key::Esc, Key::Char(c)].map(Event::Key);
+        assert_eq!(whole(&told, at), keys);
+    }
+}
+
+#[test]
+fn random_bytes_are_no_error_and_a_key_behind_them_arrives() {
+    const PIECES: &[u8] =
+        b"\x1b\x1b\x1b[[O?<>;:0123456789~uMmABx\xc3\xa9\xe2\xff\0\r";
+    let mut state = 1_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 32).unwrap()
+    };
     let mut decoder = Decoder::new();
-    feed(&mut decoder, b"\x1b[", at, &mut Vec::new()).unwrap();
-    assert_eq!(
-        feed(&mut decoder, b"x", at + ESC_WAIT, &mut Vec::new()),
-        Err(Error::Io)
-    );
-    let mut oversized = alloc::vec![27, b'['];
-    oversized.extend_from_slice(&[b'1'; 63]);
-    assert_eq!(
-        feed(&mut Decoder::new(), &oversized, at, &mut Vec::new()),
-        Err(Error::Io)
-    );
+    let mut at = Instant::now();
+    for _ in 0..20_000 {
+        let bytes: Vec<u8> = (0..random() % 100)
+            .map(|_| match random() {
+                byte if byte % 4 == 0 => byte.to_le_bytes()[1],
+                piece => PIECES[piece / 4 % PIECES.len()],
+            })
+            .collect();
+        at += Duration::from_millis([0, 1, 11, 4000][random() % 4]);
+        let mut last = Vec::new();
+        for (bytes, wait) in [(&bytes[..], 0), (b"\x1b", 0), (b"j", 10)] {
+            at += Duration::from_millis(wait);
+            last.clear();
+            let mut emit = |event, _| {
+                last.push(event);
+                Ok(())
+            };
+            decoder.feed(bytes, at, &mut emit).unwrap();
+        }
+        assert_eq!(last, [Key::Esc, Key::Char('j')].map(Event::Key));
+    }
 }
