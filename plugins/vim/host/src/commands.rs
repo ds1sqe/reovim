@@ -282,6 +282,11 @@ impl Editor {
         let mut result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
         finish_output(ctx, &mut result, true)?;
         let failed = result.tier != 0;
+        // What a `:g` has to say stays with it until its last line is done.
+        let paused = self.vim.borrow().marking() && self.vim.borrow().working();
+        if paused && !failed {
+            return self.refresh_shell(ctx);
+        }
         let text =
             if result.diagnostics.starts_with("/self/vim:1:1: unknown name") {
                 alloc::format!("{E492} {line}")

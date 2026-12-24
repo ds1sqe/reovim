@@ -78,3 +78,20 @@ fn a_search_after_a_change_in_one_macro_lands_as_nvims_does() {
         }
     }
 }
+
+/// What the lines of a `:g` show waits for the last of them. A listing
+/// opened after an earlier one would take the place of the text they are
+/// in, and the lines left would not run.
+#[test]
+fn a_global_shows_its_listing_after_its_last_line() {
+    for nanos in 0..48 {
+        let vim = after(
+            "limits-listing",
+            "a\nb\nc\nd\ne\nf\n",
+            ":v/^b/jumps<CR>",
+            nanos,
+        );
+        let listing = vim.text();
+        assert!(listing.contains("/note:6\tf"), "{nanos}: {listing}");
+    }
+}
