@@ -1,6 +1,7 @@
 //! Fold commands share the retained candidates and per-window overrides.
 
 use super::{Candidate, Closed, Effect, Error, State, Vim};
+use crate::Mode;
 use reovim_client_api::folds::Fold;
 use reovim_kernel_interface::Rd;
 
@@ -61,8 +62,12 @@ impl Vim {
             return self.error(super::NOT_UTF8);
         }
         if matches!(key, 'R' | 'M') {
+            self.keep_want = self.window.want == usize::MAX;
             return self.fold_all(key == 'R');
         }
+        // `zj` and `zk` go to a line's first column, and no key below
+        // changes the wanted one.
+        self.keep_want = true;
         if self.window.folds.pending() {
             return self.fold_refused(Error::Busy);
         }
@@ -72,8 +77,17 @@ impl Vim {
         if key == 'v' {
             return self.fold_reveal();
         }
-        let closed = self.window.folds.covering(self.window.cursor).is_some();
-        self.fold_command(key == 'c' || key == 'a' && !closed, count)
+        // An operator, as in nvim: every line selected, and no count.
+        if let ('o' | 'c', Mode::Visual(kind)) = (key, self.mode) {
+            let lines = self.left_lines(kind);
+            let effect = self.fold_command(lines, key == 'c', 1);
+            // The cursor is at the start of a closed fold.
+            self.keep_want = !self.in_fold(self.window.cursor);
+            return effect;
+        }
+        let at = self.fold_byte(self.window.cursor);
+        let closed = self.window.folds.covering(at).is_some();
+        self.fold_command((at, at), key == 'c' || key == 'a' && !closed, count)
     }
 
     fn fold_all(&mut self, open: bool) -> Effect {
@@ -136,14 +150,10 @@ impl Vim {
             .or_else(|| lines.last())
             .copied()
         else {
-            return Effect::Moved;
+            return self.declined();
         };
-        self.begin(
-            self.byte_at(crate::Pos {
-                line: crate::counted(target),
-                column: 0,
-            }),
-        );
+        self.window.cursor = self
+            .byte_at(crate::Pos { line: crate::counted(target), column: 0 });
         self.window.row_top = None;
         Effect::Moved
     }

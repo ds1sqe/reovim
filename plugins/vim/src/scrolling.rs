@@ -1,6 +1,6 @@
 //! Window-top commands retain a continuation until layout can answer.
 
-use crate::{Effect, RowWant, Scroll, Vim, rows::Waiting};
+use crate::{Effect, Key, RowWant, Scroll, Vim, rows::Waiting};
 
 #[derive(Clone, Copy)]
 pub struct PointerPlace {
@@ -65,6 +65,26 @@ impl Vim {
         self.window.position = self.pos_at(self.window.cursor);
         self.row_want = Some(at.row_want);
         effect
+    }
+
+    /// The second key after `z`, in normal and visual mode alike.
+    pub(crate) fn view_command(
+        &mut self,
+        first: char,
+        key: Key,
+        count: usize,
+    ) -> Option<Effect> {
+        let ('z', Key::Char(c)) = (first, key) else { return None };
+        let effect = match c {
+            'c' | 'o' | 'a' | 'R' | 'M' | 'j' | 'k' | 'v' => {
+                self.fold_control(c, count.max(1))
+            }
+            'l' | 'h' | 's' | 'e' => self.side_command(c, count),
+            't' | 'z' | 'b' => self.align_command(c, count),
+            _ => return None,
+        };
+        self.settle(&effect);
+        Some(effect)
     }
 
     pub(crate) fn scroll_command(&mut self, key: char, count: usize) -> Effect {

@@ -145,7 +145,7 @@ impl Vim {
     /// first cell, but a tab's last in normal mode, as nvim's
     /// `curswant` and cursor have it, and 0 on a closed fold.
     pub(crate) fn wanted(&self) -> usize {
-        if self.in_fold(self.window.cursor) {
+        if !self.selecting_again() && self.in_fold(self.window.cursor) {
             return 0;
         }
         let start = self.line_start(self.window.cursor);

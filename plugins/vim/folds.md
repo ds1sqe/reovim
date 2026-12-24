@@ -43,6 +43,17 @@ children do not introduce navigation stops. `zv` opens every closed ancestor
 covering the source cursor without changing foldlevel. Cursor source identity
 survives close/all commands; the shared projection paints it on the summary.
 
+## In a selection
+
+`za zv zj zk zM zR` do in a selection what they do in Normal mode, and it
+stays: `za` and `zv` look at the cursor's line. `zo` and `zc` are operators
+there, as in nvim. They open or close one level at every line selected, take
+no count, and end the selection.
+
+`.` types them again, but not one that failed, as `zj` does with no fold
+below. A fold they close adds no lines to the selection `.` makes: only one
+that is closed where the selection starts is taken whole.
+
 ## Moves into a closed fold
 
 A move that ends in a closed fold opens every closed fold the cursor is in,

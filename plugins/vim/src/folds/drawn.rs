@@ -127,6 +127,9 @@ impl Vim {
     /// arrow goes over it closed. `inserting` is whether the key was one
     /// of that mode's.
     pub(crate) fn fold_settled(&mut self, inserting: bool, effect: &Effect) {
+        if self.selecting_again() {
+            return;
+        }
         let insert = matches!(self.mode, Mode::Insert | Mode::Replace);
         let typed = matches!(effect, Effect::Edits(_));
         if matches!(self.mode, Mode::Visual(_)) {
@@ -140,7 +143,13 @@ impl Vim {
         }
     }
 
-    fn select_folds(&mut self) {
+    /// Whether `.` is making its selection. As nvim, it looks at the closed
+    /// folds only where that starts.
+    pub(crate) const fn selecting_again(&self) -> bool {
+        self.repeat.replaying && matches!(self.mode, Mode::Visual(_))
+    }
+
+    pub(crate) fn select_folds(&mut self) {
         let (anchor, cursor) = (self.window.anchor, self.window.cursor);
         self.window.anchor = self.fold_edge(anchor, cursor < anchor);
         self.window.cursor = self.fold_edge(cursor, cursor >= anchor);

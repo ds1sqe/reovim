@@ -176,9 +176,11 @@ impl State {
         self.fault = None;
     }
 
+    /// Opens or closes `count` folds at each line of `from..=to`. The
+    /// lines of a closed fold are one. Whether there is a fold at any.
     fn change(
         &mut self,
-        at: usize,
+        (from, to): (usize, usize),
         close: bool,
         count: usize,
     ) -> Result<bool, Error> {
@@ -193,18 +195,36 @@ impl State {
         }
         let candidates = self.candidates.clone();
         let before = self.closed.clone();
-        let mut remaining = count.min(MAX_FOLDS);
-        while remaining > 0 && self.change_one(&candidates, at, close) {
-            remaining -= 1;
+        let mut next = Some(from);
+        while let Some(at) = next.filter(|at| *at <= to) {
+            let below = self.below(at);
+            let _ = (0..count.min(MAX_FOLDS))
+                .take_while(|_| self.change_one(&candidates, at, close))
+                .count();
+            // Nothing changes above the next fold's first line.
+            let starts = candidates.iter().map(|v| v.range.from);
+            next = below
+                .max(self.below(at))
+                .or_else(|| starts.filter(|v| *v > at as u64).min())
+                .map(crate::counted);
         }
         self.closed
             .sort_by_key(|v| (v.range.from, core::cmp::Reverse(v.range.to)));
         self.fault = None;
-        let changed = before != self.closed;
-        if changed {
+        if before != self.closed {
             self.bump();
         }
-        Ok(changed)
+        let (from, to) = (from as u64, to as u64);
+        Ok(candidates.iter().any(|v| v.range.from <= to && from < v.range.to))
+    }
+
+    /// The first byte below the closed fold `at` is in.
+    fn below(&self, at: usize) -> Option<u64> {
+        let folds = self.closed.iter().map(|v| &v.range);
+        folds
+            .filter(|v| v.from <= at as u64 && (at as u64) < v.to)
+            .map(|v| v.to)
+            .max()
     }
 
     fn change_one(
@@ -314,14 +334,19 @@ impl Vim {
         self.error(message)
     }
 
-    pub(crate) fn fold_command(&mut self, close: bool, count: usize) -> Effect {
+    pub(crate) fn fold_command(
+        &mut self,
+        lines: (usize, usize),
+        close: bool,
+        count: usize,
+    ) -> Effect {
         if self.buffer_state.raw.is_some() {
             return self.error(NOT_UTF8);
         }
         self.window
             .folds
             .prepare(&self.buffer_state.text, &self.window.view_options);
-        match self.window.folds.change(self.window.cursor, close, count) {
+        match self.window.folds.change(lines, close, count) {
             Ok(true) => {
                 self.window.row_top = None;
                 self.row_want = None;
@@ -496,7 +521,7 @@ mod tests {
             &reovim_client_api::chrome::view_options::Values::default(),
         );
         assert_eq!(state.fault, Some(Error::NoSpace));
-        assert_eq!(state.change(0, true, 1), Err(Error::NoSpace));
+        assert_eq!(state.change((0, 0), true, 1), Err(Error::NoSpace));
         assert_eq!(state.generation, u64::MAX);
         assert_eq!(state.fault, Some(Error::NoSpace));
         let mut vim = Vim::default();

@@ -242,14 +242,11 @@ impl Vim {
         if first == '\u{17}' {
             return self.window_second(key, count);
         }
+        if let Some(effect) = self.view_command(first, key, count) {
+            return effect;
+        }
         let n = count.max(1);
         match (first, key) {
-            ('z', Key::Char(c @ ('l' | 'h' | 's' | 'e'))) => {
-                return self.side_command(c, count);
-            }
-            ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
-                return self.align_command(c, count);
-            }
             ('r', Key::Char(c)) => return self.visual_replace(c),
             ('"', Key::Char(name)) => return self.named(name, count),
             ('g', Key::Char(c @ ('u' | 'U' | '~' | '?' | 'J' | 'v'))) => {
@@ -473,6 +470,26 @@ impl Vim {
             self.window.cursor = at;
         }
         if op == Operator::Yank { effect } else { changing(effect) }
+    }
+
+    /// Ends the selection with the cursor where an operator that takes
+    /// whole lines leaves it, and answers the ends it had.
+    pub(crate) fn left_lines(&mut self, kind: Visual) -> (usize, usize) {
+        let (low, high) = self.ends();
+        let start = match kind {
+            // As nvim, lines selected upwards keep the cursor's column.
+            Visual::Line if self.line_end(low) >= self.window.anchor => {
+                self.line_start(low)
+            }
+            Visual::Char | Visual::Line => low,
+            Visual::Block => self.block_start(),
+        };
+        self.leave_visual();
+        self.window.cursor = start;
+        // Wanted from here, also where no cursor stays after a line's end.
+        self.window.want = self.wanted();
+        self.clamp();
+        (self.fold_byte(low), high)
     }
 
     /// The selection's byte ends, low then high.

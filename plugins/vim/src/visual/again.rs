@@ -87,24 +87,22 @@ impl Vim {
     /// many chars or lines when there was none.
     pub(crate) fn start_counted(&mut self, kind: Visual, n: usize) -> Effect {
         let effect = self.enter_visual(kind);
-        if n == 0 {
+        if let (Some(size), 1..) = (self.repeat.size, n) {
+            self.select_size(size, n);
             return effect;
         }
-        match self.repeat.size {
-            Some(size) => self.select_size(size, n),
-            None if n == 1 => {}
-            None => {
-                let motion = match kind {
-                    Visual::Line => Motion::Down,
-                    _ => Motion::Right,
-                };
-                self.keep_want = false;
-                // As nvim, a start that was refused is not typed again.
-                self.repeat.made = match self.move_by(motion, n - 1) {
-                    Effect::Nothing => Made::Scroll,
-                    _ => Made::Keys,
-                };
-            }
+        self.select_folds();
+        if n > 1 {
+            let motion = match kind {
+                Visual::Line => Motion::Down,
+                _ => Motion::Right,
+            };
+            self.keep_want = false;
+            // As nvim, a start that was refused is not typed again.
+            self.repeat.made = match self.move_by(motion, n - 1) {
+                Effect::Nothing => Made::Scroll,
+                _ => Made::Keys,
+            };
         }
         effect
     }

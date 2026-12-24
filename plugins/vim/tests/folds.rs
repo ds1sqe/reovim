@@ -746,8 +746,10 @@ fn lines_are_put_around_a_closed_fold_and_text_is_typed_in_an_open_one() {
         // As deep as the fold's last line below it, as its first above.
         (6, "oN<Esc>", &[A, B, C, D, "N\n", E], (9, 0), FOLDS),
         (6, "ON<Esc>", &[A, B, C, "  N\n", D, E], (6, 2), &[(2, 4), (7, 9)]),
-        // The column a fold leaves is its first.
+        // Closing a fold keeps the column the cursor wants, `zM` does not.
         (2, "lllzcj", &[A, B, C, D, E], (5, 3), FOLDS),
+        (2, "lllzMj", &[A, B, C, D, E], (5, 0), FOLDS),
+        (2, "$zMj", &[A, B, C, D, E], (5, 5), FOLDS),
     ];
     leaves(&[A, B, C, D, E], rows);
 }

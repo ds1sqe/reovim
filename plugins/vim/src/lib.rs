@@ -1208,20 +1208,10 @@ impl Vim {
         if let Some(motion) = self.pair(first, key, count) {
             return self.motion(motion, n);
         }
+        if let Some(effect) = self.view_command(first, key, count) {
+            return effect;
+        }
         match (first, key) {
-            (
-                'z',
-                Key::Char(c @ ('c' | 'o' | 'a' | 'R' | 'M' | 'j' | 'k' | 'v')),
-            ) => {
-                self.keep_want = !matches!(c, 'j' | 'k');
-                self.fold_control(c, n)
-            }
-            ('z', Key::Char(c @ ('l' | 'h' | 's' | 'e'))) => {
-                self.side_command(c, count)
-            }
-            ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
-                self.align_command(c, count)
-            }
             (']', Key::Char('h')) => {
                 self.ex(&alloc::format!("GitNextHunk {n}"))
             }
