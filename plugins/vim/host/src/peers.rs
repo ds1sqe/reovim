@@ -117,6 +117,23 @@ fn unsaved_in<'a>(
     Ok(texts.iter().find(|text| text.buffer == buffer))
 }
 
+/// Whether this Client may go from the text of `draft` with its `own`
+/// handles. 0 tells that it stays.
+fn leave(mut ctx: &dyn Calls, draft: Rd, own: usize) -> Result<bool, Error> {
+    let own = u32::try_from(own).map_err(|_| Error::Invalid)?;
+    let h = ctx.open(draft, Rights::WRITE)?;
+    let may = draft::Call(&mut ctx, h).leave(own);
+    ops::close(ctx, h)?;
+    // An older Server only counts who holds a text.
+    if may == Err(Error::Unsupported) { Ok(true) } else { may }
+}
+
+/// The Server counts this Client again among those who hold `draft`.
+pub fn stays(ctx: &dyn Calls, draft: Rd) {
+    // One that is told nothing asks the others too often, no more.
+    let _ = leave(ctx, draft, 0);
+}
+
 impl Editor {
     /// This editor runs the Server, which ends with it. A quit then
     /// asks about the unsaved text of every Client.
@@ -152,12 +169,54 @@ impl Editor {
             self.leaving.set(waits.then_some(how));
             return Ok(waits);
         }
-        self.fails(&format!(
-            "E37: No write since last change by another Client: {} \
-             (add ! to override)",
-            names.join(", ")
-        ));
+        self.refuse_quit(&names);
         Ok(true)
+    }
+
+    /// The Server's word on a quit that nothing else holds up: it counts
+    /// this Client as gone from each unsaved text, or tells that nobody
+    /// who stays holds one. Another Client may be leaving just now.
+    pub(super) fn last_to_leave(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        // Its Server ends with it, whoever stays.
+        if self.runs_server.get() {
+            return Ok(false);
+        }
+        let (texts, mut gone) = (unsaved(ctx)?, Vec::new());
+        let mut kept = texts.iter().map(|text| self.goes(ctx, text, &mut gone));
+        let Some(kept) = kept.find_map(Result::transpose) else {
+            return Ok(false);
+        };
+        for draft in gone {
+            stays(ctx, draft);
+        }
+        self.refuse_quit(&[kept?]);
+        Ok(true)
+    }
+
+    /// Whether this Client may go from `text`: into `gone` then, or else
+    /// the name of the file.
+    fn goes(
+        &self,
+        ctx: &dyn Calls,
+        text: &open::Unsaved,
+        gone: &mut Vec<Rd>,
+    ) -> Result<Option<String>, Error> {
+        let Some(draft) = draft_over(ctx, text.buffer)? else {
+            return Ok(None);
+        };
+        if leave(ctx, draft, 1 + self.mounted_views(text.buffer))? {
+            gone.push(draft);
+            return Ok(None);
+        }
+        self.text_name(ctx, text).map(Some)
+    }
+
+    fn refuse_quit(&self, names: &[String]) {
+        self.fails(&format!(
+            "E37: No write since last change by another Client: \"{}\" \
+             (add ! to override)",
+            names.join("\", \"")
+        ));
     }
 
     /// Take up a quit that waits for the saves of other Clients.
@@ -237,7 +296,7 @@ impl Editor {
         }
         let source = draft_source(ctx, draft)?;
         let path = self.draft_path(ctx, draft, source)?;
-        Ok(Some(format!("\"{}\"", path.unwrap_or_default())))
+        Ok(Some(path.unwrap_or_default()))
     }
 
     /// The name of `text` where it is lost with this editor.
@@ -248,8 +307,7 @@ impl Editor {
         waits: bool,
     ) -> Result<Option<String>, Error> {
         let lost = self.goes_along(ctx, text, waits)?;
-        let name = lost.then(|| self.text_name(ctx, text)).transpose()?;
-        Ok(name.map(|name| format!("\"{name}\"")))
+        lost.then(|| self.text_name(ctx, text)).transpose()
     }
 
     /// Whether `text` is lost with this editor. A quit that `waits` for
@@ -278,7 +336,9 @@ impl Editor {
     ) -> Result<bool, Error> {
         let whose = if self.unsaved_here(ctx, draft)? {
             ""
-        } else if self.last_holder(ctx, draft)? {
+        } else if self.last_holder(ctx, draft)?
+            || self.last_to_close(ctx, draft)?
+        {
             " by another Client"
         } else {
             return Ok(false);
@@ -296,6 +356,17 @@ impl Editor {
         let texts = unsaved(ctx)?;
         unsaved_in(ctx, &texts, file)?
             .map_or_else(|| stray(ctx, file), |text| Ok(self.only_here(text)))
+    }
+
+    /// The Server's word on it, as for a quit.
+    fn last_to_close(&self, ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+        let file = self.mounted_file(draft).map_or(draft, |(file, _)| file);
+        let texts = unsaved(ctx)?;
+        let Some(text) = unsaved_in(ctx, &texts, file)? else {
+            return Ok(false);
+        };
+        let own = 1 + self.mounted_views(text.buffer);
+        leave(ctx, file, own).map(|may| !may)
     }
 
     /// Whether no link but this one holds `text`: a view of it holds it

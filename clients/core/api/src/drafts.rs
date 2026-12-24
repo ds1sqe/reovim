@@ -59,6 +59,9 @@ declare! {
     /// last back or on again, `false` with none. `source_edits` is what
     /// a view's pending edits change in its source, at the revision they
     /// stand on, the same length and in order. Version 7 adds both.
+    /// `leave` asks the Server whether this Client may go with `own`
+    /// handles on the Buffer, as `reovim_text_api::leave` does. Version 8
+    /// adds it.
     /// Callers rebuild.
     ///
     /// ```no_run
@@ -75,7 +78,7 @@ declare! {
     ///     })
     /// }
     /// ```
-    api draft ver 7 {
+    api draft ver 8 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
@@ -88,6 +91,7 @@ declare! {
         9 whose() -> Whose: READ;
         10 step(back: bool) -> bool: WRITE;
         11 source_edits() -> SourceEdits: READ;
+        12 leave(own: u32) -> bool: WRITE;
     }
     record Refresh {
         done: bool, error: utf8(16), generation: u64, external: bool

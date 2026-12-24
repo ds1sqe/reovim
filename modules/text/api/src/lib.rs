@@ -19,7 +19,8 @@ declare! {
     /// lists the Buffers whose text their source has not, and those held
     /// for a path that has no source yet. `holders` counts the `LINK`
     /// handles on one, which end with their link: a Client keeps one
-    /// for each draft. A source that is not there is `Rd::NONE`.
+    /// for each draft; one that told [`leave`] it goes does not count. A
+    /// source that is not there is `Rd::NONE`.
     /// `saving` says that a running save takes the text to its source;
     /// if that save fails, the text is listed without it.
     /// Version 2 adds the two.
@@ -39,6 +40,23 @@ declare! {
         saving: bool
     }
     record Intent { buffer: Rd, path: utf8(4096) }
+}
+
+declare! {
+    /// On a `LINK` handle of a Buffer: may this holder go without losing
+    /// the text? `own` handles on the Buffer go with it, this one among
+    /// them. `false` where the text is not saved and nobody else holds it
+    /// who stays. Otherwise the holder counts as gone, for `unsaved` too,
+    /// until it asks again: 0 tells that it stays after all. So of two
+    /// that leave at once the second is told that it is the last.
+    ///
+    /// ```
+    /// use reovim_text_api::leave;
+    /// assert_eq!(leave::decl().method(0).unwrap().name, "leave");
+    /// ```
+    api leave ver 1 {
+        0 leave(own: u32) -> bool: READ;
+    }
 }
 
 declare! {

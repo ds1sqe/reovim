@@ -29,10 +29,10 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
-use reovim_text_api::seen;
 pub use reovim_text_api::{
     bytes, history, leaving, open, publish, refresh, text, unsaved,
 };
+use reovim_text_api::{leave, seen};
 
 use states::History;
 
@@ -84,6 +84,8 @@ struct Opening {
     buffer: Rd,
     head: u64,
     published: u64,
+    /// The handles that go with this one, 0 while its holder stays.
+    leaving: u32,
 }
 
 impl State {
@@ -103,7 +105,10 @@ impl State {
         }
         let lowest = self.openings.first_key_value();
         let cookie = lowest.map_or(u64::MAX, |(cookie, _)| cookie - 1);
-        self.openings.insert(cookie, Opening { buffer: rd, head, published });
+        self.openings.insert(
+            cookie,
+            Opening { buffer: rd, head, published, leaving: 0 },
+        );
         cookie
     }
 
@@ -126,15 +131,23 @@ impl State {
         if history.head() == history.published_revision() {
             return None;
         }
-        let holders = self.openings.values().filter(|o| o.buffer == rd);
-        let holders = u32::try_from(holders.count()).unwrap_or(u32::MAX);
+        let (held, leaving) = self.held_by(rd);
         let path = if source.is_some() {
             String::new()
         } else {
-            self.intents.get(&rd).filter(|_| holders > 0)?.clone()
+            self.intents.get(&rd).filter(|_| held > 0)?.clone()
         };
+        let holders = held.saturating_sub(leaving);
         let source = source.unwrap_or(Rd::NONE);
         Some(open::Unsaved { buffer: rd, source, path, holders, saving: false })
+    }
+
+    /// The links' handles on `buffer`, and how many of them are leaving.
+    fn held_by(&self, buffer: Rd) -> (u32, u32) {
+        let all = self.openings.values().filter(|o| o.buffer == buffer);
+        all.fold((0, 0), |(held, leaving): (u32, u32), one| {
+            (held + 1, leaving.saturating_add(one.leaving))
+        })
     }
 
     fn loaded(&self, source: Rd) -> bool {
@@ -149,8 +162,8 @@ impl State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 11],
-    hashes: [Hash; 11],
+    decls: [Decl; 12],
+    hashes: [Hash; 12],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -259,6 +272,7 @@ impl Text {
             reovim_text_api::file::decl(),
             reovim_text_api::recovery::decl(),
             seen::decl(),
+            leave::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -564,6 +578,7 @@ impl Text {
             file,
             recovery,
             seen,
+            _,
         ] = self.hashes;
         match api {
             a if a == seen => seen::dispatch(self, ctx, rd, number, input),
@@ -644,6 +659,28 @@ impl unsaved::Api for Text {
         let node = buffer.and_then(|rd| state.nodes.get(rd));
         Ok(matches!(node, Some(Node::Buffer { history, .. })
             if history.head() != history.published_revision()))
+    }
+}
+
+/// Called with the cookie of the handle, which stands for its holder.
+impl leave::Api for Text {
+    fn leave(&self, _: &dyn Calls, Rd(h): Rd, own: u32) -> Result<bool, Error> {
+        let mut state = self.state.borrow_mut();
+        let opening = state.openings.get_mut(&h).ok_or(Error::Invalid)?;
+        opening.leaving = 0;
+        let buffer = opening.buffer;
+        let (held, leaving) = state.held_by(buffer);
+        let alone = held.saturating_sub(leaving) <= own;
+        let unsaved = matches!(state.nodes.get(&buffer),
+            Some(Node::Buffer { history, .. })
+                if history.head() != history.published_revision());
+        if alone && unsaved && own > 0 {
+            return Ok(false);
+        }
+        if let Some(opening) = state.openings.get_mut(&h) {
+            opening.leaving = own;
+        }
+        Ok(true)
     }
 }
 
@@ -840,6 +877,9 @@ impl Driver for Text {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == leave::hash() {
+            return leave::dispatch(self, ctx, Rd(h), method, input).into();
+        }
         let rd = self.state.borrow().behind(h);
         self.call(ctx, rd, api, method, input).into()
     }

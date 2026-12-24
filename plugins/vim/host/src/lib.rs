@@ -2562,7 +2562,7 @@ impl Editor {
             return Ok(());
         }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
-        let mut list = self.listed(ctx)?;
+        let list = self.listed(ctx)?;
         let selected =
             list.iter().find(|item| item.name == name || item.path == name);
         let own = name.is_empty()
@@ -2585,13 +2585,37 @@ impl Editor {
         if bang && self.discard_busy(ctx, draft)? {
             return Ok(());
         }
-        if !(bang || own && self.is_repl()) && self.close_refused(ctx, draft)? {
+        let guarded = !(bang || own && self.is_repl());
+        if guarded && self.close_refused(ctx, draft)? {
             return Ok(());
         }
         let typed = self.delete_command.borrow().clone().unwrap_or_else(|| {
             format!("bdelete{} {name}", if bang { "!" } else { "" })
         });
-        let command = typed.trim_end();
+        let file = self.mounted_file(draft).map_or(draft, |(file, _)| file);
+        let closed = self.close_listed(
+            ctx,
+            (draft, source),
+            (own, bang),
+            list,
+            typed.trim_end(),
+        );
+        // It goes with the next frame, or has gone already.
+        let going = own && self.stay()?.discard_on_show.get().is_some();
+        if guarded && !going {
+            peers::stays(ctx, file);
+        }
+        closed
+    }
+
+    fn close_listed(
+        &self,
+        ctx: &dyn Calls,
+        (draft, source): (Rd, Option<Rd>),
+        (own, bang): (bool, bool),
+        mut list: Vec<Listed>,
+        command: &str,
+    ) -> Result<(), Error> {
         let view = self.view_of(draft).filter(|_| bang);
         if let Some(rd) = view
             && self.discard_busy(ctx, rd)?

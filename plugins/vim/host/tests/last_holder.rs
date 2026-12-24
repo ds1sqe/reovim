@@ -253,7 +253,7 @@ fn saving(server: bool) -> (Rig, Rc<SaveSource>, Vi, Vi) {
 
 /// The same before that `:w`.
 fn edited(server: bool) -> (Rig, Rc<SaveSource>, Vi, Vi) {
-    let rig = Rig::new("holder-saving");
+    let rig = Rig::new(std::thread::current().name().unwrap());
     let source = SaveSource::new(DISK);
     rig.load("controlled", source.booted()).unwrap();
     rig.file("a", DISK);
@@ -394,5 +394,91 @@ fn a_quit_waits_for_the_own_save_of_text_nobody_else_holds() {
         let left = ticks.into_iter().any(|step| step == Step::Quit(0));
         assert!(left, "{server}: {}", vi.editor.message());
         assert_eq!(source.bytes(), THEIRS);
+    }
+}
+
+/// Two readers of a text whose writer is gone. Each still sees the other.
+fn readers(rig: &Rig) -> (Vi, Vi) {
+    let (vi, _peer) = two(rig, true, false);
+    let mut third = Vi::open(rig, "a");
+    third.go(":e<CR>");
+    assert_eq!(third.editor.text().as_bytes(), THEIRS);
+    rig.end(1);
+    (vi, third)
+}
+
+/// The first has passed its check and is not gone yet when the second
+/// leaves: one of the two is asked.
+#[test]
+fn one_of_two_that_leave_at_once_is_asked() {
+    let ways = [":q<CR>", ":qa<CR>", ":split<CR>:qa<CR>"];
+    for (first, second) in ways.iter().zip(ways.iter().rev()) {
+        let rig = Rig::new("holder-race");
+        let (mut a, mut c) = readers(&rig);
+        assert_eq!(a.go(first), Step::Quit(0), "{first}");
+        c.asked(second, "\"a\"");
+        // Also once the first is gone.
+        rig.end(0);
+        c.asked(":qa<CR>", "\"a\"");
+        saved(&rig, &mut c);
+
+        let rig = Rig::new("holder-race-turned");
+        let (mut a, mut c) = readers(&rig);
+        assert_eq!(c.go(first), Step::Quit(0), "{first}");
+        a.asked(second, "\"a\"");
+        saved(&rig, &mut a);
+    }
+}
+
+fn saved(rig: &Rig, vi: &mut Vi) {
+    assert_eq!(vi.editor.text().as_bytes(), THEIRS);
+    vi.go(":w<CR>");
+    assert_eq!(vi.go(":qa<CR>"), Step::Quit(0));
+    assert_eq!(rig.disk("a"), THEIRS);
+}
+
+#[test]
+fn a_file_is_not_closed_behind_one_that_leaves() {
+    let rig = Rig::new("holder-race-bd");
+    let (mut a, mut c) = readers(&rig);
+    assert_eq!(a.go(":q<CR>"), Step::Quit(0));
+    c.go(":bd<CR>");
+    let line = said(&mut c.tui);
+    assert!(line.starts_with("E89: No write since last change by"), "{line}");
+    // One that closed the file, and stays, does not hold it either.
+    let rig = Rig::new("holder-race-closed");
+    let (mut a, mut c) = readers(&rig);
+    a.go(":bd<CR>");
+    c.asked(":q<CR>", "\"a\"");
+}
+
+/// Refused for `b`, it still counts among those who hold `a`.
+#[test]
+fn an_editor_that_stays_after_all_lets_another_one_leave() {
+    let rig = Rig::new("holder-race-stays");
+    let (mut vi, mut peer) = two(&rig, true, false);
+    peer.go(":e b<CR>GoPEER<Esc>");
+    vi.go(":e b<CR>");
+    let mut third = Vi::open(&rig, "a");
+    let mut fourth = Vi::open(&rig, "b");
+    rig.end(1);
+    assert_eq!(fourth.go(":q<CR>"), Step::Quit(0));
+    vi.asked(":qa<CR>", "\"b\"");
+    assert_eq!(third.go(":q<CR>"), Step::Quit(0));
+    vi.asked(":qa<CR>", "\"a\", \"b\"");
+}
+
+/// A view has a handle of its own on the text, which goes along.
+#[test]
+fn an_editor_with_a_view_of_the_text_is_one_holder() {
+    for first in [true, false] {
+        let rig = Rig::new("holder-race-hex");
+        rig.load("hex", reovim_module_hex::boot("")).unwrap();
+        let (mut a, mut c) = readers(&rig);
+        a.go(":mount hex<CR>");
+        let (one, two) =
+            if first { (&mut a, &mut c) } else { (&mut c, &mut a) };
+        assert_eq!(one.go(":qa<CR>"), Step::Quit(0), "{first}");
+        two.asked(":qa<CR>", "\"a\"");
     }
 }

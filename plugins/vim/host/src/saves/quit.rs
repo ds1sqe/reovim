@@ -141,7 +141,10 @@ impl Editor {
         ctx: &dyn Calls,
         how: Quit,
     ) -> Result<bool, Error> {
-        match self.guard_quit(ctx, how) {
+        let guarded = self.guard_quit(ctx, how).and_then(|asked| {
+            Ok(asked || !how.forced() && self.last_to_leave(ctx)?)
+        });
+        match guarded {
             Err(Error::Busy) => {
                 self.leaving.set(Some(how));
                 Ok(true)

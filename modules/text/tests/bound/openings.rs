@@ -218,3 +218,62 @@ fn unsaved_texts_are_listed_with_the_links_that_hold_them() {
     closed(&rig, held);
     assert_eq!(list(), []);
 }
+
+/// `leave` on a holder's handle, for `own` handles that go with it.
+fn leave(rig: &Rig, h: Handle, own: u32) -> Result<bool, Error> {
+    match rig.call(h, "leave", 0, encode(&own)) {
+        Reply::Ready(Ok(Out::Bytes(bytes))) => {
+            Ok(reovim_sdk::decode(&bytes).unwrap())
+        }
+        Reply::Ready(Err(error)) => Err(error),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_last_holder_of_unsaved_text_may_not_leave() {
+    let (rig, _, buffer, h) = four("openings-leave");
+    let [one, two, three] = [(); 3].map(|()| rig.open(buffer, LINK));
+    assert_eq!(leave(&rig, h, 1), Err(Error::Invalid), "it holds nothing");
+    for who in [one, two, three] {
+        assert_eq!(leave(&rig, who, 1), Ok(true), "the text is saved");
+        assert_eq!(leave(&rig, who, 0), Ok(true));
+    }
+    edits(&rig, h, 1);
+    for [a, b, c] in [[one, two, three], [three, two, one]] {
+        assert_eq!(leave(&rig, a, 1), Ok(true));
+        assert_eq!(leave(&rig, b, 1), Ok(true));
+        assert_eq!(leave(&rig, c, 1), Ok(false), "nobody else stays");
+        assert_eq!(leave(&rig, a, 1), Ok(true), "the refused one stays");
+        // One that stays after all counts again.
+        assert_eq!(leave(&rig, a, 0), Ok(true));
+        assert_eq!(leave(&rig, c, 1), Ok(true));
+        assert_eq!(leave(&rig, a, 1), Ok(false));
+        assert_eq!(leave(&rig, b, 0), Ok(true));
+        assert_eq!(leave(&rig, c, 0), Ok(true));
+    }
+    // Two of the three are of one Client.
+    assert_eq!(leave(&rig, one, 2), Ok(true));
+    assert_eq!(leave(&rig, three, 1), Ok(false));
+    assert_eq!(leave(&rig, one, 0), Ok(true));
+    assert_eq!(leave(&rig, three, 1), Ok(true));
+    assert_eq!(leave(&rig, one, 2), Ok(false));
+    // A mark goes with its handle, and so does a holder that stayed.
+    closed(&rig, three);
+    assert_eq!(leave(&rig, one, 1), Ok(true));
+    closed(&rig, two);
+    assert_eq!(leave(&rig, one, 1), Ok(false));
+}
+
+#[test]
+fn text_for_a_new_file_is_listed_while_its_last_holder_stays() {
+    let (rig, ..) = four("openings-leave-new");
+    let made = rig.new_buffer();
+    let write = rig.open(made, BOTH);
+    assert_eq!(rig.replace(write, 0, 0, "x"), DONE);
+    let [one, two] = [(); 2].map(|()| rig.open(made, LINK));
+    assert_eq!(leave(&rig, one, 1), Ok(true));
+    assert_eq!(leave(&rig, two, 1), Ok(false));
+    closed(&rig, one);
+    assert_eq!(leave(&rig, two, 1), Ok(false));
+}

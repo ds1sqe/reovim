@@ -180,6 +180,7 @@ impl Rig {
         let api = match api {
             "open" => open::hash(),
             "leaving" => reovim_text_api::leaving::hash(),
+            "leave" => reovim_text_api::leave::hash(),
             "text" => text::hash(),
             "history" => history::hash(),
             "seen" => seen::hash(),

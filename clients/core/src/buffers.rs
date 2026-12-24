@@ -75,7 +75,7 @@ use reovim_kernel_interface::{
 use reovim_sdk::{cell, encode, ops};
 use reovim_syntax_api::view;
 use reovim_text_api::{
-    bytes, history, open as text_open, pages, publish, readback, text,
+    bytes, history, leave, open as text_open, pages, publish, readback, text,
 };
 
 use crate::Host;
@@ -1035,6 +1035,16 @@ impl draft::Api for Buffers {
                 theirs: theirs.is_some(),
             })
         })?
+    }
+
+    fn leave(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        own: u32,
+    ) -> Result<bool, Error> {
+        let anchor = self.on(rd, |draft| draft.anchor)?;
+        anchor.map_or(Ok(true), |h| leave::Call(&mut ctx, h).leave(own))
     }
 
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {

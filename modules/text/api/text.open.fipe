@@ -7,7 +7,8 @@
 ##! lists the Buffers whose text their source has not, and those held
 ##! for a path that has no source yet. `holders` counts the `LINK`
 ##! handles on one, which end with their link: a Client keeps one
-##! for each draft. A source that is not there is `Rd::NONE`.
+##! for each draft; one that told [`leave`] it goes does not count. A
+##! source that is not there is `Rd::NONE`.
 ##! `saving` says that a running save takes the text to its source;
 ##! if that save fails, the text is listed without it.
 ##! Version 2 adds the two.

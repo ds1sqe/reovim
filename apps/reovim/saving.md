@@ -99,16 +99,17 @@ the `�` it was shown and says so.
 
 A Client may leave text another one typed and did not save, as long as
 that one still has the file open. Whoever is left alone with it is asked:
-E37, or E89 for `:bd`. So is a Client that still shows text, with `[+]`,
-that its writer has dropped with `:q!`. `:w` saves text another Client
-typed and says so.
+E37, or E89 for `:bd`. If two leave at the same moment, one of them is
+asked. So is a Client that still shows text, with `[+]`, that its writer
+has dropped with `:q!`. `:w` saves text another Client typed and says so.
 
 The hosting editor takes the server with it, so it is asked about the
 unsaved text of every Client, open here or not, and E37 names the files.
 It waits for text that is just being saved, as it does for a save of its
 own (below): Ctrl-C ends the wait and the editor stays, `:q!` typed then
-leaves at once. If that save fails, it is asked. The server knows only
-what a Client has sent. Text of an insert that is still open, and an edit
+leaves at once. If that save fails, it is asked, and also while a save
+still waits for room beside others: it has not begun. The server knows
+only what a Client has sent. Text of an insert that is still open, and an edit
 refused with W12, are on that Client's screen alone: the hosting editor
 is not asked about them, and they go when it leaves.
 
