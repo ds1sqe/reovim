@@ -466,9 +466,13 @@ impl Vim {
         if let Kind::Block(width) = kind {
             return self.block_in_place(removed, &text, width, n);
         }
+        // As nvim, beside the row itself, also in a closed fold. The folds
+        // are still those of the text before the block was taken out.
+        let after = remember || below;
         let row = if remember { row } else { block.first };
-        self.window.cursor = self.line_at(row).unwrap_or(start);
-        let put = self.paste_lines(remember || below, 1, &text);
+        let at = self.line_at(row).unwrap_or(start);
+        let edge = if after { self.line_end(at) } else { at };
+        let put = self.put_lines(edge, after, 1, &text);
         self.put_ended(&put);
         one_change(removed, put)
     }

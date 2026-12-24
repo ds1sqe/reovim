@@ -103,24 +103,31 @@ impl Vim {
         text: &str,
     ) -> Effect {
         let (start, end) = self.drawn_line(self.window.cursor);
-        let last = end >= self.buffer_state.text.len();
-        let at = match (after, last) {
-            (false, _) => start,
-            (true, false) => end + 1,
-            (true, true) => end,
-        };
+        self.put_lines(if after { end } else { start }, after, n, text)
+    }
+
+    /// Whole lines `n` times before the line that starts at `edge` or,
+    /// `after`, below the one that ends there.
+    pub(crate) fn put_lines(
+        &mut self,
+        edge: usize,
+        after: bool,
+        n: usize,
+        text: &str,
+    ) -> Effect {
+        let last = after && edge >= self.buffer_state.text.len();
+        let at = edge + usize::from(after && !last);
         if !self.room((text.len() + 1).saturating_mul(n), n) {
             return Effect::Moved;
         }
         // Move only the separator. Any trailing blanks belong to the copy.
-        let put = if after && last {
+        let put = if last {
             alloc::format!("\n{text}").repeat(n)
         } else {
             alloc::format!("{text}\n").repeat(n)
         };
         let effect = self.replace(at, 0, put);
-        let first = at + usize::from(after && last);
-        self.window.cursor = self.first_non_blank(first);
+        self.window.cursor = self.first_non_blank(at + usize::from(last));
         self.clamp();
         effect
     }

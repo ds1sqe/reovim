@@ -177,3 +177,38 @@ fn a_fold_key_keeps_the_wanted_column_where_neovim_does() {
     }
     assert_eq!(after(TEXT, "2G$zMG").position(), (8, 5));
 }
+
+/// Whole lines put over a block go beside the cursor's row, as in Neovim. The
+/// closed folds are still of the text before when the block is taken out:
+/// their ends were a few bytes on, in another line or inside a letter.
+#[test]
+fn lines_put_over_a_block_go_beside_the_cursors_row() {
+    let long = "}\\(\n\ta\n\tb\n{{{\n界";
+    let text = "ab\n\tc\n\td\nefgh\n界gh\n";
+    for (text, keys, left, line) in [
+        (
+            long,
+            "<C-v>A<CR><Esc><C-v>c<CR><Esc>:2,3d<CR><C-v>jlp",
+            "}\na\nb\n\n\n(\n界",
+            4,
+        ),
+        (text, "yyj<C-v>p", "ab\n\n\nab\nefgh\n界gh\n", 3),
+        (text, "yyj<C-v>jlp", "ab\nc\nd\n\nab\n界gh\n", 4),
+        (text, "yyj<C-v>j2p", "ab\nc\nd\n\nab\nab\n界gh\n", 4),
+        (text, "yyj<C-v>jlpu", text, 1),
+        (text, "yyG<C-v>kkp", "ab\nc\nab\nd\n\n\n", 2),
+        (text, "yyj<C-v>jP", "ab\nab\nc\nd\n\n界gh\n", 1),
+    ] {
+        let mut vim = Vim::default();
+        vim.opened(Rd(20), None, text.as_bytes(), 24, 0, None);
+        vim.bind_window(Rd(1)).unwrap();
+        vim.set("foldmethod=indent foldlevel=0");
+        while vim.advance_folds(Rd(1)).unwrap().pending {}
+        let mut host = Host::with(vim, text);
+        for key in notation::keys(keys).unwrap() {
+            host.typed(key);
+        }
+        let at = host.vim.position();
+        assert_eq!((host.vim.text(), at), (left, (line, 0)), "{keys}");
+    }
+}
