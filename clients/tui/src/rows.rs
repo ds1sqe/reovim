@@ -259,6 +259,24 @@ pub fn position(row: &Row, column: usize) -> usize {
         .unwrap_or_else(|| row.glyphs().last().map_or(row.at, |g| g.at))
 }
 
+/// The last place where the cursor is no lower than row `index`. A tab that
+/// goes on in the next row has it there.
+pub fn last_place(rows: &[Row], index: usize) -> usize {
+    let last = |row: &Row| {
+        if row.line_end() {
+            return Some(row.end);
+        }
+        let at = position(row, usize::MAX);
+        if containing(rows, at) <= index {
+            return Some(at);
+        }
+        let before = |g: &Glyph| g.origin == Origin::Source && g.at < at;
+        row.glyphs().filter(before).last().map(|glyph| glyph.at)
+    };
+    let mut above = rows[..=index].iter().rev().filter(|row| landable(row));
+    above.find_map(last).unwrap_or(rows[0].at)
+}
+
 /// The last place of the source among cells up to the one at `column`.
 fn source_before(
     glyphs: impl Iterator<Item = Glyph>,

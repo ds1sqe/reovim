@@ -20,6 +20,8 @@ mod publication;
 mod scroll;
 #[path = "windows/scroll_reference.rs"]
 mod scroll_reference;
+#[path = "windows/scroll_rows.rs"]
+mod scroll_rows;
 #[path = "windows/share.rs"]
 mod share;
 #[path = "windows/tabs_reference.rs"]

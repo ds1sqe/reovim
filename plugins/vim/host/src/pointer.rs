@@ -71,7 +71,7 @@ impl Editor {
         } else {
             None
         };
-        let position = Self::pointer_position(ctx, stay, event)?;
+        let position = self.pointer_position(ctx, stay, event)?;
         if self.vim.borrow().window_page_wanted(event.window)?.is_some() {
             return self.paged_pointer(ctx, stay, event, position);
         }
@@ -129,6 +129,7 @@ impl Editor {
     }
 
     fn pointer_position(
+        &self,
         mut ctx: &dyn Calls,
         stay: &Stay,
         event: &pointer::Event,
@@ -140,8 +141,11 @@ impl Editor {
             Rights::READ
         };
         let h = ctx.open(layout, rights)?;
-        let result =
+        let mut result =
             position(&mut pointer_rows::Call(&mut ctx, h), stay, event);
+        if event.action != 1 {
+            result = result.and_then(|at| self.scroll_settled(ctx, h, at));
+        }
         let closed = ops::close(ctx, h);
         result.and_then(|position| closed.map(|()| position))
     }

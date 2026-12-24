@@ -205,6 +205,19 @@ impl pointer_rows::Api for Dev {
         pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).seek(request)
     }
 
+    fn settle(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        top: u64,
+    ) -> Result<pointer_rows::Room, Error> {
+        let room = pointer_rows::Call(&mut ctx, self.layout_provider(rd)?)
+            .settle(top)?;
+        // The View may stay as it was, and yet there is a frame to draw.
+        ctx.changed(reovim_sdk::ops::parent(ctx, rd)?, Kind::Modify)?;
+        Ok(room)
+    }
+
     fn metrics(
         &self,
         mut ctx: &dyn Calls,

@@ -247,7 +247,11 @@ declare! {
     /// Pan shifts by signed display cells (align 0), or places the cursor
     /// near the start/end (1/2). The drawer owns the new left column.
     /// Painted returns last-drawn metrics without revalidating live input.
-    api pointer_rows ver 3 {
+    /// Settle is told the top that the editing owner takes for its View
+    /// after a scroll, and the next frame starts there even if the View had
+    /// that top before and was drawn elsewhere for its cursor. The answer is
+    /// the source bytes where a cursor leaves that top alone.
+    api pointer_rows ver 4 {
         0 hit(request: Hit) -> Position: READ;
         1 scroll(request: Scroll) -> Position: READ;
         2 seek(request: Seek) -> Position: READ;
@@ -256,12 +260,14 @@ declare! {
         5 facts() -> Facts: READ;
         6 pan(request: Pan) -> Position: WRITE;
         7 painted() -> Metrics: READ;
+        8 settle(top: u64) -> Room: READ;
     }
     record Stamp { over: Rd, head: u64, mapping: u64 }
     record Hit { stamp: Stamp, row: i64, col: i64 }
     record Scroll { stamp: Stamp, delta: i64 }
     record Pan { stamp: Stamp, delta: i64, align: u8, vertical: i64 }
     record Seek { stamp: Stamp, row: u64 }
+    record Room { from: u64, till: u64 }
     record Metrics {
         stamp: Stamp, top: u64, visible: u64, total: u64
     }

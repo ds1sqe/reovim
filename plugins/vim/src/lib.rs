@@ -663,6 +663,8 @@ pub struct Vim {
     trial: limit::Trial,
     /// The last key kept `want` rather than setting it.
     keep_want: bool,
+    /// Where the last scroll leaves room for the cursor.
+    room: Option<(usize, usize)>,
     /// Bytes of indent `o`, `O` or Enter just copied, dropped again if
     /// nothing is typed on the line. `None` once something is.
     indent: Option<usize>,

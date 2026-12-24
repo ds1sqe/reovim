@@ -67,16 +67,47 @@ impl Vim {
     }
 
     /// As nvim, a scroll leaves the wanted column, and the cursor goes
-    /// there on another line, unless that part of it is above the top.
+    /// there on another line, unless that part of it is not on the screen
+    /// or is so near its edge that the cursor would scroll it again.
     pub(crate) fn kept_column(&mut self, from: usize, want: usize) {
         self.window.want = want;
         let start = self.line_start(self.window.cursor);
         let to = self.at_screen_column(start, want) + self.origin();
-        if start != self.line_start(from)
-            && self.window.row_top.is_none_or(|top| to >= top)
-        {
+        let top = self.window.row_top.unwrap_or(0);
+        let (first, last) = self.room.take().unwrap_or((top, usize::MAX));
+        if start != self.line_start(from) && (first..=last).contains(&to) {
             self.wanted_in(start, want);
         }
+    }
+
+    /// Where the cursor may be without moving the top of the scroll that is
+    /// about to be applied: bytes of the source, the last one included.
+    ///
+    /// ```
+    /// use reovim_client_api::chrome::rows::Position;
+    /// use reovim_plugin_vim::{Effect, Vim, keyed};
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// let at = |room: Option<(usize, usize)>| {
+    ///     let mut vim = Vim::default();
+    ///     vim.loaded(b"abcd\nabcd\n");
+    ///     let press = Press { key: 0, when: 0, source: NONE };
+    ///     let mut last = Effect::Nothing;
+    ///     for key in [Key::Char('$'), Key::Ctrl('e')] {
+    ///         last = vim.key(keyed(key, origin::TYPED, &press));
+    ///     }
+    ///     let Effect::Rows(want) = last else { panic!("a row request") };
+    ///     if let Some((first, last)) = room {
+    ///         vim.scroll_room(first, last);
+    ///     }
+    ///     let position = Position { cursor: 5, top: 5, want: 0 };
+    ///     vim.row_found(want.epoch, position);
+    ///     vim.position()
+    /// };
+    /// assert_eq!(at(None), (1, 3));
+    /// assert_eq!(at(Some((5, 6))), (1, 0));
+    /// ```
+    pub const fn scroll_room(&mut self, first: usize, last: usize) {
+        self.room = Some((first, last));
     }
 
     /// A click ends a selection and whatever waits for a key.

@@ -258,16 +258,21 @@ impl Projection {
         let target = crate::rows::source(&rows, target, target >= on);
         let mapped = crate::rows::includes(&rows[on], cursor);
         let want = self.want();
+        let lowest = crate::rows::last_place(&rows, high);
         let cursor = if target == on && mapped {
             cursor
         } else {
-            crate::rows::position(&rows[target], want)
+            crate::rows::position(&rows[target], want).min(lowest)
         };
+        let top = crate::as64(
+            crate::rows::top_byte(&self.text, &rows[first]) + self.origin,
+        );
+        let from = rows[crate::rows::source(&rows, low, true)].at;
+        let byte = |at| crate::as64(at + self.origin);
+        layout.room.set([top, byte(from), byte(lowest)]);
         Ok(rows::Position {
             cursor: crate::as64(cursor + self.origin),
-            top: crate::as64(
-                crate::rows::top_byte(&self.text, &rows[first]) + self.origin,
-            ),
+            top,
             want: crate::as64(want),
         })
     }
@@ -468,6 +473,24 @@ impl pointer_rows::Api for Layout {
         let top =
             projection.text.split_inclusive('\n').take(row).map(str::len).sum();
         projection.moved(ctx, self, top, 0)
+    }
+
+    fn settle(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        top: u64,
+    ) -> Result<pointer_rows::Room, Error> {
+        self.focused_top.set(crate::at_of(top));
+        // Any other top the View has next was asked for after this one.
+        self.hint.set((self.hint.get().0, top));
+        let [scrolled, from, till] = self.room.get();
+        // Of a top from elsewhere only what is above is known to be hidden.
+        Ok(if scrolled == top {
+            pointer_rows::Room { from, till }
+        } else {
+            pointer_rows::Room { from: top, till: u64::MAX }
+        })
     }
 
     fn metrics(

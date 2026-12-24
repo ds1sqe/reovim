@@ -4,7 +4,7 @@ use crate::Editor;
 use crate::reload::Place;
 use reovim_client_api::windows::pointer_rows;
 use reovim_client_api::{chrome::rows, draft, window::View};
-use reovim_kernel_interface::{Calls, Error, Rd, Rights};
+use reovim_kernel_interface::{Calls, Error, Handle, Rd, Rights};
 use reovim_plugin_vim::{RowWant, Scroll};
 use reovim_sdk::{cell, decode, ops};
 use reovim_text_api::history;
@@ -90,11 +90,26 @@ impl Editor {
             want: want.want.into_iter().collect(),
         };
         let result = match want.scroll {
-            Some(kind) => scroll_position(ctx, h, request, kind),
+            Some(kind) => scroll_position(ctx, h, request, kind)
+                .and_then(|position| self.scroll_settled(ctx, h, position)),
             None => self.row_advanced(&mut rows::Call(&mut ctx, h), request),
         };
         let _ = ops::close(ctx, h);
         result
+    }
+
+    /// Tell the drawer the top a scroll found, and the Vim where its cursor
+    /// may be under it.
+    pub(super) fn scroll_settled(
+        &self,
+        mut ctx: &dyn Calls,
+        h: Handle,
+        position: rows::Position,
+    ) -> Result<rows::Position, Error> {
+        let room = pointer_rows::Call(&mut ctx, h).settle(position.top)?;
+        let (first, last) = (crate::count(room.from), crate::count(room.till));
+        self.vim.borrow_mut().scroll_room(first, last);
+        Ok(position)
     }
 
     /// Where `request` lands. The text ended before it when one row less
@@ -129,7 +144,7 @@ impl Editor {
 
 fn scroll_position(
     mut ctx: &dyn Calls,
-    h: reovim_kernel_interface::Handle,
+    h: Handle,
     mut request: rows::Move,
     kind: Scroll,
 ) -> Result<rows::Position, Error> {

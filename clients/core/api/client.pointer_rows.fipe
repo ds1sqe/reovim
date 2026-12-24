@@ -20,7 +20,11 @@
 ##! Pan shifts by signed display cells (align 0), or places the cursor
 ##! near the start/end (1/2). The drawer owns the new left column.
 ##! Painted returns last-drawn metrics without revalidating live input.
-##! pointer_rows api, version 3.
+##! Settle is told the top that the editing owner takes for its View
+##! after a scroll, and the next frame starts there even if the View had
+##! that top before and was drawn elsewhere for its cursor. The answer is
+##! the source bytes where a cursor leaves that top alone.
+##! pointer_rows api, version 4.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.pointer_rows>
 use client.folds
@@ -69,6 +73,13 @@ pub type Seek {
     ## The row field.
     pub row: U64,
 }
+## The Room type.
+pub type Room {
+    ## The from field.
+    pub from: U64,
+    ## The till field.
+    pub till: U64,
+}
 ## The Metrics type.
 pub type Metrics {
     ## The stamp field.
@@ -96,3 +107,5 @@ pub facts: (h: Rd<client.pointer_rows>) -> client.windows.Facts
 pub pan: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (delta: I64) -> (align: U8) -> (vertical: I64) -> client.rows.Position
 ## Needs READ.
 pub painted: (h: Rd<client.pointer_rows>) -> Metrics
+## Needs READ.
+pub settle: (h: Rd<client.pointer_rows>) -> (top: U64) -> Room

@@ -585,3 +585,16 @@ fn the_return_of_a_line_end_stays_blank() {
     let seen: String = rows[0].glyphs().map(|g| g.c).collect();
     assert_eq!(seen, "ab  ");
 }
+
+#[test]
+fn the_last_place_of_a_row_is_before_a_tab_that_goes_on_below() {
+    let last = |text: &str, index| {
+        let options = Values { wrap: true, ..Values::default() };
+        let all = (0, text.len());
+        let rows = build(text, 6, &options, &[], 0, all, (&[], &[]));
+        last_place(&rows, index)
+    };
+    assert_eq!(last("abcd\tef\ngh\n", 0), 3);
+    assert_eq!(last("abcd\tef\ngh\n", 1), 7);
+    assert_eq!(last("abcdefgh\n", 0), 5);
+}

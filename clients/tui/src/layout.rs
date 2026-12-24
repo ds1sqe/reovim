@@ -32,6 +32,9 @@ pub struct Layout {
     pub top: Cell<usize>,
     pub left: Cell<usize>,
     focused_top: Cell<usize>,
+    /// The top of the last scroll, and the first and last place that the
+    /// cursor may have under it.
+    room: Cell<[u64; 3]>,
     pub editing: Cell<bool>,
     pub signs: Cell<bool>,
     hint: Cell<(Rd, u64)>,
@@ -121,6 +124,7 @@ impl Layouts {
             top: Cell::new(0),
             left: Cell::new(0),
             focused_top: Cell::new(0),
+            room: Cell::new([u64::MAX, 0, 0]),
             editing: Cell::new(true),
             signs: Cell::new(false),
             hint: Cell::new((NONE, u64::MAX)),
