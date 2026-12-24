@@ -9,7 +9,8 @@ bold text, concealed markers off the cursor's line, and fenced Rust syntax
 colours over a tinted background. Space is the default leader.
 `<Leader>w` runs `WindowMode` to enter window mode. `<Leader>y` copies a
 file-and-line reference that `reovim README.md:12` opens at the shared line.
-Visual `<Leader>y` copies the line range and `<Leader>Y` includes the text.
+Visual `<Leader>y` copies the span and `<Leader>Y` the lines with their text;
+[references](../apps/reovim/references.md) has the forms and other ways in.
 
 ## Design
 

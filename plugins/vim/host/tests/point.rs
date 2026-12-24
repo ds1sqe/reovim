@@ -2,10 +2,10 @@
 //! the cell that reads it and the `<Leader>y` that puts it on the
 //! clipboard.
 //!
-//! The grammar is text's own and the locator is the view's: a line,
-//! a line and a column, or two of either with a `-` between them,
-//! every number 1-based and every column in bytes, as nvim's `line()`
-//! and `col()` say them.
+//! The grammar is text's own and the locator is the view's: a line, a
+//! line and a column, or a span as `LINE-LINE`, `LINE.COL-COL` or
+//! `LINE.COL-LINE.COL`, every number 1-based and every column in bytes,
+//! as nvim's `line()` and `col()` say them.
 
 mod common;
 
@@ -111,11 +111,11 @@ fn a_linewise_selection_is_from_to() {
 fn col_preserves_charwise_and_block_selection_corners() {
     let (_rig, mut tui, _host) = plain("point-corners");
     typed(&mut tui, "12G4lv3j2l:point -c<CR>");
-    assert_eq!(said(&mut tui), "/README.md:12:5-15:7");
+    assert_eq!(said(&mut tui), "/README.md:12.5-15.7");
 
     // The corners in text order, whichever one the cursor was on.
     typed(&mut tui, "15G6l<C-v>3k2h:point -c<CR>");
-    assert_eq!(said(&mut tui), "/README.md:12:5-15:7");
+    assert_eq!(said(&mut tui), "/README.md:12.5-15.7");
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn a_typed_range_agrees() {
     let (_rig, mut tui, _host) = plain("point-typed-range");
     typed(&mut tui, "12G4lv3j2l<Esc>gv<Esc>");
     typed(&mut tui, ":'<lt>,'>point -c<CR>");
-    assert_eq!(said(&mut tui), "/README.md:12:5-15:7");
+    assert_eq!(said(&mut tui), "/README.md:12.5-15.7");
 
     // The key and the line agree: what `'<,'>` names typed is what a
     // line run from the selection sees. A line with no address is
@@ -257,12 +257,12 @@ fn the_default_copy_binding_preserves_point_errors_without_writing() {
 }
 
 #[test]
-fn all_selection_shapes_copy_lines_and_land_where_yank_lands() {
+fn each_selection_shape_copies_its_span_and_lands_where_yank_lands() {
     let (rig, mut tui, host) = over("point-shapes", Rig::clipping);
     for (keys, reference, cursor) in [
-        ("12G04lv2l", "/README.md:12", "/README.md:12:5"),
+        ("12G04lv2l", "/README.md:12.5-7", "/README.md:12:5"),
         ("12G04lV3j", "/README.md:12-15", "/README.md:12:1"),
-        ("15G02lv3k2l", "/README.md:12-15", "/README.md:12:5"),
+        ("15G02lv3k2l", "/README.md:12.5-15.3", "/README.md:12:5"),
         ("12G04l<C-v>3j2h", "/README.md:12-15", "/README.md:12:3"),
     ] {
         typed(&mut tui, keys);
@@ -362,4 +362,41 @@ fn fenced_puts_go_above_or_below_the_whole_destination_line() {
     typed(&mut tui, "u2G<Space>y04lp");
     let rows = reovim_rig::lines(&mut tui);
     assert_eq!(&rows[..3], &["before", "keep /dest:2this line", "after"]);
+}
+
+/// What the copy writes, read back, selects the same text.
+#[test]
+fn a_copied_span_selects_the_same_text_again() {
+    let rig = Rig::new("point-same-text");
+    rig.file("a", "\té漢 word\n\nlast漢\n".repeat(3).as_bytes());
+    rig.file("read", b"\n");
+    let host = rig.utilities();
+    let mut tui = opened(
+        &host,
+        common::one(Editor::new()),
+        rig.clipping(),
+        "",
+        Some("a"),
+        None,
+    )
+    .unwrap();
+    for keys in [
+        "4G0lv", "4G0lv3l", "4G0v$", "4G0lvjj", "6G$vkk", "5Gv", "5Gvj$",
+        "7G0vG$", "4GVj", "6GVkk",
+    ] {
+        typed(&mut tui, &format!("{keys}y"));
+        let text = cat(&host, "registers/\"");
+        typed(&mut tui, &format!("{keys}<Space>y"));
+        let reference = cat(&host, "registers/\"");
+        typed(&mut tui, &format!("1G:e {reference}<CR>y"));
+        assert_eq!(cat(&host, "registers/\""), text, "{keys} {reference}");
+    }
+}
+
+/// Only an address that is the selection's own speaks for it.
+#[test]
+fn typed_lines_are_lines_beside_a_selection_of_characters() {
+    let (_rig, mut tui, _host) = plain("point-typed-lines");
+    typed(&mut tui, "12G2lvjj<Esc>:12,14point<CR>");
+    assert_eq!(said(&mut tui), "/README.md:12-14");
 }

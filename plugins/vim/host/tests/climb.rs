@@ -274,3 +274,63 @@ fn a_shown_name_typed_back_is_the_same_file() {
         assert_eq!(it.editor.message(), name);
     }
 }
+
+/// Twenty lines in `other/a` and in the file beside the link.
+fn long() -> Place {
+    let it = Place::new();
+    for file in ["here/a", "other/a"] {
+        it.rig.file(file, "a line\n".repeat(20).as_bytes());
+    }
+    it
+}
+
+fn at(it: &Place) -> String {
+    common::cat(&it.host, "point").trim().into()
+}
+
+#[test]
+fn a_place_after_a_climb_is_in_the_file_the_system_finds() {
+    for open in ["e", "sp", "tabnew"] {
+        let mut it = long();
+        it.go(&format!(":{open} lo/../a:12.2-4<CR>"));
+        assert_eq!(at(&it), "/other/a:12.2-4", "{open}");
+    }
+    let mut it = long();
+    it.rig.file("here/read", b"see lo/../a:12-14: moved to x/../y\n");
+    for keys in ["gF", "gd"] {
+        it.go(&format!(":e read<CR>5l{keys}"));
+        assert_eq!(at(&it), "/other/a:12-14", "{keys}");
+        it.go("<Esc>");
+    }
+    // Beside the file it is written in, which is not where the editor is.
+    symlink("../here/plain", it.rig.dir().join("other/near")).unwrap();
+    it.rig.file("other/read", b"near/../a:7\n");
+    for keys in ["gF", "gd"] {
+        it.go(&format!(":e /other/read<CR>{keys}"));
+        assert_eq!(at(&it), "/here/a:7", "{keys}");
+    }
+}
+
+#[test]
+fn a_copied_place_after_a_climb_opens_again() {
+    let mut it = Place::standing("here/lo", "other/a");
+    it.rig.file("here/a", "a line\n".repeat(20).as_bytes());
+    for dir in ["/here/lo", "/other"] {
+        it.go(&format!(":cd {dir}<CR>:e /here/a<CR>12G"));
+        it.go(":point -yank -relative<CR>:e /other/deep/a<CR>O<Esc>p0gF");
+        assert_eq!(at(&it), "/here/a:12", "{dir}");
+        it.go(":e! /other/deep/a<CR>");
+    }
+}
+
+#[test]
+fn a_place_after_a_climb_from_no_directory_says_why() {
+    let mut it = Place::new();
+    for open in ["e", "sp"] {
+        it.go(&format!(":{open} nodir/../a:3<CR>"));
+        let row = reovim_rig::said(&mut it.tui);
+        let why = "no directory before \"..\" in \"nodir/../a:3\"";
+        assert!(row.contains(why), "{open}: {row}");
+        assert_eq!(at(&it), "/here/c:1");
+    }
+}

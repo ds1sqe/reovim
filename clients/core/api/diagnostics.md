@@ -111,8 +111,8 @@ notebook.restart (notebook.at /self/notebook/0)'
 ```
 
 The typed examples run in the owning Client's embedded CLI. An external
-process uses the mirrored path with `reovim cli cat`; remote typed calls
-through the Client proxy are not implemented yet. The native Client tests
+process uses the mirrored path, such as `/session/1/client/1/self/fipe/exec`,
+with `reovim cli`. The native Client tests
 exercise `snapshot()` directly through the same declaration.
 
 These paths require the same Client scope/grants as the edited draft; N is

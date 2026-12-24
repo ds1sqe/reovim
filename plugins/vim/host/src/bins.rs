@@ -321,7 +321,11 @@ impl Editor {
             self.fails(crate::E32);
             return Ok(crate::E32.into());
         };
-        let locator = self.vim.borrow().locator(col, range);
+        let locator = {
+            // The reference names the text under it, which is whole lines.
+            let marked = address == "'<,'>" && (col || !text);
+            self.vim.borrow().locator(col, range, marked)
+        };
         let point = reovim_client_api::reference::format(
             &path,
             self.home_directory.borrow().as_deref(),

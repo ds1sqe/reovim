@@ -4,6 +4,8 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 
+use reovim_client_api::reference;
+
 use crate::{Effect, Mode, Register, Vim, Visual};
 
 impl Vim {
@@ -93,7 +95,7 @@ impl Vim {
         plain(line, col, seek)
     }
 
-    /// The selected text and the `:12` behind it, which `gF` takes for the
+    /// The selected text and the place behind it, which `gF` takes for the
     /// name of a file. `None` when nothing is selected.
     ///
     /// ```
@@ -115,13 +117,7 @@ impl Vim {
         if kind == Visual::Line {
             to = self.line_end(to);
         }
-        let digits =
-            |tail: &str| tail.bytes().take_while(u8::is_ascii_digit).count();
-        if let Some(tail) = self.text()[to..].strip_prefix(':')
-            && digits(tail) > 0
-        {
-            to += 1 + digits(tail);
-        }
+        to += place_behind(&self.text()[to..]);
         let name = self.text()[from..to].trim_end_matches('\n');
         (!name.is_empty()).then_some(name)
     }
@@ -140,15 +136,24 @@ impl Vim {
     }
 }
 
+/// The bytes of the colon and the place that `rest` starts with. The name
+/// before it is known, so a line counts whatever stands behind it.
+fn place_behind(rest: &str) -> usize {
+    let Some(tail) = rest.strip_prefix(':') else { return 0 };
+    let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return 0;
+    }
+    1 + reference::place(tail).map_or(digits, |(_, place)| place.len())
+}
+
 fn plain(line: &str, col: usize, seek: bool) -> Option<&str> {
     if let Some(url) = web_link(line, col) {
         return Some(url);
     }
     let held = |c: char| c.is_alphanumeric() || "/.-_+,#$%~=:".contains(c);
-    let mut at = col;
-    if line[col..].starts_with(['`', '"', '\'']) {
-        at += 1;
-    }
+    let quoted = line[col..].trim_start_matches(['`', '"', '\'', '(', '[']);
+    let mut at = line.len() - quoted.len();
     let next = line[at..].find(held)?;
     if next > 0 && !seek {
         return None;

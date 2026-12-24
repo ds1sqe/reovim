@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::present::Stage;
 use reovim_client::{Calls, Error, Fault, Host};
-use reovim_client_api::reference::split;
+use reovim_client_api::reference::find;
 use reovim_client_api::{BAR, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
@@ -33,6 +33,8 @@ mod exit;
 pub use exit::{Served, finish_terminal};
 mod input;
 use input::{acting, paste_step, pasted, pointer_step};
+mod places;
+use places::{located, places};
 mod services;
 use services::Services;
 mod typed;
@@ -279,13 +281,8 @@ fn run(
     })?;
     let editor = services::editor(init, home, links);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
-    // The one place a name is split: what comes off the first file is
-    // the view's to read, never this binary's.
-    let mut locator = "";
-    if let Some((_, first)) = files.first_mut() {
-        (*first, locator) = located(&host.own(), first);
-    }
     let ctx = host.own();
+    let locator = places(&ctx, &editor, &mut files)?;
     let first = files.first().map(|&(_, path)| path);
     let directory = first.and_then(|name| {
         let path = format!("/module/fs/root/{name}");
@@ -414,7 +411,7 @@ fn drafts(ctx: &dyn Calls, files: &[(&str, &str)]) -> Result<(), Fail> {
         let message = if special {
             format!("\"{typed}\" is not a file or writable device")
         } else {
-            refused_argument(ctx, source, typed, file, error)
+            refused_argument(ctx, source, typed, error)
         };
         if index > 0 {
             warned(ctx, &message)?;
@@ -429,7 +426,6 @@ fn refused_argument(
     ctx: &dyn Calls,
     source: Result<reovim_kernel_interface::Rd, Error>,
     typed: &str,
-    file: &str,
     error: Error,
 ) -> String {
     use reovim_kernel_interface::Flags;
@@ -440,7 +436,7 @@ fn refused_argument(
     {
         return format!("Skipping directory argument: {typed}");
     }
-    format!("open {file}: {}", Fault::Kernel(error))
+    format!("open {typed}: {}", Fault::Kernel(error))
 }
 
 /// Capture the config directory's startup file before any Plugin starts.
@@ -464,28 +460,6 @@ fn captured(path: &str) -> Result<Option<String>, &'static str> {
         Err(_) => return Err("unreadable"),
     };
     String::from_utf8(bytes).map(Some).map_err(|_| "not UTF-8")
-}
-
-/// `FILE[:LOCATOR]` as the editor opens it: the whole name while a
-/// file of it is there, so `a:b` on disk opens `a:b`, else the path
-/// [`split`] names while a file of *that* is there, and the rest with
-/// it. A name no file holds either way is whole, and is the new file
-/// it asks for.
-///
-/// The rest is handed on unread: which locators mean anything is the
-/// view's, not this binary's, and a new domain adds a view, never a
-/// line here.
-fn located<'a>(ctx: &dyn Calls, file: &'a str) -> (&'a str, &'a str) {
-    let there = |name: &str| {
-        cell::resolve(ctx, ROOT, &format!("/module/fs/root/{name}")).is_ok()
-    };
-    if there(file) {
-        return (file, "");
-    }
-    match split(file) {
-        (path, Some(locator)) if there(path) => (path, locator),
-        _ => (file, ""),
-    }
 }
 
 fn report_exit(ctx: &dyn Calls, message: &str, terminal: &mut dyn Write) {
@@ -1213,8 +1187,11 @@ mod tests {
         assert_eq!(located(ctx, "README.md#real"), ("README.md#real", ""));
         assert_eq!(located(ctx, "README.md:12"), ("README.md", "12"));
         assert_eq!(located(ctx, "README.md:12:5"), ("README.md", "12:5"));
+        assert_eq!(located(ctx, "README.md:1: a/b"), ("README.md", "1"));
         assert_eq!(located(ctx, "a:b"), ("a:b", ""), "the whole name wins");
+        assert_eq!(located(ctx, "a:b:12.3-4"), ("a:b", "12.3-4"));
         assert_eq!(located(ctx, "README.md"), ("README.md", ""));
+        assert_eq!(located(ctx, "README.md:1:9:3"), ("README.md", "1:9:3"));
         assert_eq!(located(ctx, "x:"), ("x:", ""), "an empty rest");
         assert_eq!(located(ctx, "new:file"), ("new:file", ""), "no path");
 

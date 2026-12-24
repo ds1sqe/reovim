@@ -56,7 +56,7 @@ impl Drop for Place {
 }
 
 /// Every form of a name typed in `here`, and what it is below `top`.
-const FORMS: [(&str, &str); 11] = [
+const FORMS: [(&str, &str); 12] = [
     ("a", "here/a"),
     ("./a", "here/a"),
     ("../other/c", "other/c"),
@@ -65,6 +65,7 @@ const FORMS: [(&str, &str); 11] = [
     ("sub", "here/sub"),
     ("a:3", "here/a:3"),
     ("x:y", "here/x:y"),
+    ("(sub/b:3.1-2)", "here/sub/b:3.1-2"),
     ("new", "here/new"),
     ("nodir/new", "here/nodir/new"),
     ("a sub/b", "here/a here/sub/b"),
@@ -198,13 +199,17 @@ fn a_climb_is_from_the_directory_a_link_leads_to() {
         ("sub/../a", "here/a"),
         ("../here/./lc", "here/lc"),
         ("~/lo/../a", "other/a"),
+        ("lo/../a:3.1-2", "other/a:3.1-2"),
+        ("`lo/../a:3`", "other/a:3"),
         ("lo/new", "here/lo/new"),
     ] {
         let found = place.found(&top, "here", typed).unwrap();
         assert_eq!(found.paths, [meant], "{typed}");
     }
     symlink("nowhere", place.0.join("here/broken")).unwrap();
-    for typed in ["nodir/../a", "broken/../a", "broken/../new", "a/../a"] {
+    for typed in
+        ["nodir/../a", "broken/../a", "broken/../new", "a/../a", "nodir/../a:3"]
+    {
         let fail = place.found(&top, "here", typed).err();
         let said = format!("no directory before \"..\" in \"{typed}\"");
         assert_eq!(fail, Some(said));

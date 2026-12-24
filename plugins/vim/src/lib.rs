@@ -93,6 +93,7 @@ use keymap::{Fact, Held, Keymap};
 use marks::Marks;
 use operator::{Find, Operator};
 use reovim_client_api::keyboard::Press;
+use reovim_client_api::reference;
 use reovim_client_api::resolver::Input;
 use reovim_client_api::{
     BAR, BLOCK, MATCH, NONE, SELECTION, mode, origin, reply, window,
@@ -748,16 +749,14 @@ pub(crate) fn tapped(key: Key, origin: u64) -> Input {
 }
 
 fn selection_locator(col: bool, kind: Visual, lo: Pos, hi: Pos) -> String {
-    if !col || kind == Visual::Line {
+    if kind == Visual::Line || (kind == Visual::Block && !col) {
         return line_locator(lo.line, hi.line);
     }
-    alloc::format!(
-        "{}:{}-{}:{}",
-        lo.line + 1,
-        lo.column + 1,
-        hi.line + 1,
-        hi.column + 1
-    )
+    let from = alloc::format!("{}.{}", lo.line + 1, lo.column + 1);
+    if lo.line == hi.line {
+        return alloc::format!("{from}-{}", hi.column + 1);
+    }
+    alloc::format!("{from}-{}.{}", hi.line + 1, hi.column + 1)
 }
 
 fn line_locator(from: usize, to: usize) -> String {
@@ -2115,21 +2114,28 @@ impl Vim {
     }
 
     /// The locator of the text view: `LINE`, `LINE:COL` under `col`,
-    /// `FIRST-LAST` for several lines. With `col`, character and block
-    /// selections report their corners in 1-based byte columns.
+    /// `FIRST-LAST` for several lines. `range` is the lines addressed and
+    /// `marked` says the address was the selection's: one of characters
+    /// is `LINE.COL-COL` or `LINE.COL-LINE.COL`, in bytes from 1, and a
+    /// block reports its corners that way under `col`, its lines else.
     ///
     /// ```
     /// let mut vim = reovim_plugin_vim::Vim::default();
-    /// assert_eq!(vim.locator(false, None), "1");
+    /// assert_eq!(vim.locator(false, None, false), "1");
     /// vim.loaded(b"one\ntwo\n");
     /// vim.goto("2:3");
-    /// assert_eq!(vim.locator(false, None), "2");
-    /// assert_eq!(vim.locator(true, None), "2:3");
+    /// assert_eq!(vim.locator(false, None, false), "2");
+    /// assert_eq!(vim.locator(true, None, false), "2:3");
     /// ```
     #[must_use]
-    pub fn locator(&self, col: bool, range: Option<(usize, usize)>) -> String {
+    pub fn locator(
+        &self,
+        col: bool,
+        range: Option<(usize, usize)>,
+        marked: bool,
+    ) -> String {
         let Some((from, to)) = range else { return self.here(col) };
-        if col
+        if marked
             && let Some(last) = self.buffer_state.last_visual
             && let Some(&lo) = self.buffer_state.marks.local.get(&'<')
             && let Some(&hi) = self.buffer_state.marks.local.get(&'>')
@@ -2156,10 +2162,9 @@ impl Vim {
     }
 
     /// The cursor where `locator` names, in the grammar [`Self::locator`]
-    /// writes: `LINE`, `LINE:COL`, `FROM-TO` and `LINE:COL-LINE:COL`,
-    /// line ranges selecting whole lines with the cursor on the first.
-    /// A column range lands at its start. A line past the last is the last,
-    /// as `+N` is, and the landing is a jump, as `G`'s is.
+    /// writes, which [`reference::place`] reads. A span is selected with
+    /// the cursor on its first line or character. A line past the last is
+    /// the last, as `+N` is, and the landing is a jump, as `G`'s is.
     ///
     /// A locator this view cannot read belongs to another domain
     /// (`px12,34` for a canvas, `t1m23.4s` for media): it is said back
@@ -2189,31 +2194,33 @@ impl Vim {
     }
 
     fn place_reference(&mut self, locator: &str, record: bool) -> Effect {
-        let (line, column, last) = match self.reference_place(locator) {
-            Ok(place) => place,
-            Err(message) => {
-                return self.error(&alloc::format!("{message}: {locator}"));
-            }
-        };
+        let reference::Place { first, last } =
+            match self.reference_place(locator) {
+                Ok(place) => place,
+                Err(message) => {
+                    return self.error(&alloc::format!("{message}: {locator}"));
+                }
+            };
         if record {
             self.set_previous();
         }
         if let Some(last) = last {
             self.tree_selected = None;
-            self.start_visual(Visual::Line, self.at_line(last));
-            self.begin(self.at_line(line));
-            return Effect::Moved;
+            let (kind, end) = last.column.map_or_else(
+                || (Visual::Line, self.at_line(last.line)),
+                |column| (Visual::Char, self.span_end(last.line, column)),
+            );
+            self.start_visual(kind, end);
         }
-        let Some(column) = column else {
-            self.begin(self.at_line(line));
+        if let Some(column) = first.column {
+            self.window.cursor = self.span_end(first.line, column);
+        } else {
+            self.begin(self.at_line(first.line));
+        }
+        if last.is_none() {
+            self.clamp();
             self.reached("quickfix");
-            self.window.want = self.wanted();
-            return Effect::Moved;
-        };
-        let pos = Pos { line: line.max(1) - 1, column: column.max(1) - 1 };
-        self.window.cursor = self.byte_at(pos);
-        self.clamp();
-        self.reached("quickfix");
+        }
         self.window.want = self.wanted();
         Effect::Moved
     }
@@ -2221,13 +2228,24 @@ impl Vim {
     fn reference_place(
         &self,
         locator: &str,
-    ) -> Result<(usize, Option<usize>, Option<usize>), &'static str> {
+    ) -> Result<reference::Place, &'static str> {
         if let Some(slug) = locator.strip_prefix('#') {
-            return heading_line(self.text(), slug)
-                .map(|line| (line, None, None))
-                .ok_or("Heading not found");
+            let line = heading_line(self.text(), slug);
+            let line = line.ok_or("Heading not found")?;
+            let first = reference::Point { line, column: None };
+            return Ok(reference::Place { first, last: None });
         }
-        placed(locator).ok_or("E: invalid locator")
+        let place = reference::place(locator).ok_or("E: invalid locator")?;
+        Ok(place.0)
+    }
+
+    /// The byte position of one end of a span. The column after a line's text
+    /// is its line end, as `v$` selects it; one further on is the last
+    /// character, as in [`Self::goto`].
+    fn span_end(&self, line: usize, column: usize) -> usize {
+        let at = self.byte_at(placed(line, column));
+        let past = column > at - self.line_start(at) + 1;
+        if past && at == self.line_end(at) { self.last_char(at) } else { at }
     }
 
     /// KEYS bound to LINE, which `/self/vim/bin/bind` runs: no LINE
@@ -2868,31 +2886,9 @@ const fn is_digit(key: Key) -> bool {
     matches!(key, Key::Char('0'..='9'))
 }
 
-/// The place a locator names: the line, and the column where it holds
-/// one, both counted from 1, plus the end of a linewise range.
-/// Both ends must be positions, so `12-zz` is refused.
-fn placed(locator: &str) -> Option<(usize, Option<usize>, Option<usize>)> {
-    let (from, to) = match locator.split_once('-') {
-        Some((from, to)) => (from, Some(to)),
-        None => (locator, None),
-    };
-    let at = numbered(from)?;
-    let last = match to {
-        Some(to) => {
-            let (end, col) = numbered(to)?;
-            (at.1.is_none() && col.is_none()).then_some(end)
-        }
-        None => None,
-    };
-    Some((at.0, at.1, last))
-}
-
-/// One end of a locator: `LINE`, or `LINE:COL`, digits alone.
-fn numbered(text: &str) -> Option<(usize, Option<usize>)> {
-    let Some((line, column)) = text.split_once(':') else {
-        return Some((text.parse().ok()?, None));
-    };
-    Some((line.parse().ok()?, Some(column.parse().ok()?)))
+/// A line and a column counted from 1, as the engine counts them.
+fn placed(line: usize, column: usize) -> Pos {
+    Pos { line: line.max(1) - 1, column: column.max(1) - 1 }
 }
 
 /// `Moved` when something did.

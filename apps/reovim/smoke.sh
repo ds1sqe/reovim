@@ -1310,7 +1310,7 @@ for draft in 3 4; do
     [[ -n "$owner" && "$owner" != 18446744073709551615 ]] \
         || fail "bar draft $draft is not owned"
 done
-"$BIN" cli dmesg -t | grep -q "^open .*/several/missing: gone\$" \
+"$BIN" cli dmesg -t | grep -q "^open missing: gone\$" \
     || fail "missing is not said in the log"
 keys several x : b n Enter
 editing several b
@@ -1399,6 +1399,7 @@ ended rc-empty
 [[ "$ENDED" == 0 ]] || fail "the isolated config pane did not quit"
 source "$ROOT/apps/reovim/smoke-windows.sh"
 source "$ROOT/apps/reovim/smoke-paste.sh"
+source "$ROOT/apps/reovim/smoke-places.sh"
 source "$ROOT/apps/reovim/smoke-large.sh"
 # --- a leader bound by init, one bound live, and M-x ------------------
 # The init replaces the default Space leader with backslash and binds write.
@@ -1920,9 +1921,8 @@ source "$ROOT/apps/reovim/smoke-point.sh"
 
 # --- the locator after the path, and the way back to it --------------
 # The point is a round trip: what `point` writes, `reovim FILE:LOCATOR`
-# opens again, and so do `:e FILE:LOCATOR` and `gF` over such text. The
-# app splits the name once and reads no more of it; the locator is the
-# view's, which says so when it cannot read one.
+# opens again, and so do `:e FILE:LOCATOR` and `gF` over such text. A
+# locator is the view's, which says so when it cannot read one.
 mkdir -p "$DIR/locator"
 seq -f 'line-%02g' 20 > "$DIR/locator/README.md"
 printf 'one\ntwo\nthree\n' > "$DIR/locator/other.md"

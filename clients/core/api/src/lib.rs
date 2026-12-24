@@ -291,7 +291,7 @@ declare! {
     ///
     /// `locator` is where in what it opens the region is to land, in
     /// the grammar the Plugin that serves the target owns: text's is
-    /// `LINE`, `LINE:COL`, `FROM-TO` and `LINE:COL-LINE:COL`, and
+    /// `LINE`, `LINE:COL` and the spans of `reference::place`, and
     /// another domain's begins with a letter that names it. Whoever
     /// makes the ask never reads it; an empty one asks for nothing,
     /// and one the Plugin cannot read is that Plugin's to answer.

@@ -13,19 +13,15 @@ use reovim_sdk::{cell, ops, path};
 use crate::output::ListingKind;
 use crate::{E32, Editor, Mode, Stay, Vim};
 
-pub fn resolve_reference<'a>(
+/// What stands at the end of a climb, `None` where nothing does or a `..`
+/// led nowhere.
+fn present(
     ctx: &dyn Calls,
-    from: Rd,
-    name: &'a str,
-) -> Result<Option<(Rd, &'a str)>, Error> {
-    match cell::resolve(ctx, from, name) {
-        Ok(target) => return Ok(Some((target, ""))),
-        Err(Error::Gone) => (),
-        Err(error) => return Err(error),
-    }
-    let (path, Some(locator)) = reference::split(name) else { return Ok(None) };
+    climbed: Result<(Rd, &str), Error>,
+) -> Result<Option<Rd>, Error> {
+    let Ok((from, path)) = climbed else { return Ok(None) };
     match cell::resolve(ctx, from, path) {
-        Ok(target) => Ok(Some((target, locator))),
+        Ok(target) => Ok(Some(target)),
         Err(Error::Gone) => Ok(None),
         Err(error) => Err(error),
     }
@@ -50,6 +46,43 @@ impl Editor {
         self.home_directory.replace(home.filter(|h| h.starts_with('/')));
     }
 
+    /// Have `source` open at `locator` when it is first shown.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.open_at(reovim_kernel_interface::Rd(7), "12-14");
+    /// ```
+    pub fn open_at(&self, source: Rd, locator: &str) {
+        self.places.borrow_mut().insert(source, locator.into());
+    }
+
+    /// The place `asked` for in `source`, or else the one it waits with.
+    pub(super) fn place_in(
+        &self,
+        source: Option<Rd>,
+        asked: String,
+        arriving: bool,
+    ) -> String {
+        let waits = source.and_then(|rd| self.places.borrow_mut().remove(&rd));
+        waits.filter(|_| asked.is_empty() && !arriving).unwrap_or(asked)
+    }
+
+    /// Land at `place` in the window that has the cursor, if one is given.
+    pub(super) fn placed(&self, place: &str) {
+        if !place.is_empty() {
+            self.vim.borrow_mut().open_locator(place);
+        }
+    }
+
+    /// Land at `place` in the file already shown, without its selection.
+    pub(super) fn reopened(&self, place: &str) {
+        if !place.is_empty() {
+            let mut vim = self.vim.borrow_mut();
+            vim.deselect();
+            vim.goto(place);
+        }
+    }
+
     pub(super) fn window_point(
         &self,
         ctx: &dyn Calls,
@@ -64,7 +97,7 @@ impl Editor {
             return Ok(format!("{E32}\n"));
         };
         let locator = if active && matches!(vim.mode(), Mode::Visual(_)) {
-            vim.locator(false, None)
+            vim.locator(false, None, false)
         } else {
             let line = match vim.window_page_wanted(stay.window)? {
                 Some(want) => want.line,
@@ -270,26 +303,44 @@ impl Editor {
         Ok(true)
     }
 
+    /// `gd` looks beside the file first and `gF` where the editor stands
+    /// first, each in the other's place after that.
     fn document_target<'a>(
         &self,
         ctx: &dyn Calls,
         source: Option<Rd>,
         name: &'a str,
-        relative_to_file: bool,
+        file_first: bool,
     ) -> Result<Option<(Rd, &'a str)>, Error> {
+        let here = || self.typed_target(ctx, name);
         let parent = source
-            .filter(|_| relative_to_file && !name.starts_with('/'))
+            .filter(|_| !name.starts_with('/'))
             .map(|rd| ops::parent(ctx, rd))
-            .transpose()?;
-        let near = parent
-            .and_then(|dir| climb::climbed(ctx, dir, name, climb::parent).ok());
-        let from = self.from(ctx, name).ok();
-        if let Some((dir, rest)) = near.filter(|_| near != from)
-            && let Some(found) = resolve_reference(ctx, dir, rest)?
-        {
-            return Ok(Some(found));
+            .transpose()?
+            .filter(|&parent| Some(parent) != self.cwd.get());
+        let from = |path| {
+            let dir = parent.ok_or(Error::Gone)?;
+            climb::climbed(ctx, dir, path, climb::parent)
+        };
+        let beside = || reference::find(name, |path| present(ctx, from(path)));
+        let first = if file_first { beside() } else { here() }?;
+        if first.is_some() {
+            return Ok(first);
         }
-        from.map_or(Ok(None), |(dir, rest)| resolve_reference(ctx, dir, rest))
+        if file_first { here() } else { beside() }
+    }
+
+    /// What a typed reference names from where the editor stands.
+    pub(super) fn typed_target<'a>(
+        &self,
+        ctx: &dyn Calls,
+        name: &'a str,
+    ) -> Result<Option<(Rd, &'a str)>, Error> {
+        let home = self.home_directory.borrow();
+        reference::find(name, |path| {
+            let path = path::expand_home(path, home.as_deref());
+            present(ctx, self.from(ctx, &path))
+        })
     }
 
     fn missing_file(&self, name: &str) {

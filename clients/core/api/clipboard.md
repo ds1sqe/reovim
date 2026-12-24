@@ -44,8 +44,9 @@ close the failed job; otherwise a fast poll/close could hide failure from
 background servicing. Repeated polls do not repeat the warning. Vim paste
 retains its continuation and job across frames; cancellation or failure resolves
 the continuation and releases its handle. Yanks and `point -yank` retain write
-jobs while editing continues. `<Leader>y` copies a home-abbreviated line
-reference to the unnamed register and clipboard. Visual `<Leader>Y` adds the
+jobs while editing continues. `<Leader>y` copies a home-abbreviated
+[reference](../../../apps/reovim/references.md) to the cursor's line or the
+selection to the unnamed register and clipboard. Visual `<Leader>Y` adds the
 selected lines in a fence tagged with the file's syntax language. The unnamed
 register holds that block linewise, so `p` puts it below the current line and
 `P` above. Both keys report the reference on the row. A clipboard failure

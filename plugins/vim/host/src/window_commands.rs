@@ -358,6 +358,7 @@ impl Editor {
         let Some((ask, fresh)) = self.window_target(ctx, path)? else {
             return Ok(());
         };
+        let place = ask.locator.clone();
         let result = call.split(windows::Split {
             window: crate::NONE,
             ask,
@@ -369,6 +370,10 @@ impl Editor {
             && let Some(draft) = fresh
         {
             self.close_draft(ctx, draft)?;
+        }
+        // A new window starts passive and has the cursor by now.
+        if result.is_ok() {
+            self.placed(&place);
         }
         self.window_split_result(result)
     }
@@ -392,10 +397,7 @@ impl Editor {
         if path == "#" {
             return self.window_alternate(ctx, ask);
         }
-        let Some((from, rest)) = self.start(ctx, path, E345) else {
-            return Ok(None);
-        };
-        let Some((target, locator)) = window_path(ctx, from, rest)? else {
+        let Some((target, locator)) = self.typed_target(ctx, path)? else {
             return self.window_missing(ctx, path, ask);
         };
         let apis = ops::info(ctx, target)?.apis;
@@ -419,6 +421,9 @@ impl Editor {
         path: &str,
         mut ask: crate::open::Ask,
     ) -> Result<Option<(crate::open::Ask, Option<Rd>)>, Error> {
+        if self.start(ctx, path, E345).is_none() {
+            return Ok(None);
+        }
         let Some(name) = self.new_name(ctx, path)? else {
             self.fails(&alloc::format!("{E345} {path}"));
             return Ok(None);
@@ -442,26 +447,6 @@ impl Editor {
         ask.plugin = crate::buffer_list::kept_plugin(ctx, item, None)?.into();
         ask.target = target;
         Ok(Some((ask, None)))
-    }
-}
-
-fn window_path<'a>(
-    ctx: &dyn Calls,
-    from: Rd,
-    path: &'a str,
-) -> Result<Option<(Rd, &'a str)>, Error> {
-    match cell::resolve(ctx, from, path) {
-        Ok(target) => return Ok(Some((target, ""))),
-        Err(Error::Gone) => {}
-        Err(error) => return Err(error),
-    }
-    let (path, Some(locator)) = reovim_sdk::path::split(path) else {
-        return Ok(None);
-    };
-    match cell::resolve(ctx, from, path) {
-        Ok(target) => Ok(Some((target, locator))),
-        Err(Error::Gone) => Ok(None),
-        Err(error) => Err(error),
     }
 }
 

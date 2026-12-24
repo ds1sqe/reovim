@@ -11,7 +11,7 @@ use reovim_kernel_interface::Rights;
 
 use super::{
     Calls, EDITOR_PREFIX, Error, Fail, Names, ROOT, Remote, cell, expand_home,
-    located, ops, run, split, terminal_input, under, wake,
+    find, located, ops, run, terminal_input, under, wake,
 };
 
 const MIRROR: &str = "/module/fs/root";
@@ -66,11 +66,31 @@ pub fn work() -> Result<Option<String>, Fail> {
 pub const GONE: &str =
     "The working directory is gone: names start at the server's root";
 
-/// The absolute path here of `file` as it was typed in `work`: `..` is
-/// what the system finds there, above the directory a link leads to, and
-/// refused where there is no directory. Any other name stays as typed, so
-/// a linked file is opened by its own.
+/// The absolute path here of `file` as it was typed in `work`, without
+/// what stands around a reference to a file that is there.
 pub fn native(
+    work: Option<&str>,
+    file: &str,
+    home: Option<&str>,
+) -> Result<String, Fail> {
+    let there = |name| {
+        // One with a `..` that leads nowhere is not there either.
+        let path = absolute(work, name, home).ok();
+        Ok::<_, Fail>(path.filter(|path| Path::new(path).exists()))
+    };
+    Ok(match find(file, there)? {
+        None => absolute(work, file, home)?,
+        Some((path, "")) => path,
+        Some((path, heading)) if heading.starts_with('#') => path + heading,
+        Some((path, locator)) => format!("{path}:{locator}"),
+    })
+}
+
+/// The absolute path of `file`: `..` is what the system finds there,
+/// above the directory a link leads to, and refused where there is no
+/// directory. Any other name stays as typed, so a linked file is opened by
+/// its own.
+fn absolute(
     work: Option<&str>,
     file: &str,
     home: Option<&str>,
@@ -188,7 +208,9 @@ fn servers(
 /// is judged by the closest directory that is, as a new file's is; one
 /// only this machine has is not the server's to open.
 fn seen(ctx: &dyn Calls, path: &str) -> Option<String> {
-    let file = if Path::new(path).exists() { path } else { split(path).0 };
+    let exists =
+        |name| Ok::<_, Error>(Path::new(name).exists().then_some(name));
+    let file = find(path, exists).ok()?.map_or(path, |(file, _)| file);
     let there = Path::new(file).ancestors().find(|at| at.exists())?;
     let there = there.to_str()?;
     let rd = looked_up(ctx, there).ok()?;

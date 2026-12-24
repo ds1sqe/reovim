@@ -118,7 +118,6 @@ mod pointer;
 mod prompts;
 mod references;
 use peers::changes;
-use references::resolve_reference;
 use source_names::rooted;
 mod repl;
 mod room;
@@ -478,6 +477,8 @@ pub struct Editor {
     clip: Cell<Option<Rd>>,
     /// What a stay left for the next one to say in its opening row.
     greeting: RefCell<Option<String>>,
+    /// Where files named beside the first one at start-up are to open.
+    places: RefCell<BTreeMap<Rd, String>>,
 }
 
 /// A source-backed draft, in the Client's listing order.
@@ -1030,14 +1031,13 @@ impl Editor {
         let buffer = stay.draft;
         let greeting = self.greeting.borrow_mut().take();
         let arrive = self.vim.borrow_mut().arrival();
+        let place = self.place_in(source, ask.locator, arrive.is_some());
         *self.stay.borrow_mut() = Some(stay);
         let mut vim = self.vim.borrow_mut();
         vim.opened(buffer, source, &bytes, rows, ask.line, arrive);
         vim.bind_window(window)?;
-        if !ask.locator.is_empty() {
-            vim.open_locator(&ask.locator);
-        }
         drop(vim);
+        self.placed(&place);
         self.page_start(ctx, buffer)?;
         if let Some(kept) = kept {
             self.dir.replace(kept.dir);
@@ -2731,13 +2731,11 @@ impl Editor {
         }
         let home = self.home_directory.borrow();
         let name = path::expand_home(name, home.as_deref());
-        let Some((from, rest)) = self.start(ctx, &name, E345) else {
-            return Ok(());
-        };
-        let result = match resolve_reference(ctx, from, rest) {
+        let result = match self.typed_target(ctx, &name) {
             Ok(Some((target, locator))) => {
                 self.opening(ctx, target, bang, locator)
             }
+            Ok(None) if self.start(ctx, &name, E345).is_none() => Ok(()),
             Ok(None) => self.edit_missing(ctx, &name, bang),
             Err(Error::Unsupported) => {
                 self.fails(&format!("{E345} \"{name}\" in path"));
@@ -2766,9 +2764,7 @@ impl Editor {
             return self.shown(ctx, target, "", bang, "", locator).map(drop);
         }
         self.stale(ctx, None, |ctx| self.edit_current(ctx, bang))?;
-        if !locator.is_empty() {
-            self.vim.borrow_mut().goto(locator);
-        }
+        self.reopened(locator);
         Ok(())
     }
 

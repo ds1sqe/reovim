@@ -110,13 +110,16 @@ impl Editor {
             return Ok(());
         };
         ask.plugin = plugin;
+        let place = ask.locator.clone();
         let created = call.create(ask);
         if created.is_err()
             && let Some(draft) = fresh
         {
             self.close_draft(ctx, draft)?;
         }
-        call.r#move(tabs::Move { tab: created?, index: index as u64 })
+        let tab = created?;
+        self.placed(&place);
+        call.r#move(tabs::Move { tab, index: index as u64 })
     }
 
     fn close_tab(
