@@ -55,6 +55,29 @@ fn a_range_reaches_the_draft_as_one_edit_and_one_undo_step() {
     assert_eq!(editor.text(), changed);
 }
 
+/// Lines joined, with and without text between them, are one edit too.
+#[test]
+fn lines_joined_reach_the_draft_and_the_file_as_one_edit() {
+    let old = "o\r\n\nx 界\n\ty\nz\n";
+    let (rig, host, editor, mut tui) = scene("join", old.as_bytes());
+    let one = edits(&host, &mut tui, ":1s/o/0/<CR>");
+    typed(&mut tui, "u");
+    for (line, new) in [
+        (":%s/\\n//", "o\rx 界\tyz\n"),
+        (":%s/\\n\\n/\\r/g", "o\r\nx 界\n\ty\nz\n"),
+        (":%s/\\_s\\+/-/g", "o\r-x-界-y-z-\n"),
+        (":g/^/s/\\n\\t/;/", "o\r\n\nx 界;y\nz\n"),
+    ] {
+        assert_eq!(edits(&host, &mut tui, &format!("{line}<CR>")), one);
+        assert_eq!(editor.text(), new, "{line}");
+        typed(&mut tui, ":w<CR>");
+        finish_write(&host, &mut tui);
+        assert_eq!(rig.disk("note"), new.as_bytes(), "{line}");
+        typed(&mut tui, "u");
+        assert_eq!(editor.text(), old, "{line} undone");
+    }
+}
+
 #[test]
 fn a_transcript_keeps_its_entry_when_lines_above_it_change_too() {
     let (_rig, _host, editor, mut tui) = scene("substitute-repl", b"a\n");

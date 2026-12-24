@@ -4,10 +4,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use reovim_pattern::{Pattern, Spent, expand};
+use reovim_pattern::{Pattern, Spent};
 
-use crate::edits::{minimal_edit, spliced};
-use crate::slices::Substitution;
+use crate::edits::{Break, Lines as Moved, minimal_edit, spliced};
+use crate::slices::{Crossing, Substitution};
 use crate::{Command, Edit, Effect, Key, Mode, Motion, Vim, edited};
 
 /// Lines from 0, both ends included.
@@ -469,7 +469,8 @@ impl Vim {
         } else {
             (0..here).rev().chain((here..=last).rev()).collect()
         };
-        self.first_matching(pattern, &order)
+        let ended = self.ended_text(pattern);
+        self.first_matching(pattern, &order, ended.as_deref())
     }
 
     /// The first of `order` `pattern` matches; `E486` for none of them.
@@ -477,26 +478,14 @@ impl Vim {
         &mut self,
         pattern: &Pattern,
         order: &[usize],
+        ended: Option<&str>,
     ) -> Result<usize, Effect> {
         let Some((&line, rest)) = order.split_first() else {
             return Err(self.not_found());
         };
-        if self.matches_line(pattern, line)? {
-            return Ok(line);
-        }
-        self.first_matching(pattern, rest)
-    }
-
-    /// Whether `pattern` matches somewhere on `line`'s own text.
-    fn matches_line(
-        &mut self,
-        pattern: &Pattern,
-        line: usize,
-    ) -> Result<bool, Effect> {
-        let start = self.line_at(line).unwrap_or(0);
-        let end = self.line_end(start);
-        match pattern.find(&self.buffer_state.text[start..end], 0) {
-            Ok(found) => Ok(found.is_some()),
+        match self.begins_on(line, pattern, ended) {
+            Ok(true) => Ok(line),
+            Ok(false) => self.first_matching(pattern, rest, ended),
             Err(Spent) => Err(self.too_costly()),
         }
     }
@@ -571,6 +560,14 @@ impl Vim {
         else {
             return Err(self.missing(&source));
         };
+        // Nvim runs a `:s/\n//` as it does `gJ`, over each break once.
+        let joins = parts.first() == Some(&"\\n")
+            && replacement.is_empty()
+            && matches!(flags, "" | "g");
+        let whole = self.global.whole;
+        let crossing = pattern
+            .takes_break()
+            .then(|| Crossing::new(self, &pattern, whole, joins));
         let over = self.lines_over(lines);
         self.begin_substitution(Substitution {
             pattern,
@@ -580,6 +577,7 @@ impl Vim {
             over,
             done: 0,
             edits: Vec::new(),
+            crossing,
         });
         Ok(())
     }
@@ -600,15 +598,20 @@ impl Vim {
 
     /// The end of a `:s`: `edits`, one a line from top to bottom,
     /// change the text as one. `last` is where the last line of a `:g`
-    /// ended, on which nvim leaves the cursor, changed or not.
+    /// ended, on which nvim leaves the cursor, changed or not. `breaks`
+    /// are the lines that went and came, where the pattern took breaks.
     pub(crate) fn replace_lines(
         &mut self,
         mut edits: Vec<Edit>,
         last: Option<usize>,
+        breaks: Option<Vec<Break>>,
     ) -> Effect {
         self.undo_to_typed();
         let (from, len, new) = spliced(&self.buffer_state.text, &edits);
         self.swap(from, len, &new);
+        self.buffer_state.marks.broken = breaks.map(|breaks| {
+            Moved::new(edited(from, len, new.clone(), true), breaks)
+        });
         let end = from + new.len();
         let end = last.map_or(end, |last| last - (from + len) + end);
         // Where nvim's `do_sub` ends: `beginline(BL_WHITE | BL_FIX)`,
@@ -622,45 +625,6 @@ impl Vim {
         edits[0].join = false;
         Effect::Edits(edits)
     }
-}
-
-/// `line` with its matches replaced, or `None` when there are none,
-/// or [`Spent`] when the matcher never found out. An empty match at
-/// the line's end is not one after the first try.
-pub fn substituted(
-    line: &str,
-    pattern: &Pattern,
-    replacement: &str,
-    global: bool,
-) -> Result<Option<String>, Spent> {
-    let mut out = String::with_capacity(line.len());
-    let mut col = 0;
-    let mut first = true;
-    let mut found = pattern.find(line, col)?;
-    while let Some((start, end, caps)) =
-        found.filter(|m| first || m.0 < line.len())
-    {
-        out.push_str(&line[col..start]);
-        out.push_str(&expand(replacement, line, &caps));
-        first = false;
-        let width = line[start..].chars().next().map_or(0, char::len_utf8);
-        // An empty match keeps the char it sat on and moves past it.
-        out.push_str(if end > start {
-            ""
-        } else {
-            &line[start..start + width]
-        });
-        col = if end > start { end } else { start + width };
-        found = (global && col < line.len())
-            .then(|| pattern.find(line, col))
-            .transpose()?
-            .flatten();
-    }
-    if first {
-        return Ok(None);
-    }
-    out.push_str(&line[col.min(line.len())..]);
-    Ok(Some(out))
 }
 
 /// The Ex prefix and remaining argument text, without resolving addresses.
@@ -815,7 +779,8 @@ mod tests {
 
     use reovim_pattern::Pattern;
 
-    use super::{address_span, offset_of, split_unescaped, substituted};
+    use super::{address_span, offset_of, split_unescaped};
+    use crate::slices::substituted;
 
     fn subst(line: &str, pat: &str, rep: &str, all: bool) -> Option<String> {
         let pattern = Pattern::parse(pat, false, false).unwrap();

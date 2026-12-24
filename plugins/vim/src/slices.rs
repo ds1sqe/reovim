@@ -6,6 +6,8 @@
 //! change. Any other change to the text, and another Buffer or window
 //! coming to the front, ends the work with nothing done.
 
+mod crossing;
+
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -15,9 +17,10 @@ use reovim_client_api::resolver::State;
 use reovim_pattern::{Pattern, Spent};
 
 use crate::bins::canonical;
-use crate::command::substituted;
 use crate::global::Global;
-use crate::{Edit, Effect, Mode, Vim, ex_parts};
+use crate::{Edit, Effect, Mode, Vim, counted, ex_parts};
+
+pub use crossing::{Crossing, substituted};
 
 /// The work in hand, under the number its wait has.
 #[derive(Debug)]
@@ -58,6 +61,8 @@ pub struct Choice {
     pub range: (usize, usize),
     pub first: usize,
     pub lines: VecDeque<usize>,
+    /// [`Vim::ended_text`]'s.
+    pub ended: Option<String>,
 }
 
 /// A `:s` building its edits.
@@ -71,15 +76,17 @@ pub struct Substitution {
     /// How many of `over` are done.
     pub done: usize,
     pub edits: Vec<Edit>,
+    /// Where the pattern can take a line break.
+    pub crossing: Option<Crossing>,
 }
 
 impl Choice {
     /// Look at the next line.
     fn line(&mut self, vim: &Vim) -> Result<(), Spent> {
         let line = self.range.0;
-        let (start, end) = vim.buffer_state.marks.span(line);
-        let found = self.pattern.find(&vim.buffer_state.text[start..end], 0)?;
-        let chosen = found.is_some() != self.invert;
+        let ended = self.ended.as_deref();
+        let found = vim.begins_on(line, &self.pattern, ended)?;
+        let chosen = found != self.invert;
         self.lines.extend(chosen.then_some(line));
         self.range.0 += 1;
         Ok(())
@@ -89,12 +96,22 @@ impl Choice {
 impl Substitution {
     /// The next line's edit, if it has a match.
     fn line(&mut self, vim: &Vim) -> Result<(), Spent> {
+        if self.crossing.is_some() {
+            return self.crossed(vim);
+        }
         let (start, end) = vim.buffer_state.marks.span(self.over[self.done]);
         let old = &vim.buffer_state.text[start..end];
         let new = substituted(old, &self.pattern, &self.replacement, self.all)?;
         self.edits.extend(new.map(|new| vim.rebuilt(start, end, new)));
         self.done += 1;
         Ok(())
+    }
+
+    fn crossed(&mut self, vim: &Vim) -> Result<(), Spent> {
+        let Some(mut crossing) = self.crossing.take() else { return Ok(()) };
+        let done = self.cross(&mut crossing, vim);
+        self.crossing = Some(crossing);
+        done
     }
 }
 
@@ -222,7 +239,16 @@ impl Vim {
         if spent {
             return self.too_costly();
         }
-        if ended.edits.is_empty() && !self.global.busy {
+        let joins = ended.crossing.as_ref().is_some_and(|on| on.joins);
+        let none = ended.edits.is_empty() && !self.global.busy;
+        if none && joins {
+            // As nvim: the last line has none to join, and no fault.
+            let column = self.position().1;
+            let start = self.line_at(ended.over[0]).unwrap_or(0);
+            self.window.cursor = self.at_column(start, column);
+            return Effect::Moved;
+        }
+        if none {
             return self.missing(&ended.source);
         }
         self.lines_replaced(ended)
@@ -232,8 +258,9 @@ impl Vim {
     pub fn stopped(&mut self) -> Effect {
         let ended = self.job.take();
         let effect = match ended {
-            Some(Job { work: Work::Change(ended), fed, .. }) => {
+            Some(Job { work: Work::Change(mut ended), fed, .. }) => {
                 self.macros.fed |= fed;
+                ended.cut(self);
                 self.lines_replaced(ended)
             }
             _ => Effect::Nothing,
@@ -250,7 +277,23 @@ impl Vim {
             self.window.cursor = last.map_or(self.window.cursor, |at| at.0);
             return Effect::Nothing;
         }
-        self.replace_lines(ended.edits, last.map(|at| at.1))
+        let last = last.map(|at| at.1);
+        let Some(on) = ended.crossing else {
+            return self.replace_lines(ended.edits, last, None);
+        };
+        // The last break joined, the ones above it gone, a byte each.
+        let below = on.breaks.last().map_or(0, |last| last.to);
+        let seam = ended.edits.last().filter(|_| on.joins);
+        let seam = seam.filter(|_| line.is_some_and(|&line| line < below));
+        let seam = seam.map(|edit| counted(edit.at) + 1 - ended.edits.len());
+        let last = last.max(Some(on.end));
+        let effect = self.replace_lines(ended.edits, last, Some(on.breaks));
+        if let Some(seam) = seam {
+            self.window.cursor = seam;
+            self.clamp();
+            self.window.want = self.wanted();
+        }
+        effect
     }
 
     /// Whether the lines a `:g` marked are gone over.

@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 //! Patterns in Vim's dialect, matched by hand: literals, `.`, `*`,
 //! `\+`, `\?`, `^`, `$`, `[...]`, `\<`, `\>`, `\d \w \s` and their
-//! negations, `\c`, `\C`, `\(...\)`, `\|`, `\n`; magic as nvim's
-//! default. `\v \V \m \M` are refused. Anything else parses to
-//! nothing, and the refusal is the caller's to word. Nesting deeper
+//! negations, `\c`, `\C`, `\(...\)`, `\|`, `\n`, and `\_` before `^`,
+//! `$`, `.`, `[` and those letters; magic as nvim's default.
+//! `\v \V \m \M` are refused. Anything else parses to nothing, and
+//! the refusal is the caller's to word. Nesting deeper
 //! than a pattern written by hand ever does is refused with it, and
 //! a search that would cost more than the budget below answers
 //! [`Spent`] rather than no match: the matcher did not find out, and
@@ -12,6 +13,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -30,6 +32,8 @@ enum Atom {
     LineEnd,
     WordStart,
     WordEnd,
+    /// `\_x` and a `[...]` that holds `\n`: the atom, or a newline.
+    OrBreak(Box<Self>),
     /// `\(...\)`: alternatives and the capture's number.
     Group(Vec<Vec<Piece>>, usize),
 }
@@ -54,6 +58,7 @@ pub struct Pattern {
     alts: Vec<Vec<Piece>>,
     ignore_case: bool,
     groups: usize,
+    breaks: bool,
 }
 
 /// What a match captured: the whole, then `\1` to `\9`.
@@ -85,6 +90,9 @@ struct Attempt {
     caps: Captures,
     steps: usize,
     depth: usize,
+    /// The offset whose char before is another than the text has, and
+    /// that char, `None` at the start of a line.
+    before: Option<(usize, Option<char>)>,
 }
 
 /// The rest of the pattern, behind the piece being matched. A piece
@@ -120,6 +128,15 @@ struct Parser<'a> {
     depth: usize,
     /// `\c` or `\C` seen.
     case: Option<bool>,
+    /// Whether an atom that takes a newline was.
+    breaks: bool,
+}
+
+impl Piece {
+    /// One line break, behind which a `^` is a line's start.
+    fn ends_line(&self) -> bool {
+        self.quant == Quant::One && matches!(self.atom, Atom::Char('\n'))
+    }
 }
 
 impl Attempt {
@@ -237,10 +254,10 @@ fn walk(
     from: usize,
     upto: usize,
     budget: &mut usize,
+    mut attempt: Attempt,
 ) -> Result<Scan, Spent> {
     let upto = upto.min(text.len());
     let mut at = from;
-    let mut attempt = Attempt::default();
     while at <= upto {
         if *budget == 0 {
             return Ok(Scan::Paused(at));
@@ -270,15 +287,41 @@ impl Pattern {
         ignorecase: bool,
         smartcase: bool,
     ) -> Option<Self> {
-        let mut parser =
-            Parser { rest: source, groups: 0, depth: 0, case: None };
+        let mut parser = Parser {
+            rest: source,
+            groups: 0,
+            depth: 0,
+            case: None,
+            breaks: false,
+        };
         let alts = parser.alternatives()?;
         if !parser.rest.is_empty() {
             return None;
         }
         let upper = source.chars().any(char::is_uppercase);
         let folded = parser.case.unwrap_or(ignorecase && !(smartcase && upper));
-        Some(Self { alts, ignore_case: folded, groups: parser.groups })
+        Some(Self {
+            alts,
+            ignore_case: folded,
+            groups: parser.groups,
+            breaks: parser.breaks,
+        })
+    }
+
+    /// Whether a match can take a newline, and so run on into the next
+    /// line.
+    ///
+    /// ```
+    /// use reovim_pattern::Pattern;
+    /// let takes = |source| {
+    ///     Pattern::parse(source, false, false).unwrap().takes_break()
+    /// };
+    /// assert!(takes("a\\nb") && takes("\\_s") && takes("[,\\n]"));
+    /// assert!(!takes("^a.*$"));
+    /// ```
+    #[must_use]
+    pub const fn takes_break(&self) -> bool {
+        self.breaks
     }
 
     /// The leftmost match starting at or after `from`, or `Ok(None)`
@@ -295,10 +338,42 @@ impl Pattern {
         text: &str,
         from: usize,
     ) -> Result<Option<(usize, usize, Captures)>, Spent> {
+        self.find_after(text, (from, text.len()), None)
+    }
+
+    /// As [`Self::find`], for a match that starts at or before `upto`.
+    /// With `before`, that stands before `from` and not the text's own:
+    /// a `:s` that took a line break goes on in a line it has changed,
+    /// where a `^` or a `\<` must not see the old one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find`].
+    ///
+    /// ```
+    /// use reovim_pattern::Pattern;
+    /// let pattern = Pattern::parse("^b", false, false).unwrap();
+    /// let find = |upto, before| {
+    ///     let found = pattern.find_after("a\nb", (2, upto), before);
+    ///     found.unwrap().map(|found| found.0)
+    /// };
+    /// assert_eq!(find(3, None), Some(2));
+    /// assert_eq!(find(3, Some("a,")), None);
+    /// assert_eq!(find(3, Some("a,\n")), Some(2));
+    /// assert_eq!(pattern.find_after("a\nb", (0, 1), None), Ok(None));
+    /// ```
+    pub fn find_after(
+        &self,
+        text: &str,
+        (from, upto): (usize, usize),
+        before: Option<&str>,
+    ) -> Result<Option<(usize, usize, Captures)>, Spent> {
+        let before = before.map(|before| (from, before.chars().next_back()));
         let mut at = from;
         loop {
             let mut budget = usize::MAX;
-            at = match self.scan(text, at, text.len(), &mut budget)? {
+            let attempt = Attempt { before, ..Attempt::default() };
+            at = match walk(self, text, at, upto, &mut budget, attempt)? {
                 Scan::Match(at, end, caps) => return Ok(Some((at, end, caps))),
                 Scan::None => return Ok(None),
                 Scan::Paused(resume) => resume,
@@ -329,7 +404,7 @@ impl Pattern {
         upto: usize,
         budget: &mut usize,
     ) -> Result<Scan, Spent> {
-        walk(self, text, from, upto, budget)
+        walk(self, text, from, upto, budget, Attempt::default())
     }
 
     /// A match starting exactly at `at`: its end and captures.
@@ -423,7 +498,8 @@ impl Pattern {
             return self.repeated(text, piece, at, 0, attempt, rest);
         }
         let (min, max) = bounds(piece.quant);
-        let (mut end, taken) = self.reach(text, &piece.atom, at, max);
+        let before = attempt.before;
+        let (mut end, taken) = self.reach(text, &piece.atom, at, max, before);
         if taken < min {
             return None;
         }
@@ -493,11 +569,12 @@ impl Pattern {
         atom: &Atom,
         at: usize,
         max: usize,
+        before: Option<(usize, Option<char>)>,
     ) -> (usize, usize) {
         let (mut here, mut taken, mut moves) = (at, 0, true);
         while moves
             && taken < max
-            && let Some(end) = self.one(text, atom, here)
+            && let Some(end) = self.one(text, atom, here, before)
         {
             taken += 1;
             moves = end != here;
@@ -507,12 +584,22 @@ impl Pattern {
     }
 
     /// One atom that holds no pattern of its own, matched at `at`.
-    fn one(&self, text: &str, atom: &Atom, at: usize) -> Option<usize> {
+    fn one(
+        &self,
+        text: &str,
+        atom: &Atom,
+        at: usize,
+        joined: Option<(usize, Option<char>)>,
+    ) -> Option<usize> {
         let c = text[at..].chars().next();
         let step = |ok: bool| {
             (ok && c != Some('\n')).then(|| at + c.map_or(0, char::len_utf8))
         };
-        let before = text[..at].chars().next_back();
+        // Only the anchors ask, and most atoms are chars.
+        let before = || match joined {
+            Some((place, before)) if place == at => before,
+            _ => text[..at].chars().next_back(),
+        };
         match atom {
             Atom::Char('\n') => (c == Some('\n')).then_some(at + 1),
             Atom::Char(want) => step(c.is_some_and(|c| self.same(c, *want))),
@@ -527,16 +614,18 @@ impl Pattern {
             Atom::Space(negated) => {
                 step(c.is_some_and(|c| (c == ' ' || c == '\t') != *negated))
             }
-            Atom::LineStart => (at == 0 || before == Some('\n')).then_some(at),
+            Atom::LineStart => before().is_none_or(|c| c == '\n').then_some(at),
             Atom::LineEnd => (c.is_none() || c == Some('\n')).then_some(at),
             Atom::WordStart => {
                 let here = c.map_or(0, class);
-                (here > 1 && before.map_or(0, class) != here).then_some(at)
+                (here > 1 && before().map_or(0, class) != here).then_some(at)
             }
             Atom::WordEnd => {
-                let last = before.map_or(0, class);
+                let last = before().map_or(0, class);
                 (last > 1 && c.map_or(0, class) != last).then_some(at)
             }
+            Atom::OrBreak(_) if c == Some('\n') => Some(at + 1),
+            Atom::OrBreak(atom) => self.one(text, atom, at, joined),
             // A group holds pieces of its own, so it is matched with
             // the rest of the pattern behind it, which `piece` does.
             Atom::Group(..) => None,
@@ -636,7 +725,8 @@ impl Parser<'_> {
     fn sequence(&mut self) -> Option<Vec<Piece>> {
         let mut pieces = Vec::new();
         while !self.at_end() {
-            let atom = self.atom(pieces.is_empty()).ok()?;
+            let first = pieces.last().is_none_or(Piece::ends_line);
+            let atom = self.atom(first).ok()?;
             pieces.extend(atom.map(|atom| Piece { atom, quant: self.quant() }));
         }
         Some(pieces)
@@ -655,7 +745,9 @@ impl Parser<'_> {
         let atom = match c {
             '.' => Atom::Any,
             '^' if first => Atom::LineStart,
-            '$' if self.at_end() => Atom::LineEnd,
+            '$' if self.at_end() || self.rest.starts_with("\\n") => {
+                Atom::LineEnd
+            }
             '[' => self.class().ok_or(())?,
             '\\' => return self.escaped(),
             c => Atom::Char(c),
@@ -666,15 +758,16 @@ impl Parser<'_> {
     fn escaped(&mut self) -> Result<Option<Atom>, ()> {
         let c = self.take().ok_or(())?;
         let atom = match c {
-            'd' => Atom::Digit(false),
-            'D' => Atom::Digit(true),
-            'w' => Atom::Word(false),
-            'W' => Atom::Word(true),
-            's' => Atom::Space(false),
-            'S' => Atom::Space(true),
+            'd' | 'D' => Atom::Digit(c == 'D'),
+            'w' | 'W' => Atom::Word(c == 'W'),
+            's' | 'S' => Atom::Space(c == 'S'),
+            '_' => self.or_break()?,
             '<' => Atom::WordStart,
             '>' => Atom::WordEnd,
-            'n' => Atom::Char('\n'),
+            'n' => {
+                self.breaks = true;
+                Atom::Char('\n')
+            }
             't' => Atom::Char('\t'),
             'c' | 'C' => {
                 self.case = Some(c == 'c');
@@ -690,7 +783,6 @@ impl Parser<'_> {
             | '@'
             | 'z'
             | '%'
-            | '_'
             // `\1` to `\9` are Vim's backreferences, which the subset
             // has not got; a literal digit is not what they mean.
             | '1'..='9'
@@ -706,6 +798,28 @@ impl Parser<'_> {
             c => Atom::Char(c),
         };
         Ok(Some(atom))
+    }
+
+    /// `\_x` after its `\_`: `^` and `$` anywhere in a pattern, and the
+    /// rest with a newline as one more char they take.
+    fn or_break(&mut self) -> Result<Atom, ()> {
+        let kind = self.rest.chars().next().ok_or(())?;
+        let anchor = match kind {
+            '^' => Some(Atom::LineStart),
+            '$' => Some(Atom::LineEnd),
+            _ => None,
+        };
+        if let Some(anchor) = anchor {
+            self.take();
+            return Ok(anchor);
+        }
+        let atom = match kind {
+            '.' | '[' => self.atom(false)?,
+            'd' | 'D' | 'w' | 'W' | 's' | 'S' => self.escaped()?,
+            _ => return Err(()),
+        };
+        self.breaks = true;
+        Ok(Atom::OrBreak(Box::new(atom.ok_or(())?)))
     }
 
     /// `\(...\)` after its `\(`; nothing past [`DEPTH`] of them.
@@ -745,12 +859,22 @@ impl Parser<'_> {
             ranges.push((lo, hi));
             c = self.take()?;
         }
-        Some(Atom::Class(ranges, negated))
+        let breaks = !negated && ranges.contains(&('\n', '\n'));
+        self.breaks |= breaks;
+        let atom = Atom::Class(ranges, negated);
+        Some(if breaks { Atom::OrBreak(Box::new(atom)) } else { atom })
     }
 
-    /// `c`, or the char after it when it is a backslash.
+    /// `c`, or what the char after it stands for when it is a backslash.
     fn unescaped(&mut self, c: char) -> Option<char> {
-        if c == '\\' { self.take() } else { Some(c) }
+        if c != '\\' {
+            return Some(c);
+        }
+        self.take().map(|c| match c {
+            'n' => '\n',
+            't' => '\t',
+            c => c,
+        })
     }
 
     /// `-x` after a range's start, unless the `x` is the closing `]`.

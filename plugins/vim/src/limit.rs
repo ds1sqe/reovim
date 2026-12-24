@@ -309,6 +309,7 @@ impl Vim {
         self.buffer_state.undone.put = None;
         self.buffer_state.marks.in_place = false;
         self.buffer_state.marks.around = None;
+        self.buffer_state.marks.broken = None;
         self.window.cursor =
             self.at_column(self.line_at(line).unwrap_or(0), column);
         self.window.block = None;

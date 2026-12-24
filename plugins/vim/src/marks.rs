@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use reovim_kernel_interface::Rd;
 
-use crate::edits::Moves;
+use crate::edits::{Lines, Moves};
 use crate::jumps::Jump;
 use crate::{Edit, counted};
 
@@ -46,6 +46,8 @@ pub struct Marks {
     /// `[` and `]` of the next edits, where an operator was on rows it
     /// had nothing to change in too.
     pub(crate) around: Option<(Pos, Pos)>,
+    /// How the next edits move the places, where their maker knows it.
+    pub(crate) broken: Option<Lines>,
 }
 
 impl Default for Marks {
@@ -59,6 +61,7 @@ impl Default for Marks {
             length: 0,
             in_place: false,
             around: None,
+            broken: None,
         }
     }
 }
@@ -86,7 +89,7 @@ fn move_one(index: Index<'_>, pos: Pos, moves: &Moves<'_>) -> Option<Pos> {
     let edit = match moves {
         Moves::One(edit) => edit,
         Moves::Lines(all) => {
-            return all.line(pos.line).ok().map(|line| Pos { line, ..pos });
+            return all.place(pos, starts);
         }
     };
     let (at, len) = (counted(edit.at), counted(edit.len));
@@ -337,6 +340,7 @@ impl Marks {
     }
 
     pub fn index(&mut self, text: &str) {
+        self.broken = None;
         self.starts.clear();
         self.starts.push(0);
         self.starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));

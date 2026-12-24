@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::marks::line_of;
+use crate::marks::{Pos, line_of};
 use crate::{Edit, Vim, counted, edited};
 
 /// What moves the places a person left: one edit, or a batch of them.
@@ -20,9 +20,21 @@ pub enum Moves<'a> {
 #[derive(Debug)]
 pub struct Lines {
     whole: Edit,
-    /// The old lines an edit took, `from == to` where it only put some,
-    /// and where old line `to` now is.
-    breaks: Vec<(usize, usize, usize)>,
+    breaks: Vec<Break>,
+}
+
+/// Lines an edit took or put.
+#[derive(Debug)]
+pub struct Break {
+    /// The old lines it took, `from == to` where it only put some.
+    pub from: usize,
+    pub to: usize,
+    /// Where old line `to` now is, and the line that stands for one of
+    /// those it took.
+    pub now: usize,
+    pub fallen: usize,
+    /// Their text is on the line above them now, so a mark goes along.
+    pub joins: bool,
 }
 
 impl Moves<'_> {
@@ -36,13 +48,39 @@ impl Moves<'_> {
 }
 
 impl Lines {
+    /// `breaks`, from the top down, of the edits that make `whole`.
+    pub const fn new(whole: Edit, breaks: Vec<Break>) -> Self {
+        Self { whole, breaks }
+    }
+
     /// The line old line `line` now is; `Err` with the line in its place
     /// where an edit took it.
     pub fn line(&self, line: usize) -> Result<usize, usize> {
-        let past = self.breaks.partition_point(|&(from, ..)| from <= line);
-        let Some(last) = past.checked_sub(1) else { return Ok(line) };
-        let (_, to, now) = self.breaks[last];
-        if to <= line { Ok(now + line - to) } else { Err(now) }
+        let Some(last) = self.above(line) else { return Ok(line) };
+        let &Break { to, now, fallen, .. } = last;
+        if to <= line { Ok(now + line - to) } else { Err(fallen) }
+    }
+
+    /// The last break that begins on `line` or above it.
+    fn above(&self, line: usize) -> Option<&Break> {
+        let past = self.breaks.partition_point(|last| last.from <= line);
+        self.breaks[..past].last()
+    }
+
+    /// Where `pos` is now; `None` where an edit took its line. `starts`
+    /// are the old lines'.
+    pub fn place(&self, pos: Pos, starts: &[usize]) -> Option<Pos> {
+        let Pos { line, column } = pos;
+        let Some(last) = self.above(line).filter(|last| line < last.to) else {
+            return self.line(line).ok().map(|line| Pos { line, column });
+        };
+        if !last.joins {
+            return None;
+        }
+        // The text above it on the joined line, without its newlines.
+        let first = last.from - 1;
+        let above = starts[line] - starts[first] - (line - first);
+        Some(Pos { line: last.fallen, column: above + column })
     }
 }
 
@@ -60,13 +98,16 @@ pub fn lines(
         let lines = edit.text.matches('\n').count();
         if starts.get(line + 1).is_some_and(|&next| next <= at + len) {
             let (from, to) = whole_lines(starts, length, (at, at + len))?;
-            breaks.push((from, to, line + above - gone));
+            let now = line + above - gone;
+            breaks.push(Break { from, to, now, fallen: now, joins: false });
             gone += to - from;
         } else if lines > 0 {
             // An insert at a line's own start pushes that line too.
             let pushed = len == 0 && starts[line] == at;
             let from = line + usize::from(!pushed);
-            breaks.push((from, from, from + above + lines - gone));
+            let now = from + above + lines - gone;
+            let to = from;
+            breaks.push(Break { from, to, now, fallen: now, joins: false });
         }
         above += lines;
     }
@@ -142,7 +183,10 @@ pub fn minimal_edit(at: usize, old: &str, new: &str, join: bool) -> Edit {
 impl Vim {
     /// A batch as one move of every kept place, read before any place
     /// moves; `None` for edits that move them one by one.
-    pub(crate) fn lines_moved(&self, edits: &[Edit]) -> Option<Lines> {
+    pub(crate) fn lines_moved(&mut self, edits: &[Edit]) -> Option<Lines> {
+        if let Some(broken) = self.buffer_state.marks.broken.take() {
+            return Some(broken);
+        }
         let index = self.buffer_state.marks.lines();
         lines(edits, self.whole(edits)?, index)
     }

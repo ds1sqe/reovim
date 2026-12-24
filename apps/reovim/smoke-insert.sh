@@ -64,3 +64,20 @@ ended repeated
 [[ "$ENDED" == 0 ]] || fail "a huge count ended the editor"
 printf 'keptone\nkeptone\nkeptone\ntwo\n' | cmp - "$DIR/repeated.txt" \
     || fail "a huge count changed the text"
+
+# A pattern over the end of a line joins the lines, in the file too.
+printf 'one\n\ntwo\n  three\nfour' > "$DIR/join.txt"
+start join "$DIR" "$BIN join.txt"
+editing join join.txt
+keys join ':2s/\n//' Enter ':%s/e\_s\+\(t\)/e, \1/' Enter
+shown join '^one, two *$'
+shown join '1:1 ' bottom
+printf 'one, two\n  three\nfour\n' > "$DIR/joined.txt"
+keys join ':w' Enter
+on_disk cmp -s "$DIR/joined.txt" "$DIR/join.txt" \
+    || fail "lines a pattern joined were not written so"
+keys join ':%s/\n//' Enter ':wq' Enter
+ended_saving join
+[[ "$ENDED" == 0 ]] || fail "a join over every line ended the editor"
+printf 'one, two  threefour\n' | cmp - "$DIR/join.txt" \
+    || fail "a join over every line wrote other bytes"

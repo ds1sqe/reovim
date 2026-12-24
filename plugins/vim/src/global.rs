@@ -85,6 +85,7 @@ impl Vim {
         };
         let command = String::from(command);
         let range = (range.0, range.1.min(self.line_count() - 1));
+        let ended = self.ended_text(&pattern);
         self.begin_choice(Choice {
             pattern,
             source,
@@ -93,6 +94,7 @@ impl Vim {
             range,
             first: range.0,
             lines: VecDeque::new(),
+            ended,
         });
         true
     }
