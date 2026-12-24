@@ -591,7 +591,9 @@ fn since(k: &Kernel, caller: Caller, cursor: u64) -> Answer {
     let (events, cursor) = s.events.since(cursor, &s.watched(caller));
     if events.iter().any(|e| e.kind == Kind::Overflow) {
         let caller = caller.0;
-        s.say(WARN, || {
+        // No warning: the caller is told and reads again. It is the first
+        // answer of a new Client, and of a Driver asked after a long rest.
+        s.say(NOTICE, || {
             alloc::format!("overflow caller={caller} cursor={cursor}")
         });
     }

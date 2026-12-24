@@ -95,11 +95,14 @@ fn every_level_the_kernel_writes_has_its_source() {
     kernel.caller_end(caller);
 
     let said = written(&kernel);
-    let at = |level: u8| said.iter().find(|e| e.1 == level).map(|e| &e.2);
-    assert_eq!(at(3).unwrap(), "load module=broken refused=NoSpace");
-    assert_eq!(at(6).unwrap(), "load module=broken");
-    assert!(at(4).unwrap().starts_with("overflow caller="), "{said:?}");
-    assert!(at(5).unwrap().starts_with("caller end caller="), "{said:?}");
+    let at =
+        |level: u8| said.iter().filter(move |e| e.1 == level).map(|e| &e.2);
+    assert_eq!(at(3).next().unwrap(), "load module=broken refused=NoSpace");
+    assert_eq!(at(6).next().unwrap(), "load module=broken");
+    let mut notices = at(5);
+    let mut notice = |line| notices.next().unwrap().starts_with(line);
+    assert!(notice("overflow caller="), "{said:?}");
+    assert!(notice("caller end caller="), "{said:?}");
     assert!(said.iter().all(|e| e.0 == "kernel"), "{said:?}");
 }
 

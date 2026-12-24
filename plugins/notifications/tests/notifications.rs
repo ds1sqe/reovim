@@ -10,7 +10,7 @@ use reovim_client_api::{NONE, window};
 use reovim_client_region::messages::Stream;
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::{
-    Booted, Calls, Driver, Error, Module, ModuleId, Rd, Reply, Rights,
+    Booted, Calls, Driver, Error, Kind, Module, ModuleId, Rd, Reply, Rights,
 };
 use reovim_rig::{Rig, Stub};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
@@ -596,4 +596,27 @@ fn a_new_client_has_no_line_from_before_it_came() {
         "/sys/log [warn] a module did not load\n\
          /sys/log [warn] while it starts\n/sys/log [warn] after\n"
     );
+}
+
+/// Reading again mends it, and a person can do nothing about it.
+#[test]
+fn a_caller_that_missed_events_is_logged_but_not_shown() {
+    let mut s = Scene::new("notification-overflow");
+    let ctx = s.host.own();
+    let limit = cell::resolve(&ctx, ROOT, "/sys/limit/watch_ring").unwrap();
+    ops::put(&ctx, limit, b"8".to_vec()).unwrap();
+    let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+    for _ in 0..20 {
+        ops::put(&ctx, log, b"<6>quiet".to_vec()).unwrap();
+    }
+    let missed = s.rig.client().since().unwrap();
+    assert!(missed.iter().any(|event| event.kind == Kind::Overflow));
+    let said = ops::bytes(&ctx, log).unwrap();
+    assert!(String::from_utf8_lossy(&said).contains("overflow caller="));
+    s.tui.tick().unwrap();
+    assert!(s.tui.frame(80, 24).unwrap().status.contains("steady"));
+    assert_eq!(s.history(), "");
+    ops::put(&ctx, log, b"<4>missing parser".to_vec()).unwrap();
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "missing parser");
 }
