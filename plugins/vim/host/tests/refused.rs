@@ -395,14 +395,15 @@ fn a_new_change_ends_the_way_on() {
 fn undo_and_redo_go_as_with_room() {
     let long = "q".repeat(40);
     let typed = [format!("i{long}<Esc>"), format!("jA{long}<Esc>")];
-    let keys = ["u", "<C-r>", "u", "<C-r>", "gg", "G$", &typed[0], &typed[1]];
+    let keys =
+        ["u", "<C-r>", "u", "<C-r>", "gg", "G$", "guu", &typed[0], &typed[1]];
     for seed in 1_u32..=8 {
         let (mut full, mut room) = (Person::with(48), Person::with(1 << 20));
         full.keys("x");
         room.keys("x");
         let (mut random, mut trace) = (seed, String::new());
         let mut refused = 0;
-        for _ in 0..30 {
+        for _ in 0..60 {
             random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             let key = keys[(random >> 16) as usize % keys.len()];
             trace.push_str(&key[..key.len().min(5)]);
@@ -414,6 +415,31 @@ fn undo_and_redo_go_as_with_room() {
             refused += usize::from(full.said().contains("history full"));
         }
         assert!(refused > 3, "{seed} {trace}");
+    }
+}
+
+/// A command that found nothing to change is a step of its own, and its
+/// turn is where it was typed among the refused changes.
+#[test]
+fn a_step_without_a_change_waits_for_the_refused_ones_after_it() {
+    let text = "one two\n  three four\nfive\nsix seven\neight\n";
+    for (keys, steps) in [
+        ("pD", &["u", "u"][..]),
+        ("guu~", &["u", "u", "<C-r>", "<C-r>"]),
+        ("DguuG~", &["u", "u", "u", "<C-r>", "<C-r>", "<C-r>"]),
+        ("guuD~dd", &["u", "u", "u", "u", "<C-r>", "<C-r>", "<C-r>", "<C-r>"]),
+    ] {
+        let [mut full, mut room] =
+            [60, 1 << 20].map(|room| Person::over(room, text.as_bytes()));
+        full.keys(keys);
+        room.keys(keys);
+        assert!(full.said().contains(FULL), "{keys}: {}", full.said());
+        for (at, step) in steps.iter().enumerate() {
+            full.keys(step);
+            room.keys(step);
+            let shown = |it: &Person| (it.editor.text(), it.editor.position());
+            assert_eq!(shown(&full), shown(&room), "{keys} {step} {at}");
+        }
     }
 }
 

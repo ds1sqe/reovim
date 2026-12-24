@@ -181,14 +181,22 @@ impl Undone {
         &mut self,
         redo: bool,
     ) -> Option<(&(usize, usize), &mut Idle)> {
+        // Among the changes the draft keeps the order tells where a step
+        // is, as they have no numbers.
+        let kept = |undone| move |c: &Change| c.made == Made::Kept { undone };
+        let last = self.before.iter().rposition(kept(false));
+        let next = self.before.iter().position(kept(true));
+        let on = last.map_or(0, |at| at + 1)..next.unwrap_or(self.before.len());
         let at = self.at.map(Made::State);
         let here = |c: &&mut Change| {
-            matches!(c.made, Made::Here | Made::Sent) || Some(c.made) == at
+            matches!(c.made, Made::Here | Made::Sent)
+                || Some(c.made) == at
+                || last.is_some() && c.idle.is_some()
         };
         // A redo passes over what is not undone, but an undo stops there.
         let step =
             |c: &&mut Change| c.idle.map_or(!redo, |idle| idle.undone == redo);
-        let mut changes = self.before.iter_mut().filter(here);
+        let mut changes = self.before[on].iter_mut().filter(here);
         let next = if redo { changes.find(step) } else { changes.rfind(step) }?;
         next.idle.as_mut().map(|idle| (&next.cursor, idle))
     }
@@ -464,7 +472,7 @@ impl Vim {
 
     /// The undo (`back`) or redo under way went over a change the draft
     /// keeps, for the reload after it to place the cursor.
-    /// See [`Self::kept`] for an example.
+    /// See [`Self::unstored`] for an example.
     pub fn stepped_over(&mut self, back: bool) {
         let undone = &mut self.buffer_state.undone;
         let from = Made::Kept { undone: !back };
