@@ -301,6 +301,7 @@ fn forced_exit_does_not_wait_for_a_remote_flush_reply() {
     let mut links = Links::listen(&socket, None, &kernel)
         .unwrap_or_else(|error| panic!("{error}"));
     let (send, receive) = sync_channel(1);
+    let (open, opens) = sync_channel(0);
     let client = thread::spawn(move || {
         let client =
             crate::remote::Remote::client(&socket, b"quit".to_vec(), None)
@@ -313,6 +314,7 @@ fn forced_exit_does_not_wait_for_a_remote_flush_reply() {
         let pointer =
             ops::lookup(&host.own(), tui.over().unwrap(), "over").unwrap();
         let over = decode(&ops::bytes(&host.own(), pointer).unwrap()).unwrap();
+        open.send(()).unwrap();
         let _frame = host.wire().frame_scope();
         typed(&mut tui, "A first<Esc>");
         let end = Instant::now() + Duration::from_secs(10);
@@ -329,6 +331,12 @@ fn forced_exit_does_not_wait_for_a_remote_flush_reply() {
         );
         over
     });
+    // Opening is not a part of the wait for the flush. The editor types only
+    // once its word is taken here, so no flush is served before that.
+    while opens.try_recv().is_err() {
+        assert!(!client.is_finished(), "editor did not open");
+        links.step(&kernel, Some(Duration::from_millis(1)));
+    }
     let (_held, _) = committed(&mut links, &kernel);
     send.send(()).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
