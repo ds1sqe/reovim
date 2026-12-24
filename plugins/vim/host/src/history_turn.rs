@@ -7,6 +7,13 @@ use reovim_text_api::history;
 
 /// What the row says while keys wait, before how many.
 const WAITING: &str = "waiting for write";
+/// The levels of an error and of a warning among the messages.
+const ERROR: u8 = 3;
+const WARNING: u8 = 4;
+
+/// While the model waits: the level and text of the message whose row its
+/// word took.
+pub type Held = (u8, String);
 
 enum Stage {
     Submit,
@@ -68,27 +75,45 @@ impl Editor {
         let status = reovim_client_api::draft::Call(&mut ctx, self.handle()?)
             .status()?;
         if status.held {
-            self.model_held.set(true);
             self.draining.set(true);
-            self.history_waiting();
+            self.model_waits();
             // What the server made of an edit is taken over here.
             self.sync(ctx)?;
             return Ok(true);
         }
-        if !self.model_held.replace(false) {
+        let Some((level, said)) = self.model_held.take() else {
             return Ok(false);
-        }
+        };
         if self.refused_later(ctx)? {
             return Ok(false);
         }
         self.reloaded(ctx)?;
         if status.error == STALE {
             self.warn_stale(ctx, None)?;
-        } else {
+        } else if !self.message().starts_with(WAITING) {
+            // It came meanwhile, and stays.
+        } else if said.is_empty() {
             self.waits_no_more(ctx)?;
+        } else {
+            match level {
+                ERROR => self.said_again(&said),
+                WARNING => self.vim.borrow_mut().warn(&said),
+                _ => self.says(&said),
+            }
         }
         self.publish_message(ctx)?;
         Ok(false)
+    }
+
+    /// Say that the model waits. A message that came meanwhile stays.
+    fn model_waits(&self) {
+        let first = self.model_held.borrow().is_none();
+        if first {
+            self.model_held.replace(Some(self.before_waiting()));
+        }
+        if first || self.message().starts_with(WAITING) {
+            self.history_waiting();
+        }
     }
 
     pub(super) fn start_history(
@@ -105,11 +130,7 @@ impl Editor {
             from: self.head(ctx)?,
             stage: Stage::Submit,
             deferred: false,
-            // Its own word is no message to come back to.
-            said: match self.message() {
-                waits if waits.starts_with(WAITING) => String::new(),
-                said => said,
-            },
+            said: self.before_waiting().1,
         }));
         self.poll_history(ctx).map(|_| ())
     }
@@ -192,6 +213,15 @@ impl Editor {
         self.fails(said);
         // It rang when it was refused: no later key is dropped.
         self.vim.borrow_mut().rung();
+    }
+
+    /// The level and text to come back to after a wait. The word of
+    /// another wait is none.
+    fn before_waiting(&self) -> (u8, String) {
+        let vim = self.vim.borrow();
+        let (_, level, said) = vim.notice();
+        let said = if said.starts_with(WAITING) { "" } else { said };
+        (level, said.into())
     }
 
     /// Take back what [`Self::history_waiting`] said.

@@ -2,9 +2,12 @@
 
 mod common;
 
+use std::{cell::Cell, rc::Rc};
+
 use common::one;
+use reovim_client::{Clip, jobs::Work};
 use reovim_client_api::{Key, draft};
-use reovim_kernel_interface::{Calls, Rights};
+use reovim_kernel_interface::{Calls, Error, Op, Reply, Rights};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened, typed};
 use reovim_sdk::{cell, ops, walk::ROOT};
@@ -890,4 +893,86 @@ fn a_refused_block_insert_leaves_no_letter_typed_before_an_arrow() {
         assert_eq!(editor.message(), "E: the change is over 15 MiB");
         assert!(editor.text() == old, "{letters}: {:.12}", editor.text());
     }
+}
+
+/// A clipboard tool that fails once the wait has begun.
+struct Fails(Rc<Cell<bool>>);
+
+impl Work for Fails {
+    fn poll(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        self.0.get().then_some(Err(Error::Denied))
+    }
+}
+/// Another caller in this Client undoes the draft while `A after` is on its
+/// way to the server. What the row says at first, during it and at the end.
+fn waits_for_another(name: &str, keys: &str) -> [String; 3] {
+    let rig = Rig::new(name);
+    rig.file("file", b"before\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let fails = Rc::new(Cell::new(false));
+    let tool = fails.clone();
+    let clip = Clip::background(Box::new(move |_, _| {
+        Ok(Box::new(Fails(tool.clone())))
+    }));
+    let table = one(editor.clone());
+    let mut tui = opened(&host, table, clip, "", Some("file"), None).unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "A after<Esc>");
+    typed(&mut tui, keys);
+    let first = editor.message();
+    let own = host.own();
+    let rights = Rights::READ.union(Rights::WRITE);
+    let h = own.open(tui.over().unwrap(), rights).unwrap();
+    let api = history::hash();
+    let undo = Op::Call { h, api, method: 2, input: Vec::new() };
+    let Reply::Pending(token) = own.submit(undo) else { panic!("undone") };
+    tui.tick().unwrap();
+    assert_eq!(editor.message(), "waiting for write");
+    fails.set(true);
+    let turn = |tui: &mut reovim_client_tui::Tui| {
+        host.poll_owned();
+        host.serve();
+        tui.tick().unwrap();
+        tui.frame(80, 24).unwrap();
+    };
+    for _ in 0..8 {
+        turn(&mut tui);
+    }
+    let during = editor.message();
+    rig.hold_flush(false);
+    for _ in 0..4096 {
+        turn(&mut tui);
+        let _ = own.submit(Op::Ask { token });
+        if !editor.waiting() {
+            break;
+        }
+    }
+    assert!(!editor.waiting());
+    assert_eq!(editor.text(), "before\n");
+    [first, during, editor.message()]
+}
+
+#[test]
+fn a_wait_gives_the_row_back_to_the_message_that_stood_there() {
+    for (at, keys, said) in [
+        (0, ":%s/nosuch/x/<CR>", "E486: Pattern not found: nosuch"),
+        (1, ":set tabstop?<CR>", "tabstop: 8"),
+        (2, "", ""),
+    ] {
+        let name = format!("history-row-back-{at}");
+        let [first, during, last] = waits_for_another(&name, keys);
+        assert_eq!(first, said);
+        assert_eq!(during, "waiting for write", "{said}");
+        assert_eq!(last, said);
+    }
+}
+
+#[test]
+fn a_message_that_comes_during_a_wait_stays() {
+    let [_, during, last] = waits_for_another("history-row-new", "\"+yy");
+    assert_eq!(during, "clipboard: the tool failed");
+    assert_eq!(last, during);
 }

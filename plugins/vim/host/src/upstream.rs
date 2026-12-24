@@ -107,7 +107,7 @@ impl Editor {
         !open
             && self.queue.borrow().is_empty()
             && self.writing.borrow().is_none()
-            && !self.model_held.get()
+            && self.model_held.borrow().is_none()
             && self.nothing_waits()
     }
 

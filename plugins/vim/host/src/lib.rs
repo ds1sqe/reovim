@@ -389,7 +389,7 @@ pub struct Editor {
     kept: Cell<Option<(Rd, u64)>>,
     history: RefCell<Option<history_turn::History>>,
     draining: Cell<bool>,
-    model_held: Cell<bool>,
+    model_held: RefCell<Option<history_turn::Held>>,
     /// A quit that waits for the saves of other Clients.
     leaving: Cell<Option<Quit>>,
     save_state: RefCell<reovim_client_api::saving::State>,
@@ -1091,7 +1091,7 @@ impl Module for Editor {
         self.clipboard_read.borrow_mut().take();
         self.clipboard_writes.borrow_mut().clear();
         self.history.borrow_mut().take();
-        self.model_held.set(false);
+        self.model_held.take();
         self.leaving.set(None);
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
@@ -1422,7 +1422,7 @@ impl Editor {
         // typed just before it goes down at the landing.
         self.refused_behind(ctx)?;
         let state = self.vim.borrow().state();
-        if self.between_edits(ctx)? && !self.model_held.get() {
+        if self.between_edits(ctx)? && self.model_held.borrow().is_none() {
             self.frame_flush(ctx)?;
         }
         self.follow(ctx)?;
@@ -1637,7 +1637,7 @@ impl Editor {
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         if self.stay()?.asked.get()
             || self.history.borrow().is_some()
-            || self.model_held.get()
+            || self.model_held.borrow().is_some()
             || self.save_waiting()
         {
             return Ok(false);
