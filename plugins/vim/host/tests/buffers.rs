@@ -271,13 +271,13 @@ fn bd_of_an_unsaved_buffer_is_e89_and_bang_closes_it() {
     s.go("x:bd<CR>");
     assert_eq!(
         said(&mut s.tui),
-        "E89: No write since last change for buffer 0 \
+        "E89: No write since last change for buffer \"a\" \
              (add ! to override)"
     );
     s.go(":e b<CR>:bd 0<CR>");
     assert_eq!(
         said(&mut s.tui),
-        "E89: No write since last change for buffer 0 \
+        "E89: No write since last change for buffer \"a\" \
              (add ! to override)"
     );
     s.go(":bd! 0<CR>");
@@ -355,7 +355,7 @@ fn bd_bang_of_a_stale_draft_closes_it() {
     s.go(":bd<CR>");
     assert_eq!(
         said(&mut s.tui),
-        "E89: No write since last change for buffer 0 \
+        "E89: No write since last change for buffer \"a\" \
              (add ! to override)"
     );
     s.go(":bd!<CR>");
@@ -421,7 +421,8 @@ fn missing_edit_refuses_mirror_escape_alias_and_file_as_parent() {
 
 #[test]
 fn bd_closes_current_unnamed_and_named_missing_drafts() {
-    for file in [None, Some("missing")] {
+    for (file, name) in [(None, "[No Name]"), (Some("missing"), "\"missing\"")]
+    {
         let mut s = Scene::new("buffers-close-source-less", file);
         let draft = s.draft("0");
         assert!(matches!(
@@ -431,8 +432,10 @@ fn bd_closes_current_unnamed_and_named_missing_drafts() {
         s.go("ix<Esc>:bd<CR>");
         assert_eq!(
             said(&mut s.tui),
-            "E89: No write since last change for buffer 0 \
-             (add ! to override)"
+            format!(
+                "E89: No write since last change for buffer {name} \
+                 (add ! to override)"
+            )
         );
         s.go(":bd!<CR>");
         s.tui.tick().unwrap();
@@ -470,12 +473,8 @@ fn write_all_saves_named_drafts_in_either_order_after_e141() {
             s.scratch();
         }
         s.go("ix<Esc>");
-        let bad = if named_first { "1" } else { "0" };
         assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
-        assert_eq!(
-            said(&mut s.tui),
-            format!("E141: No file name for buffer {bad}")
-        );
+        assert_eq!(said(&mut s.tui), "E141: No file name for this buffer");
         assert_eq!(s.rig.disk("a"), b"saved\n");
         assert_eq!(lines(&mut s.tui)[..1], ["x"]);
     }
@@ -550,8 +549,8 @@ fn write_all_reports_another_stale_draft_and_continues() {
     let batch = reovim_rig::save_state(&s.host).unwrap();
     assert_eq!(batch.sequence, sequence + 1);
     assert_eq!(batch.phase, "failed");
-    let warning = "W12: buffer 1 changed in another Client. :w! keeps mine, \
-                   :e! takes theirs";
+    let warning = "W12: changed in another Client. :w! keeps mine, \
+                   :e! takes theirs: \"b\"";
     assert_eq!(said(&mut s.tui), warning);
     s.go(":wa<CR>");
     assert_eq!(said(&mut s.tui), warning);

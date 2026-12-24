@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::stop::{self, text_now};
 use super::{Calls, Editor, Error, Rd};
-use crate::{draft_source, named};
+use crate::draft_source;
 
 /// Carries the last reported refusal through later successful writes.
 pub(super) struct Batch {
@@ -110,10 +110,7 @@ impl Editor {
             return self.start_other(ctx, draft, bang);
         }
         if self.unnamed()? {
-            self.fails(&format!(
-                "E141: No file name for buffer {}",
-                named(ctx, draft)?
-            ));
+            self.fails("E141: No file name for this buffer");
             return Ok(false);
         }
         self.start_write(ctx, bang)

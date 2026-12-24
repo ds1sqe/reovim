@@ -194,6 +194,8 @@ fn a_view_behind_with_an_edit_keeps_its_last_window() {
         scene.go(keys);
         let said = scene.editor.message();
         assert!(said.starts_with(['W', 'E']), "{layout}{keys}: {said}");
+        let elsewhere = keys.ends_with("only<CR>");
+        assert_eq!(said.ends_with(": \"f\""), elsewhere, "{said}");
         let after = lines(&mut scene.tui);
         let rows = after.len() - 1;
         assert_eq!(after[..rows], shown[..rows], "{layout}{keys}: {said}");

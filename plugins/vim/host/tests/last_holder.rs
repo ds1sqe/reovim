@@ -171,7 +171,7 @@ fn a_write_says_that_it_saved_text_of_another_client() {
 #[test]
 fn a_closed_file_is_asked_for_where_nobody_else_holds_it() {
     let refused = "E89: No write since last change by another Client for \
-                   buffer 0 (add ! to override)";
+                   buffer \"a\" (add ! to override)";
     for gone in [false, true] {
         let rig = Rig::new("holder-bd");
         let (mut vi, _peer) = two(&rig, true, false);

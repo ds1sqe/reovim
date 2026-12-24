@@ -10,7 +10,7 @@ use reovim_text_api::{history, open};
 
 use super::{
     Calls, Editor, Error, Handle, NONE, Quit, Rd, Rights, as_given,
-    draft_source, named, saves,
+    draft_source, saves,
 };
 
 /// Whether this Client made edits the source of `draft` has not.
@@ -346,7 +346,7 @@ impl Editor {
         self.fails(&format!(
             "E89: No write since last change{whose} for buffer {} \
              (add ! to override)",
-            named(ctx, draft)?
+            self.short_name(ctx, draft)
         ));
         Ok(true)
     }

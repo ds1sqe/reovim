@@ -303,7 +303,13 @@ fn a_scratch_notebook_returns_with_its_text_and_save_guard() {
     let transcript = cell::resolve(&ctx, ROOT, "/self/dev/buffers/2").unwrap();
     enter(&mut tui, "x");
     assert!(editor.text().contains("fipe> x\n9\n"));
-    typed(&mut tui, "<Esc>:bd<CR>");
+    typed(&mut tui, "<Esc>:bd 1<CR>");
+    assert_eq!(
+        said(&mut tui),
+        "E89: No write since last change for buffer \"missing\" \
+         (add ! to override)"
+    );
+    typed(&mut tui, ":bd<CR>");
     assert_eq!(tui.over(), Some(source));
     assert_eq!(editor.text(), "x = 9");
     assert!(ops::info(&ctx, transcript).is_err());
@@ -321,7 +327,10 @@ fn quitting_a_repl_preserves_an_unsaved_scratch_notebook() {
     let step = typed(&mut tui, "<Esc>:q<CR>");
     assert_ne!(step, reovim_client_tui::Step::Quit(0));
     assert_eq!(editor.text(), "x = 9");
-    assert!(said(&mut tui).contains("E162"));
+    assert_eq!(
+        said(&mut tui),
+        "E162: No write since last change for buffer \"missing\""
+    );
     assert!(cell::resolve(&host.own(), ROOT, "/self/dev/buffers/2").is_err());
 }
 

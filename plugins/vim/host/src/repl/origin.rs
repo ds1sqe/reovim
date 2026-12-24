@@ -68,9 +68,9 @@ impl Editor {
         if !self.unsaved_here(ctx, binding.rd)? {
             return Ok(false);
         }
-        let number = ops::info(ctx, binding.rd)?.name.ok_or(Error::Invalid)?;
+        let name = self.file_name(ctx, binding.rd);
         let message =
-            format!("E162: No write since last change for buffer \"{number}\"");
+            format!("E162: No write since last change for buffer {name}");
         self.fails(&message);
         if follow && self.return_to_binding(ctx, &binding)? {
             self.greeting.replace(Some(message));
@@ -92,8 +92,10 @@ impl Editor {
             return Ok(false);
         }
         if !bang && self.unsaved_here(ctx, binding.rd)? {
+            let name = self.short_name(ctx, binding.rd);
             self.fails(&format!(
-                "E89: No write since last change for buffer {number} ",
+                "E89: No write since last change for buffer {name} \
+                 (add ! to override)",
             ));
             return Ok(true);
         }

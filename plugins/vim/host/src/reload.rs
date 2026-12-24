@@ -253,7 +253,7 @@ impl Editor {
             let name = self.draft_path(ctx, rd, source)?.unwrap_or_default();
             format!("W12: \"{name}\" changed in another Client, mine kept")
         } else {
-            self.stale_warning(ctx, rd, "", true)?
+            self.stale_warning(ctx, rd, true)?
         };
         if matches!(place, Place::Active) {
             self.publish_notice(ctx, 3, &warning)?;
@@ -327,7 +327,6 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         draft: Rd,
-        subject: &str,
         here: bool,
     ) -> Result<String, Error> {
         if self.lost(ctx, draft)? {
@@ -343,7 +342,12 @@ impl Editor {
             Some(_) => ":e! takes theirs",
             None => super::saves::advice(ctx, draft)?,
         };
-        Ok(format!("W12: {subject}changed in another Client. {advice}"))
+        let name = if here {
+            String::new()
+        } else {
+            format!(": {}", self.file_name(ctx, draft))
+        };
+        Ok(format!("W12: changed in another Client. {advice}{name}"))
     }
 
     pub(super) fn edit_current(
@@ -536,15 +540,15 @@ impl Editor {
     pub(super) fn warn_stale(
         &self,
         ctx: &dyn Calls,
-        numbered: Option<Rd>,
+        other: Option<Rd>,
     ) -> Result<(), Error> {
         let closing = self.unwritten.borrow_mut().closing.take();
         let current = self.stay()?.draft;
         let closing = closing.filter(|draft| *draft != current);
-        let numbered = numbered.or(closing);
-        let line = self.stale_line(ctx, numbered)?;
+        let other = other.or(closing);
+        let line = self.stale_line(ctx, other)?;
         self.fails(&line);
-        if numbered.is_none() {
+        if other.is_none() {
             self.stay()?.warned.set(true);
         }
         Ok(())
@@ -553,15 +557,11 @@ impl Editor {
     pub(super) fn stale_line(
         &self,
         ctx: &dyn Calls,
-        numbered: Option<Rd>,
+        other: Option<Rd>,
     ) -> Result<String, Error> {
-        let subject = match numbered {
-            Some(rd) => format!("buffer {} ", super::named(ctx, rd)?),
-            None => String::new(),
-        };
         let shown = self.stay()?.draft;
-        let draft = numbered.unwrap_or(shown);
-        self.stale_warning(ctx, draft, &subject, draft == shown)
+        let draft = other.unwrap_or(shown);
+        self.stale_warning(ctx, draft, draft == shown)
     }
 
     /// [`source_lost`] for the file of `draft`, or below its view.

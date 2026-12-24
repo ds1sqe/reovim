@@ -520,6 +520,11 @@ impl Editor {
         quoted(name.as_deref())
     }
 
+    /// [`Self::file_name`] for a row that says more after it.
+    pub(crate) fn short_name(&self, ctx: &dyn Calls, draft: Rd) -> String {
+        cut(&self.file_name(ctx, draft))
+    }
+
     /// Whether a save runs that nobody has stopped waiting for. A typed
     /// Ctrl-C must then reach the editor past any number of keys.
     ///
