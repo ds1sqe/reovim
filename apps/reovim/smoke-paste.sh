@@ -106,4 +106,6 @@ shown cli 'yEND'
 keys cli '"' Enter
 keys cli '"ok"' Enter
 shown cli '^ok *$'
-"${TMUX[@]}" kill-session -t cli
+keys cli C-d
+keys cli ':qa!' Enter
+ended cli

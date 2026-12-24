@@ -225,6 +225,8 @@ keys mine : 'e b.txt' Enter
 shown mine '^other file'
 keys theirs ggA ' DRAFT' Escape
 shown theirs 'THEIRS DRAFT'
+# The text is on their screen alone until the insert ends.
+vanished theirs '-- INSERT --' 'the insert did not end'
 keys mine C-^
 shown mine '^shared start THEIRS DRAFT *$'
 shown mine '\[+\]' bottom
