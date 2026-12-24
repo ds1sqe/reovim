@@ -1446,8 +1446,7 @@ fn want_of(ctx: &dyn Calls, target: Rd) -> Result<Want<'static>, Error> {
     if target == NONE {
         return Ok(Want::Cell);
     }
-    let flags = ops::info(ctx, target)?.flags;
-    if flags.contains(Flags::CONTAINER) {
+    if reovim_text_api::lists(ctx, target)? {
         return Ok(Want::Container);
     }
     Ok(Want::Cell)

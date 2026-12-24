@@ -232,7 +232,7 @@ impl Editor {
     ) -> Result<(), Error> {
         if origin.is_some()
             && self.serves_directories()
-            && ops::info(ctx, rd)?.flags.contains(crate::Flags::CONTAINER)
+            && crate::buffer_list::lists(ctx, rd)?
         {
             return self.opening(ctx, rd, false, locator);
         }
@@ -251,8 +251,7 @@ impl Editor {
         let Some(origin) = origin else { return Ok(true) };
         let stay =
             self.stays.borrow().get(&origin).cloned().ok_or(Error::Gone)?;
-        let file = rd == crate::NONE
-            || !ops::info(ctx, rd)?.flags.contains(crate::Flags::CONTAINER);
+        let file = rd == crate::NONE || !crate::buffer_list::lists(ctx, rd)?;
         if self.vim.borrow().window_source(origin)? != Some(rd)
             && !self.can_leave_for(ctx, &stay, file, "", false)?
         {

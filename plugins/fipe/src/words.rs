@@ -279,13 +279,24 @@ fn absent(ctx: &dyn Calls, from: Rd, path: &str) -> bool {
     }
 }
 
-/// Whether `rd` is a file that is no longer on disk; its name stays known.
+/// Whether `rd` is a file or a directory that is no longer on disk; its
+/// name stays known. `inspect` makes a directory a file when a file stands
+/// there now, and these words change nothing: a directory is read instead,
+/// which is refused in another way while anything is there.
 fn deleted(ctx: &dyn Calls, rd: Rd) -> bool {
-    ops::method(ctx, rd, "inspect")
-        .and_then(|(api, inspect)| {
-            ops::call(ctx, rd, api, &inspect, Vec::new())
-        })
-        .is_err_and(|error| error == Error::Gone)
+    let Ok((api, inspect)) = ops::method(ctx, rd, "inspect") else {
+        return false;
+    };
+    let container = ops::info(ctx, rd)
+        .is_ok_and(|info| info.flags.contains(Flags::CONTAINER));
+    if !container {
+        let answer = ops::call(ctx, rd, api, &inspect, Vec::new());
+        return answer == Err(Error::Gone);
+    }
+    let Ok(h) = ctx.open(rd, Rights::READ) else { return false };
+    let read = ops::read(ctx, h, 0, 1);
+    ops::shut(ctx, &[h]);
+    read == Err(Error::Gone)
 }
 
 /// What `cat` answers at most, in bytes.

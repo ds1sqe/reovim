@@ -181,7 +181,9 @@ impl Editor {
         let listing = self.check_listing(ctx);
         let mut report = Report::default();
         for item in self.listed(ctx)? {
-            report.record(&item.path, self.check_file(ctx, item.draft));
+            let checked = self.check_file(ctx, item.draft);
+            let directory = checked != Ok(false) && replaced(ctx, item.source)?;
+            report.record(&item.path, checked, directory);
         }
         let message = report.warning.unwrap_or(report.message);
         match listing? {
@@ -199,6 +201,7 @@ impl Editor {
         let Some(source) = draft_source(ctx, rd)? else { return Ok(()) };
         match self.with_room(ctx, source, || self.check_file(ctx, rd)) {
             Ok(_) | Err(Error::Stale | Error::Gone | Error::Denied) => Ok(()),
+            Err(_) if draft_replaced(ctx, rd)? => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -270,16 +273,22 @@ impl Editor {
         source: Option<Rd>,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
-        match result {
-            Err(error) if source_error(error).is_some() => {
-                let name = self
-                    .where_source(ctx, true, source, None)?
-                    .unwrap_or_default();
-                self.fails(&file_failure(&name, error));
-                Ok(())
-            }
-            result => result,
+        let Err(error) = result else { return Ok(()) };
+        if let Some(source) = source
+            && replaced(ctx, source)?
+        {
+            let name = self.where_source(ctx, true, Some(source), None)?;
+            let name = name.unwrap_or_default();
+            self.fails(&format!("E502: \"{name}\" is a directory"));
+            return Ok(());
         }
+        if source_error(error).is_none() {
+            return Err(error);
+        }
+        let name =
+            self.where_source(ctx, true, source, None)?.unwrap_or_default();
+        self.fails(&file_failure(&name, error));
+        Ok(())
     }
 
     fn edit_refused(
@@ -425,6 +434,15 @@ impl Editor {
     }
 }
 
+/// Whether a directory is in the place of the file a Buffer is over.
+fn replaced(ctx: &dyn Calls, source: Rd) -> Result<bool, Error> {
+    Ok(reovim_text_api::directory(ctx, source)? == Some(true))
+}
+
+fn draft_replaced(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    super::draft_source(ctx, draft)?.map_or(Ok(false), |rd| replaced(ctx, rd))
+}
+
 /// Whether the Buffer has gone on from the head this draft holds.
 fn behind(mut ctx: &dyn Calls, draft: Rd, h: Handle) -> Result<bool, Error> {
     let pointer = ops::lookup(ctx, draft, "over")?;
@@ -506,8 +524,17 @@ struct Report {
 }
 
 impl Report {
-    fn record(&mut self, path: &str, result: Result<bool, Error>) {
+    /// `directory`: one is in the place of the file now.
+    fn record(
+        &mut self,
+        path: &str,
+        result: Result<bool, Error>,
+        directory: bool,
+    ) {
         match result {
+            _ if directory => {
+                self.warning = Some(format!("\"{path}\" is a directory now"));
+            }
             Ok(false) => (),
             Ok(true) => {
                 self.message = format!("\"{path}\" changed on disk, reloaded");

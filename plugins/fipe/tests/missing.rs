@@ -119,3 +119,60 @@ fn what_is_there_or_cannot_be_known_is_not_called_missing() {
         assert!(fault.ends_with(": Invalid"), "{line}: {fault}");
     }
 }
+
+/// A name that is a file and a directory by turns, each made by another
+/// program: a failed command must not decide what it is from then on.
+#[test]
+fn a_name_that_changes_its_kind_is_what_stands_there() {
+    let rig = Rig::new("fipe-kinds");
+    let host = rig.utilities();
+    let ctx = host.own();
+    let (dir, file) = (rig.dir().join("d"), rig.dir().join("f"));
+    let shown = |text: &str| {
+        let result = bins::line(&ctx, "/self/term", text).unwrap();
+        assert_eq!(result.tier, 0, "{text}: {result:?}");
+        String::from_utf8(result.output).unwrap()
+    };
+    let names = |text: &str| {
+        shown(text).split_whitespace().map(String::from).collect::<Vec<_>>()
+    };
+    std::fs::create_dir(&dir).unwrap();
+    rig.file("d/x", b"x\n");
+    rig.file("f", b"first\n");
+    assert_eq!(names("ls [\"/module/fs/root/d\"]"), ["x"]);
+    assert_eq!(names("ls [\"/module/fs/root/f\"]"), ["f"]);
+    // The Kernel asks for the names of this file, and only once.
+    let below = said(&ctx, "cat [\"/module/fs/root/f/below\"]");
+    assert!(below.ends_with("f/below is missing"), "{below}");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    let gone = said(&ctx, "cat [\"/module/fs/root/d\"]");
+    assert!(gone.ends_with("root/d is missing"), "{gone}");
+    rig.file("d", b"a file\n");
+    said(&ctx, "cat [\"/module/fs/root/d\", \"/module/fs/root/no\"]");
+    said(&ctx, "stat \"/module/fs/root/d/no\"");
+    assert_eq!(shown("cat [\"/module/fs/root/d\"]"), "a file\n");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    rig.file("d/z", b"zed\n");
+    said(&ctx, "cat [\"/module/fs/root/d\"]");
+    assert_eq!(shown("cat [\"/module/fs/root/d/z\"]"), "zed\n");
+    assert!(!names("ls [\"/module/fs/root/d\"]").contains(&"d".into()));
+    shown("put \"/module/fs/root/d/made\" \"1\"");
+    assert_eq!(rig.disk("d/made"), b"1");
+    shown("cd \"/module/fs/root/d\"");
+    shown("cd \"/\"");
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rig.file("f/y", b"why\n");
+    said(&ctx, "cat [\"/module/fs/root/f\"]");
+    assert_eq!(names("ls [\"/module/fs/root/f\"]"), ["y"]);
+    assert_eq!(shown("cat [\"/module/fs/root/f/y\"]"), "why\n");
+    std::fs::remove_dir_all(&file).unwrap();
+    rig.file("f", b"again\n");
+    assert_eq!(shown("cat [\"/module/fs/root/f\"]"), "again\n");
+    shown("put \"/module/fs/root/f\" \"new\"");
+    assert_eq!(rig.disk("f"), b"new");
+    assert_eq!(names("ls [\"/module/fs/root/f\"]"), ["f"]);
+}

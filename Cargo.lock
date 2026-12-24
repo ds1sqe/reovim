@@ -782,6 +782,7 @@ dependencies = [
  "reovim-module-elf",
  "reovim-module-hex",
  "reovim-module-search",
+ "reovim-module-text",
  "reovim-plugin-bufferline",
  "reovim-plugin-cli",
  "reovim-plugin-diagnostics",
@@ -879,6 +880,7 @@ name = "reovim-text-api"
 version = "0.16.0-dev"
 dependencies = [
  "reovim-fs-api",
+ "reovim-kernel-interface",
  "reovim-sdk",
 ]
 

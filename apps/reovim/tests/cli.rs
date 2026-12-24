@@ -187,6 +187,10 @@ fn a_line_says_what_it_could_not_do_and_help_needs_no_server() {
         text.contains("help typed at it lists every name PATH holds"),
         "{text}"
     );
+    assert!(
+        text.contains("a directory as it was when the server first listed it"),
+        "{text}"
+    );
     let missing = cli(&["cat", "/"]);
     assert_eq!(missing.status.code(), Some(1));
     assert_eq!(
@@ -483,6 +487,15 @@ fn a_raw_file_keeps_every_byte() {
     assert_eq!(raw(&["cat", "-raw", &of("every")]), every);
     let line = format!("[\"{}\"] | cat -raw", of("painted"));
     assert_eq!(raw(&["-c", &line]), painted);
+    let groups = [
+        "(cat -raw \"{}\")",
+        "(()\n([\"{}\"] | cat -raw))",
+        "{ cat -raw \"{}\" }",
+    ];
+    for line in groups {
+        let line = line.replace("{}", &of("painted"));
+        assert_eq!(raw(&["-c", &line]), painted, "{line}");
+    }
     let plain = raw(&["cat", &of("painted")]);
     assert_eq!(plain, b"red\r\n\0end");
     // Only the line that is raw keeps them.

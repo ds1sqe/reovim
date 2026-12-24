@@ -33,14 +33,11 @@ pub struct Reader<'a> {
 impl Api for Reader<'_> {
     fn version(&self, ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         let (path, _) = self.fs.path(rd)?;
-        match self.fs.observe(ctx, rd, &path)? {
-            (Observation::Present(stat), v)
-                if stat.kind == reovim_host::Kind::Dir =>
-            {
-                Ok(v)
-            }
-            _ => Err(Error::Gone),
+        let (now, version) = self.fs.observe(ctx, rd, &path)?;
+        if now != Observation::Missing {
+            self.fs.refresh_kind(ctx, rd, &path, now.directory())?;
         }
+        now.directory().then_some(version).ok_or(Error::Gone)
     }
 
     fn first(&self, ctx: &dyn Calls, rd: Rd) -> Result<Page, Error> {

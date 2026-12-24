@@ -30,7 +30,7 @@ use reovim_kernel_interface::{
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
 pub use reovim_text_api::{
-    bytes, history, leaving, open, publish, refresh, text,
+    bytes, history, leaving, open, publish, refresh, text, unsaved,
 };
 
 use states::History;
@@ -548,6 +548,9 @@ impl Text {
             a if a == leaving => {
                 leaving::dispatch(self, ctx, rd, number, input)
             }
+            a if a == unsaved::hash() => {
+                unsaved::dispatch(self, ctx, rd, number, input)
+            }
             a if a == text => text::dispatch(self, ctx, rd, number, input),
             a if a == history => {
                 history::dispatch(self, ctx, rd, number, input)
@@ -571,6 +574,16 @@ impl open::Api for Text {
 
     fn new(&self, ctx: &dyn Calls, _: Rd) -> Result<Rd, Error> {
         self.unnamed(ctx)
+    }
+}
+
+impl unsaved::Api for Text {
+    fn over(&self, _: &dyn Calls, _: Rd, source: Rd) -> Result<bool, Error> {
+        let state = self.state.borrow();
+        let buffer = state.opened.get(&source);
+        let node = buffer.and_then(|rd| state.nodes.get(rd));
+        Ok(matches!(node, Some(Node::Buffer { history, .. })
+            if history.head() != history.published_revision()))
     }
 }
 
@@ -675,8 +688,8 @@ impl publish::Api for Text {
 impl Module for Text {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         self.state.borrow_mut().home = Some(home);
-        self.add(ctx, home, "open", OPEN, &self.decls[..2], Node::Open)
-            .map(|_| ())
+        let apis = [&self.decls[..2], &[unsaved::decl()]].concat();
+        self.add(ctx, home, "open", OPEN, &apis, Node::Open).map(|_| ())
     }
 }
 

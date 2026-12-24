@@ -390,18 +390,19 @@ impl Editor {
             return self.fresh_buffer(ctx, ask).map(Some);
         }
         if path == "#" {
-            return Ok(self.window_alternate(ask));
+            return self.window_alternate(ctx, ask);
         }
         let Some((target, locator)) = self.window_path(ctx, path)? else {
             return self.window_missing(ctx, path, ask);
         };
-        let info = ops::info(ctx, target)?;
-        if info.flags.contains(reovim_kernel_interface::Flags::CONTAINER)
-            && !info.apis.contains(&reovim_text_api::text::hash())
-        {
+        let apis = ops::info(ctx, target)?.apis;
+        let directory = !apis.contains(&reovim_text_api::text::hash())
+            && reovim_text_api::lists(ctx, target)?;
+        if directory && !crate::buffer_list::own_unsaved(ctx, target)? {
             self.fails(&alloc::format!("E17: \"{path}\" is a directory"));
             return Ok(None);
         }
+        ask.plugin = if directory { "vim".into() } else { ask.plugin };
         ask.target = target;
         ask.locator = locator.into();
         Ok(Some((ask, None)))
@@ -422,15 +423,19 @@ impl Editor {
 
     fn window_alternate(
         &self,
+        ctx: &dyn Calls,
         mut ask: crate::open::Ask,
-    ) -> Option<(crate::open::Ask, Option<Rd>)> {
+    ) -> Result<Option<(crate::open::Ask, Option<Rd>)>, Error> {
         let alternate = self.vim.borrow().alternate();
         let Some(target) = alternate else {
             self.fails("E23: No alternate file");
-            return None;
+            return Ok(None);
         };
+        let list = self.listed(ctx)?;
+        let item = list.iter().find(|item| item.source == target);
+        ask.plugin = crate::buffer_list::kept_plugin(ctx, item, None)?.into();
         ask.target = target;
-        Some((ask, None))
+        Ok(Some((ask, None)))
     }
 
     fn window_path<'a>(

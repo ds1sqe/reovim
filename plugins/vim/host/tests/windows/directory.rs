@@ -1,6 +1,7 @@
 //! Directory reply bounds through the real explorer and Vim host.
 
-use super::{Windows, common, read_current};
+use super::{Editor, Windows, common, read_current};
+use reovim_client::dev;
 use reovim_client_api::{directory, window};
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Module, ModuleId, Rd, Reply, Rights,
@@ -81,7 +82,7 @@ fn edit_refuses_excess_styles_and_keeps_the_file() {
     common::completed(&it.host, &mut tui, ":e dir<CR>");
     let frame = tui.frame(80, 23).unwrap();
     assert!(frame.lines.iter().any(|line| line.starts_with("note")));
-    common::completed(&it.host, &mut tui, "G<CR>");
+    common::completed(&it.host, &mut tui, "j<CR>");
     assert_eq!(it.editor.text(), "a small listing\n");
 }
 
@@ -537,6 +538,321 @@ fn retry_listing_gone() {
     assert_eq!(it.editor.text(), "../\nrestored\n");
     let row = tui.frame(80, 23).unwrap().status;
     assert!(!row.contains("Gone"), "{row}");
+}
+
+/// `a` holds unsaved text, `b` is shown, and another program has made
+/// `a` a directory.
+fn unsaved_over_a_directory(name: &str) -> (Windows, reovim_client_tui::Tui) {
+    let (it, mut tui) = Windows::with_tui(name);
+    common::completed(&it.host, &mut tui, "iX<Esc>:e b<CR>");
+    assert_eq!(it.editor.text(), "other\n");
+    let a = it.rig.dir().join("a");
+    std::fs::remove_file(&a).unwrap();
+    std::fs::create_dir(a).unwrap();
+    it.rig.file("a/y", b"why\n");
+    (it, tui)
+}
+
+const UNSAVED: &str = "Xalpha\nbeta\ngamma\ndelta\n";
+
+#[test]
+fn an_open_buffer_is_reached_while_a_directory_is_in_its_place() {
+    let ways = [
+        ":qa<CR>",
+        ":e a<CR>",
+        ":b 0<CR>",
+        ":bn<CR>",
+        ":bp<CR>",
+        "<C-^>",
+        ":split a<CR>",
+        ":wa<CR>:qa<CR>",
+        ":explore<CR>j<CR>",
+    ];
+    for (at, way) in ways.into_iter().enumerate() {
+        let name = format!("kind-open-{at}");
+        let (it, mut tui) = unsaved_over_a_directory(&name);
+        // A refused `:wa` drops what is typed before its answer.
+        for line in way.split_inclusive("<CR>") {
+            common::completed(&it.host, &mut tui, line);
+        }
+        let row = tui.frame(80, 23).unwrap().status;
+        assert_eq!(it.editor.text(), UNSAVED, "{way}: {row}");
+        common::completed(&it.host, &mut tui, ":w copy<CR>");
+        assert_eq!(it.rig.disk("copy"), UNSAVED.as_bytes(), "{way}");
+    }
+}
+
+#[test]
+fn an_open_buffer_is_reached_when_its_file_is_back() {
+    let (it, mut tui) = unsaved_over_a_directory("kind-back");
+    common::completed(&it.host, &mut tui, ":e a<CR>:e b<CR>");
+    std::fs::remove_dir_all(it.rig.dir().join("a")).unwrap();
+    it.rig.file("a", b"new\n");
+    common::completed(&it.host, &mut tui, ":e a<CR>");
+    assert_eq!(it.editor.text(), UNSAVED);
+}
+
+#[test]
+fn a_listed_directory_that_is_a_file_now_opens_as_one() {
+    let (it, mut tui) = Windows::with_tui("kind-listed");
+    common::completed(&it.host, &mut tui, ":e dir<CR>:e b<CR>");
+    std::fs::remove_dir(it.rig.dir().join("dir")).unwrap();
+    it.rig.file("dir", b"a file\n");
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    assert_eq!(it.editor.text(), "a file\n");
+}
+
+/// A Client of its own on the Server of `rig`, with `b` shown.
+fn client(
+    rig: &reovim_rig::Rig,
+) -> (Rc<reovim_client::Host>, Rc<Editor>, reovim_client_tui::Tui) {
+    let host = rig.utilities();
+    let provider = reovim_plugin_explorer::provider();
+    host.load("directories", provider.module, provider.drivers).unwrap();
+    let service =
+        cell::resolve(&host.own(), ROOT, "/self/directories/list").unwrap();
+    let editor = Editor::new();
+    editor.directory_provider(service, None);
+    let vim = editor.clone();
+    let table: dev::Table = Box::new(move |want| match want {
+        dev::Want::Container => {
+            Some(("explorer".into(), reovim_plugin_explorer::boot()))
+        }
+        _ => Some(("vim".into(), vim.booted())),
+    });
+    let root =
+        dev::boot(&host, table, dev::Clip::none(), "", Some("b"), None, "")
+            .unwrap();
+    let mini = reovim_plugin_minibuffer::boot();
+    host.load("minibuffer", mini.module, mini.drivers).unwrap();
+    let mut tui = reovim_client_tui::Tui::open(host.clone(), root).unwrap();
+    tui.frame(80, 23).unwrap();
+    (host, editor, tui)
+}
+
+/// Another Client has no draft of it, but the server holds the Buffer.
+#[test]
+fn another_client_reaches_the_buffer_over_a_directory() {
+    let (it, _tui) = unsaved_over_a_directory("kind-peer");
+    let (host, editor, mut tui) = client(&it.rig);
+    common::completed(&host, &mut tui, ":e a<CR>");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert_eq!(editor.text(), UNSAVED, "{row}");
+}
+
+/// The text module of a Server that lacks the call for unsaved text.
+struct Older(reovim_module_text::Text);
+
+impl Module for Older {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.0.start(ctx, home)
+    }
+}
+
+impl Driver for Older {
+    fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        Driver::open(&self.0, ctx, rd, rights)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        Driver::read(&self.0, ctx, h, at, len)
+    }
+
+    fn write(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        buf: &[u8],
+    ) -> Reply<usize> {
+        Driver::write(&self.0, ctx, h, at, buf)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: reovim_kernel_interface::Hash,
+        method: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        if api == reovim_module_text::unsaved::hash() {
+            return Reply::err(Error::Unsupported);
+        }
+        Driver::call(&self.0, ctx, h, api, method, input)
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        Driver::close(&self.0, ctx, h)
+    }
+}
+
+fn older(rig: &reovim_rig::Rig) {
+    rig.unload("text").unwrap();
+    let text = Rc::new(Older(reovim_module_text::Text::new()));
+    let drivers: Vec<Rc<dyn Driver>> = vec![text.clone()];
+    let booted = reovim_kernel_interface::Booted { module: text, drivers };
+    rig.load("text", booted).unwrap();
+}
+
+#[test]
+fn an_older_server_still_has_its_directories_listed() {
+    let rig = reovim_rig::Rig::new("kind-older");
+    rig.file("b", b"other\n");
+    std::fs::create_dir(rig.dir().join("dir")).unwrap();
+    rig.file("dir/y", b"why\n");
+    older(&rig);
+    for way in [":e dir<CR>", ":explore dir<CR>"] {
+        let (host, editor, mut tui) = client(&rig);
+        common::completed(&host, &mut tui, way);
+        let row = tui.frame(80, 23).unwrap().status;
+        assert_eq!(editor.text(), "../\ny\n", "{way}: {row}");
+    }
+}
+
+/// The ways to `a` where only this Client knows that its text is unsaved.
+const OWN: [&str; 5] = [
+    ":qa<CR>",
+    ":e a<CR>",
+    ":explore a<CR>",
+    ":explore<CR>j<CR>",
+    ":split a<CR>",
+];
+
+/// `way` leads from `b` to the unsaved text over a directory, which a write
+/// under another name saves.
+fn reaches(
+    rig: &reovim_rig::Rig,
+    (host, editor, tui): &mut (
+        Rc<reovim_client::Host>,
+        Rc<Editor>,
+        reovim_client_tui::Tui,
+    ),
+    way: &str,
+) {
+    assert_eq!(editor.text(), "other\n");
+    let a = rig.dir().join("a");
+    std::fs::remove_file(&a).unwrap();
+    std::fs::create_dir(a).unwrap();
+    rig.file("a/y", b"why\n");
+    let source = cell::resolve(&host.own(), ROOT, "/module/fs/root/a").unwrap();
+    assert!(reovim_text_api::lists(&host.own(), source).unwrap());
+    common::completed(host, tui, way);
+    let row = tui.frame(80, 23).unwrap().status;
+    assert_eq!(editor.text(), "Xalpha\n", "{way}: {row}");
+    common::completed(host, tui, ":w copy<CR>");
+    assert_eq!(rig.disk("copy"), b"Xalpha\n", "{way}");
+}
+
+#[test]
+fn text_only_this_client_holds_unsaved_is_reached() {
+    for (at, way) in OWN.into_iter().enumerate() {
+        let rig = reovim_rig::Rig::new(&format!("kind-own-{at}"));
+        rig.file("a", b"alpha\n");
+        rig.file("b", b"other\n");
+        let mut this = client(&rig);
+        let (peer, _, mut view) = client(&rig);
+        common::completed(&this.0, &mut this.2, ":e a<CR>");
+        common::completed(&peer, &mut view, ":e a<CR>iY<Esc>");
+        common::completed(&this.0, &mut this.2, "iX<Esc>");
+        common::completed(&peer, &mut view, "u");
+        common::completed(&this.0, &mut this.2, ":e b<CR>");
+        reaches(&rig, &mut this, way);
+    }
+}
+
+#[test]
+fn unsaved_text_is_reached_on_an_older_server() {
+    for (at, way) in OWN.into_iter().enumerate() {
+        let rig = reovim_rig::Rig::new(&format!("kind-older-own-{at}"));
+        rig.file("a", b"alpha\n");
+        rig.file("b", b"other\n");
+        older(&rig);
+        let mut this = client(&rig);
+        let keys = ":e a<CR>iX<Esc>:e b<CR>";
+        common::completed(&this.0, &mut this.2, keys);
+        reaches(&rig, &mut this, way);
+    }
+}
+
+/// `a` is open and saved, `b` is shown, and `a` is a directory now, as a
+/// change of branch makes it.
+fn saved_over_a_directory(name: &str) -> (Windows, reovim_client_tui::Tui) {
+    let (it, mut tui) = Windows::with_tui(name);
+    common::completed(&it.host, &mut tui, ":e b<CR>");
+    let a = it.rig.dir().join("a");
+    std::fs::remove_file(&a).unwrap();
+    std::fs::create_dir(a).unwrap();
+    it.rig.file("a/y", b"why\n");
+    (it, tui)
+}
+
+/// A name goes to the directory; what names the Buffer goes to the Buffer.
+#[test]
+fn an_open_saved_buffer_leaves_its_name_to_the_directory() {
+    let listing = "../\ny\n";
+    let text = "alpha\nbeta\ngamma\ndelta\n";
+    let ways = [
+        (":e a<CR>", listing),
+        (":explore a<CR>", listing),
+        (":explore<CR>j<CR>", listing),
+        (":split a<CR>", "other\n"),
+        (":b 0<CR>", text),
+        (":bn<CR>", text),
+        (":bp<CR>", text),
+        ("<C-^>", text),
+        (":split #<CR>", text),
+        (":b 0<CR>:split<CR>", text),
+    ];
+    for (at, (way, shown)) in ways.into_iter().enumerate() {
+        let (it, mut tui) = saved_over_a_directory(&format!("kind-saved-{at}"));
+        common::completed(&it.host, &mut tui, way);
+        let row = tui.frame(80, 23).unwrap().status;
+        assert_eq!(it.editor.text(), shown, "{way}: {row}");
+    }
+}
+
+/// `b` becomes a directory while it is listed as a file.
+#[test]
+fn a_listed_file_that_is_a_directory_now_is_listed() {
+    let (it, mut tui) = Windows::with_tui("kind-entered");
+    common::completed(&it.host, &mut tui, ":explore<CR>");
+    let b = it.rig.dir().join("b");
+    std::fs::remove_file(&b).unwrap();
+    std::fs::create_dir(b).unwrap();
+    it.rig.file("b/y", b"why\n");
+    common::completed(&it.host, &mut tui, "j<CR>");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert_eq!(it.editor.text(), "../\ny\n", "{row}");
+}
+
+#[test]
+fn checktime_and_edit_say_that_a_directory_is_in_the_place() {
+    let (it, mut tui) = unsaved_over_a_directory("kind-said");
+    common::completed(&it.host, &mut tui, ":checktime<CR>");
+    assert_eq!(it.editor.message(), "\"a\" is a directory now");
+    common::completed(&it.host, &mut tui, ":e a<CR>:e!<CR>");
+    assert_eq!(it.editor.message(), "E502: \"a\" is a directory");
+    assert_eq!(it.editor.text(), UNSAVED);
+}
+
+/// What is closed and saved goes by the disk: the listing.
+#[test]
+fn a_closed_buffer_does_not_hide_the_directory() {
+    let (it, mut tui) = Windows::with_tui("kind-closed");
+    common::completed(&it.host, &mut tui, ":e b<CR>:bd a<CR>");
+    let a = it.rig.dir().join("a");
+    std::fs::remove_file(&a).unwrap();
+    std::fs::create_dir(a).unwrap();
+    it.rig.file("a/y", b"why\n");
+    common::completed(&it.host, &mut tui, ":e a<CR>");
+    assert_eq!(it.editor.text(), "../\ny\n");
 }
 
 #[cfg(unix)]

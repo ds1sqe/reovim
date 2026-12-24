@@ -274,3 +274,47 @@ fn a_written_copy_names_an_earlier_partial_that_cannot_be_removed() {
     assert!(!partial.try_exists().unwrap());
     assert_eq!(rig.disk("source"), b"before\n");
 }
+
+#[test]
+fn a_directory_that_was_a_file_meanwhile_opens_its_files() {
+    let rig = Rig::new("kinds-directory");
+    let sub = rig.dir().join("sub");
+    rig.file("a", b"first\n");
+    fs::create_dir(&sub).unwrap();
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, ":e sub<CR>:e a<CR>");
+    fs::remove_dir(&sub).unwrap();
+    rig.file("sub", b"a file\n");
+    typed(&host, &mut tui, ":e sub<CR>");
+    typed(&host, &mut tui, ":e sub<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "a file");
+    typed(&host, &mut tui, ":w sub<CR>:e a<CR>");
+    fs::remove_file(&sub).unwrap();
+    fs::create_dir(&sub).unwrap();
+    rig.file("sub/z", b"zed\n");
+    typed(&host, &mut tui, ":e sub/z<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "zed", "{}", said(&mut tui));
+}
+
+/// The Buffer stays over its file while a directory is in its place.
+#[test]
+fn a_file_that_was_a_directory_meanwhile_is_written_again() {
+    let rig = Rig::new("kinds-file");
+    let path = rig.dir().join("a");
+    rig.file("a", b"first\n");
+    rig.file("other", b"other\n");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, "iX<Esc>");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    rig.file("a/y", b"why\n");
+    typed(&host, &mut tui, ":w! a/y<CR>");
+    assert_eq!(rig.disk("a/y"), b"Xfirst\n", "{}", said(&mut tui));
+    typed(&host, &mut tui, ":w!<CR>");
+    assert_eq!(said(&mut tui), "E502: \"a\" is a directory");
+    fs::remove_dir_all(&path).unwrap();
+    typed(&host, &mut tui, ":w!<CR>");
+    assert_eq!(rig.disk("a"), b"Xfirst\n", "{}", said(&mut tui));
+    typed(&host, &mut tui, ":e other<CR>:e a<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "Xfirst");
+}

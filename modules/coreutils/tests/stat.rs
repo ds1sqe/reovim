@@ -10,7 +10,8 @@ fn identity_dates_api_and_relative_refusal() {
     let host = common::host(&rig);
     let ctx = &host.own();
     let source = text(ctx, "stat /module/text/open");
-    assert!(source.lines().next().unwrap().ends_with("  open,leaving  open"));
+    let first = source.lines().next().unwrap();
+    assert!(first.ends_with("  open,leaving,unsaved  open"), "{first}");
     let open = common::at(ctx, "/module/text/open");
     let info = reovim_sdk::ops::info(ctx, open).unwrap();
     assert_eq!(source.lines().nth(1).unwrap(), format!("rd {}", open.0));

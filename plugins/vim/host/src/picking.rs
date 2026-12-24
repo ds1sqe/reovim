@@ -265,10 +265,7 @@ impl Editor {
         path: &str,
     ) -> Result<(), Error> {
         let rd = cell::resolve(ctx, root, path)?;
-        if ops::info(ctx, rd)?
-            .flags
-            .contains(reovim_kernel_interface::Flags::CONTAINER)
-        {
+        if crate::buffer_list::lists(ctx, rd)? {
             return Err(Error::Invalid);
         }
         self.shown(ctx, rd, "", false, "", "").map(drop)

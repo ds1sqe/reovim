@@ -14,6 +14,7 @@ use reovim_sdk::{decode, encode};
 
 mod bound;
 mod common;
+mod opened;
 mod saves;
 use common::Dir;
 

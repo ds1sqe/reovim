@@ -28,6 +28,7 @@ reovim-plugin-cli = { path = "../../cli" }
 reovim-host = { path = "../../../host/os", features = ["test-hold"] }
 reovim-module-elf = { path = "../../../modules/elf" }
 reovim-module-hex = { path = "../../../modules/hex" }
+reovim-module-text = { path = "../../../modules/text" }
 reovim-plugin-markdown = { path = "../../markdown" }
 reovim-plugin-diagnostics = { path = "../../diagnostics" }
 reovim-plugin-pairs = { path = "../../pairs" }

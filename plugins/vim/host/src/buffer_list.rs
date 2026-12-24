@@ -1,7 +1,7 @@
 //! File names for buffer commands before and after a first save.
 use super::{
     Calls, Editor, Error, Listed, ROOT, Rd, as_given, bufferlist, cell,
-    draft_source, named, ops,
+    changes, draft_source, named, ops,
 };
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
@@ -56,6 +56,37 @@ impl Editor {
             });
         }
         Ok(listed)
+    }
+
+    pub(super) fn alternate(&self, window: Rd) -> Result<Option<Rd>, Error> {
+        let alternate = self.vim.borrow().window_alternate(window)?;
+        if alternate.is_none() {
+            self.fails("E23: No alternate file");
+        }
+        Ok(alternate)
+    }
+
+    pub(super) fn by_name(&self, list: &[Listed], name: &str) -> Option<Rd> {
+        let found = list.iter().find(|item| item.name == name);
+        if found.is_none() {
+            self.fails(&format!("E86: Buffer {name} does not exist"));
+        }
+        found.map(|item| item.source)
+    }
+
+    pub(super) fn abandon(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        if self.stays.borrow().values().any(|stay| stay.draft == draft) {
+            return Ok(());
+        }
+        if self.discard_after_save(ctx, draft)? {
+            return Ok(());
+        }
+        self.discard_modified(ctx, draft)?;
+        self.retire_source(ctx, draft)
     }
 
     pub(super) fn intended(&self, draft: Rd) -> Option<String> {
@@ -119,4 +150,39 @@ impl Editor {
         let name = named(ctx, draft)?;
         Ok(format!("{name} {marker}{modified} {path}"))
     }
+}
+
+/// The Plugin a switch names: this editor for a Buffer whose file is
+/// a directory now, or the directory would be listed instead.
+pub fn kept_plugin(
+    ctx: &dyn Calls,
+    item: Option<&Listed>,
+    current: Option<Rd>,
+) -> Result<&'static str, Error> {
+    let Some(item) = item.filter(|item| Some(item.draft) != current) else {
+        return Ok("");
+    };
+    let lists = reovim_text_api::lists(ctx, item.source)?;
+    Ok(if lists { "vim" } else { "" })
+}
+
+/// Whether `rd` is shown as a listing in this Client. Its own unsaved text
+/// goes before the directory too: the Server may hold that Buffer saved.
+pub fn lists(ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+    Ok(reovim_text_api::lists(ctx, rd)? && !own_unsaved(ctx, rd)?)
+}
+
+/// Whether a draft of this Client over `source` holds unsaved text.
+pub fn own_unsaved(ctx: &dyn Calls, source: Rd) -> Result<bool, Error> {
+    let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+    for draft in ops::children(ctx, list)? {
+        if draft_source(ctx, draft)? != Some(source) {
+            continue;
+        }
+        let now = changes(ctx, draft)?;
+        if now.head != now.published {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

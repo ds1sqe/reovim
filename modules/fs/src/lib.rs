@@ -56,6 +56,13 @@ enum Observation {
     Missing,
 }
 
+impl Observation {
+    fn directory(self) -> bool {
+        matches!(self, Self::Present(stat)
+            if stat.kind == reovim_host::Kind::Dir)
+    }
+}
+
 /// The Driver and its Module in one; pass it twice at `load`.
 pub struct Fs {
     root: String,
@@ -83,6 +90,11 @@ fn valid(name: &str) -> bool {
         && !name.contains(['/', '\0'])
         && name != "."
         && name != ".."
+}
+
+/// Whether a directory is at `path` now.
+fn directory(path: &str) -> bool {
+    host::stat(path).is_ok_and(|stat| stat.kind == reovim_host::Kind::Dir)
 }
 
 /// Host failures on a path that is not (yet) an rd. A name already
@@ -187,7 +199,7 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
-        self.report_kind(ctx, rd, &path, dir)?;
+        self.report_kind(ctx, rd, &path, dir, false)?;
         self.by_path.borrow_mut().insert(path.clone(), rd);
         self.nodes
             .borrow_mut()
@@ -195,9 +207,9 @@ impl Fs {
         Ok(rd)
     }
 
-    /// Creation can reuse a registered name of either kind. Inspection
-    /// only promotes directories to files so a retained file source can
-    /// still report `IsDirectory` when its path becomes a directory.
+    /// A registered name can be of the other kind now. It keeps the apis
+    /// of both, so a Buffer or a listing that is still over it goes on
+    /// when the first kind comes back.
     fn refresh_kind(
         &self,
         ctx: &dyn Calls,
@@ -206,9 +218,16 @@ impl Fs {
         dir: bool,
     ) -> Result<(), Error> {
         let previous = self.nodes.borrow().get(&rd).ok_or(Error::Gone)?.dir;
-        if previous != dir {
-            self.report_kind(ctx, rd, path, dir)?;
-            self.nodes.borrow_mut().get_mut(&rd).ok_or(Error::Gone)?.dir = dir;
+        if previous == dir {
+            return Ok(());
+        }
+        self.report_kind(ctx, rd, path, dir, true)?;
+        self.nodes.borrow_mut().get_mut(&rd).ok_or(Error::Gone)?.dir = dir;
+        if dir {
+            // The Kernel may have asked for the names of this row when it
+            // was a file, and does not ask twice. A directory that cannot
+            // be read is one all the same.
+            let _ = self.list(ctx, rd, path);
         }
         Ok(())
     }
@@ -219,6 +238,7 @@ impl Fs {
         rd: Rd,
         path: &str,
         dir: bool,
+        both: bool,
     ) -> Result<(), Error> {
         let file_apis = [
             store::decl(),
@@ -230,9 +250,15 @@ impl Fs {
             store::admission::decl(),
             store::guarded::decl(),
         ];
-        let (flags, apis): (Flags, &[Decl]) =
-            if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
-        let mut apis = apis.to_vec();
+        let (flags, own, other): (_, &[Decl], &[Decl]) = if dir {
+            (DIR, &self.decls, &file_apis)
+        } else {
+            (FILE, &file_apis, &self.decls)
+        };
+        let mut apis = own.to_vec();
+        if both {
+            apis.extend_from_slice(other);
+        }
         apis.push(entry::decl());
         if path == self.root {
             apis.push(fs_native::decl());
@@ -243,9 +269,10 @@ impl Fs {
     /// One child by name, or every child for an empty name.
     fn child(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Result<Rd, Error> {
         let (path, dir) = self.path(rd)?;
-        if !dir {
+        if !dir && !directory(&path) {
             return Err(Error::Unsupported);
         }
+        self.refresh_kind(ctx, rd, &path, true)?;
         if name.is_empty() {
             return self.list(ctx, rd, &path);
         }
@@ -278,23 +305,29 @@ impl Fs {
         self.checked(ctx, rd, false)
     }
 
-    /// A whole-file replacement can create the file at this registered path.
+    /// The path of a file to read or write. What the disk has decides,
+    /// not the kind this row had. A whole-file replacement can create the
+    /// file at this registered path.
     fn checked(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         replacing: bool,
     ) -> Result<String, Error> {
-        let (path, dir) = self.path(rd)?;
-        if dir {
-            return Err(Error::Unsupported);
-        }
+        let (path, _) = self.path(rd)?;
         let (now, _) = self.observe(ctx, rd, &path)?;
-        let missing = now == Observation::Missing;
-        if missing && !replacing {
-            return Err(Error::Gone);
+        let dir = now.directory();
+        // A read of a file leaves a row that was a directory one: its
+        // names are found again when the directory comes back.
+        if dir || replacing {
+            self.refresh_kind(ctx, rd, &path, dir)?;
         }
-        Ok(path)
+        match now {
+            _ if replacing => Ok(path),
+            Observation::Missing => Err(Error::Gone),
+            Observation::Present(_) if dir => Err(Error::Unsupported),
+            Observation::Present(_) => Ok(path),
+        }
     }
 
     fn observe(
@@ -569,11 +602,13 @@ impl entry::Api for Fs {
         };
         let (device, number) = stat.identity;
         let id = entry::Identity { device, number };
-        if stat.kind == reovim_host::Kind::Dir {
-            return Ok(entry::Entry::Directory(id));
-        }
-        self.refresh_kind(ctx, rd, &path, false)?;
-        Ok(entry::Entry::File(id))
+        let dir = stat.kind == reovim_host::Kind::Dir;
+        self.refresh_kind(ctx, rd, &path, dir)?;
+        Ok(if dir {
+            entry::Entry::Directory(id)
+        } else {
+            entry::Entry::File(id)
+        })
     }
 }
 

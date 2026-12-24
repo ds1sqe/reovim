@@ -287,8 +287,8 @@ fn returns_stream(tables: &Tables, owner: &str, name: &str) -> bool {
     })
 }
 
-/// Whether a line is `cat -raw`, alone or at the end of a pipe: its bytes
-/// are the file's, so nothing is taken out of them.
+/// Whether a line is `cat -raw`, alone, in parentheses or braces, or at the
+/// end of a pipe: its bytes are the file's, so nothing is taken out of them.
 pub fn raw_line(
     report: &fipe::session::Report,
     tables: &Tables,
@@ -301,8 +301,16 @@ pub fn raw_line(
         let line = module.expr(*id)?;
         (line.span == tables.nodes[node].span).then_some(line)
     });
-    while let Some(ExprKind::Pipe { right, .. }) = line.map(|line| &line.kind) {
-        line = module.expr(*right);
+    // What is printed is the end of a pipe, and the last line in
+    // parentheses or braces.
+    loop {
+        line = match line.map(|line| &line.kind) {
+            Some(ExprKind::Pipe { right, .. }) => module.expr(*right),
+            Some(ExprKind::Group(lines) | ExprKind::Block(lines)) => {
+                lines.last().and_then(|line| module.expr(*line))
+            }
+            _ => break,
+        };
     }
     let Some(ExprKind::Call { callee, arguments, .. }) =
         line.map(|line| &line.kind)

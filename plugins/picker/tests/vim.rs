@@ -186,6 +186,28 @@ fn a_file_that_became_a_directory_is_refused_at_choice() {
     assert!(s.editor.message().contains("picker choice refused"));
 }
 
+/// An open Buffer is reached by its name whatever the disk has now.
+#[test]
+fn an_open_file_that_became_a_directory_is_chosen() {
+    for keys in ["<Space>ff", "<Space>fb"] {
+        let mut s = Scene::new("picker-vim-open-kind", "");
+        s.command("edit beta");
+        typed(&mut s.tui, "iX<Esc>");
+        s.command("edit alpha");
+        typed(&mut s.tui, keys);
+        s.loaded();
+        typed(&mut s.tui, "bet");
+        std::fs::remove_file(s.rig.dir().join("beta")).unwrap();
+        std::fs::create_dir(s.rig.dir().join("beta")).unwrap();
+        // The row knows of the directory before the choice is made.
+        s.command("checktime");
+        typed(&mut s.tui, "<CR>");
+        frame(&mut s.tui);
+        let said = s.editor.message();
+        assert_eq!(s.editor.text(), "Xbeta file\n", "{keys}: {said}");
+    }
+}
+
 #[test]
 fn reloading_the_picker_does_not_leave_the_owner_busy() {
     let mut s = Scene::new("picker-vim-reload", "");

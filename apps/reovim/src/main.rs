@@ -113,6 +113,8 @@ the cli takes -c LINE for a typed Fipe line and its exit tier;
 otherwise it runs one LINE and exits, or reads lines until the end of
 the input; help typed at it lists every name PATH holds, and
 help \"NAME\" one of them (from here, reovim cli help NAME);
+ls there shows a directory as it was when the server first listed it:
+files another program made or deleted since are not seen;
 view draws DISPLAY (a display's own directory, `.../display/0`) at
 this terminal's own size until q or Ctrl-C, drawing again on a change
 or a resize; it types nothing into what it shows";

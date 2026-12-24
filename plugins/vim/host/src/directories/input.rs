@@ -63,7 +63,7 @@ impl Editor {
         if target == NONE {
             return Ok(());
         }
-        if ops::info(ctx, target)?.flags.contains(Flags::CONTAINER) {
+        if crate::buffer_list::lists(ctx, target)? {
             return self.open_directory(ctx, target, false).map(drop);
         }
         self.shown(ctx, target, "", false, "", "").map(drop)

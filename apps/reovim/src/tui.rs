@@ -290,11 +290,7 @@ fn run(
     let directory = first.and_then(|name| {
         let path = format!("/module/fs/root/{name}");
         let rd = cell::resolve(&ctx, ROOT, &path).ok()?;
-        ops::info(&ctx, rd)
-            .ok()?
-            .flags
-            .contains(reovim_kernel_interface::Flags::CONTAINER)
-            .then_some(rd)
+        reovim_text_api::lists(&ctx, rd).ok()?.then_some(rd)
     });
     let provider = reovim_plugin_explorer::provider();
     host.load("directories", provider.module, provider.drivers)?;

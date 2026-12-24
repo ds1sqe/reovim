@@ -2473,28 +2473,14 @@ impl Editor {
         let Some(source) = source else { return Ok(()) };
         // A buffer switch selects the retained draft, even if its file
         // has since been replaced. File opens check the source instead.
-        if self.shown(ctx, source, "", bang, "", "")?
-            && let Some(item) = list.iter().find(|b| b.source == source)
+        let item = list.iter().find(|b| b.source == source);
+        let plugin = buffer_list::kept_plugin(ctx, item, current)?;
+        if self.shown(ctx, source, plugin, bang, "", "")?
+            && let Some(item) = item
         {
             self.returning.set(Some(item.draft));
         }
         Ok(())
-    }
-
-    fn alternate(&self, window: Rd) -> Result<Option<Rd>, Error> {
-        let alternate = self.vim.borrow().window_alternate(window)?;
-        if alternate.is_none() {
-            self.fails("E23: No alternate file");
-        }
-        Ok(alternate)
-    }
-
-    fn by_name(&self, list: &[Listed], name: &str) -> Option<Rd> {
-        let found = list.iter().find(|item| item.name == name);
-        if found.is_none() {
-            self.fails(&format!("E86: Buffer {name} does not exist"));
-        }
-        found.map(|item| item.source)
     }
 
     /// A quit follows the unsaved draft; a Container door stays put.
@@ -2558,17 +2544,6 @@ impl Editor {
             destination.discard_on_show.set(Some(Discard::Follow(draft)));
         }
         Ok(asked)
-    }
-
-    fn abandon(&self, ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
-        if self.stays.borrow().values().any(|stay| stay.draft == draft) {
-            return Ok(());
-        }
-        if self.discard_after_save(ctx, draft)? {
-            return Ok(());
-        }
-        self.discard_modified(ctx, draft)?;
-        self.retire_source(ctx, draft)
     }
 
     fn show_draft(
@@ -2898,10 +2873,14 @@ impl Editor {
             self.fails(E788);
             return Ok(false);
         }
+        let lists = target != NONE
+            && plugin != "vim"
+            && reovim_text_api::lists(ctx, target)?;
+        let own = lists && buffer_list::own_unsaved(ctx, target)?;
+        let file = !lists || own;
         let mounted = self.mount_contains(ctx, target)?;
-        let plugin = if mounted && plugin.is_empty() { "vim" } else { plugin };
-        let file = target == NONE
-            || !ops::info(ctx, target)?.flags.contains(Flags::CONTAINER);
+        let vim = (mounted || own) && plugin.is_empty();
+        let plugin = if vim { "vim" } else { plugin };
         if !file && plugin.is_empty() && self.serves_directories() {
             return self.open_directory(ctx, target, bang);
         }

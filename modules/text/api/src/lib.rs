@@ -5,7 +5,9 @@
 
 extern crate alloc;
 
-use reovim_sdk::declare;
+use reovim_fs_api::entry;
+use reovim_kernel_interface::{Calls, Error, Flags, Rd, Rights};
+use reovim_sdk::{cell, declare, ops, walk::ROOT};
 
 declare! {
     /// `/module/text/open`: a Buffer over any rd, or over nothing:
@@ -41,6 +43,66 @@ declare! {
     }
     record Ask { source: Rd, held: [Rd; 1024] }
     record Left { going: [Rd; 1024], stays: Rd }
+}
+
+declare! {
+    #[allow(unused_imports)]
+    /// `/module/text/open`: whether a Buffer over `source` holds text that
+    /// is not saved, held by a Client or not. It goes by the Resource
+    /// alone, whatever stands at its path now.
+    ///
+    /// ```
+    /// use reovim_text_api::unsaved;
+    /// assert_eq!(unsaved::decl().method(0).unwrap().name, "over");
+    /// ```
+    api unsaved ver 1 {
+        0 over(source: Rd) -> bool: WRITE;
+    }
+}
+
+/// Whether `rd` is shown as a listing.
+///
+/// It is when a Container stands there now, unless a Buffer over it holds
+/// unsaved text. Such text is reached
+/// by its name also while a directory is in the place of its file.
+///
+/// # Errors
+/// As `Op::Info`, and as [`unsaved`] for a Container.
+pub fn lists(ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+    let directory = match directory(ctx, rd)? {
+        Some(directory) => directory,
+        None => ops::info(ctx, rd)?.flags.contains(Flags::CONTAINER),
+    };
+    Ok(directory && !unsaved_over(ctx, rd)?)
+}
+
+/// Whether a directory stands at the path of `rd` now. `None` for what is
+/// no file of a file system, and for a path where nothing stands.
+///
+/// # Errors
+/// As `Op::Info` and `Op::Open`.
+pub fn directory(mut ctx: &dyn Calls, rd: Rd) -> Result<Option<bool>, Error> {
+    if !ops::info(ctx, rd)?.apis.contains(&entry::hash()) {
+        return Ok(None);
+    }
+    let h = ctx.open(rd, Rights::READ)?;
+    let found = entry::Call(&mut ctx, h).inspect();
+    ops::close(ctx, h)?;
+    Ok(found.ok().map(|entry| matches!(entry, entry::Entry::Directory(_))))
+}
+
+fn unsaved_over(mut ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+    let Ok(factory) = cell::resolve(ctx, ROOT, "/module/text/open") else {
+        return Ok(false);
+    };
+    let h = ctx.open(factory, Rights::WRITE)?;
+    let over = unsaved::Call(&mut ctx, h).over(rd);
+    ops::close(ctx, h)?;
+    match over {
+        // An older Server lacks the call: its directories still open.
+        Err(Error::Unsupported) => Ok(false),
+        over => over,
+    }
 }
 
 declare! {
