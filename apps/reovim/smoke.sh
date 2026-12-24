@@ -145,6 +145,30 @@ shown() {
     unseen "$@"
 }
 
+# Wait until `pattern` has left the pane.
+vanished() {
+    local i text
+    for ((i = 0; i < 2000; i++)); do
+        text="$("${TMUX[@]}" capture-pane -p -t "$1")"
+        if ! grep -q -- "$2" <<< "$text"; then return; fi
+        sleep 0.001
+    done
+    fail "$3"
+}
+
+# Wait for the cursor to meet a test on its `col` and `row`: the pane can
+# show a frame's text before the cursor is put in its place.
+stands() {
+    local i
+    for ((i = 0; i < 2000; i++)); do
+        read -r col row < <("${TMUX[@]}" display -p -t "$1" \
+            '#{cursor_x} #{cursor_y}')
+        if (($2)); then return; fi
+        sleep 0.001
+    done
+    fail "$3: the cursor is at $col $row"
+}
+
 # Keys one at a time, as a person types them: an Esc that arrives in
 # the same read as the next key would be an escape sequence.
 keys() {
@@ -549,8 +573,8 @@ at() {
 }
 keys new : s e t " " n o h l s Enter
 keys new '$'
+stands new 'col > 0 && row == 1' "the cursor is at the match before the line"
 was="$(at)"
-[[ "$was" != 0,0 ]] || fail "the cursor is at the match before the line"
 keys new / f r
 [[ "$(painted)" == *$'\x1b[38;2;238;241;248;48;2;107;83;0mfr\x1b[0m'* ]] \
     || fail "the typed pattern lacks its captured colours: $(painted)"
@@ -563,7 +587,8 @@ preview="$("$BIN" cli cat /session/1/client/1/self/dev/windows/0/view \
 [[ "$(at)" == 6,22 ]] || fail "the caret is not in the minibuffer: $(at)"
 shown new '^/fresh$' bottom
 keys new Escape
-[[ "$(at)" == "$was" ]] || fail "the cursor did not come back: $(at)"
+stands new "col == ${was%,*} && row == ${was#*,} + 1" \
+    "the cursor did not come back"
 [[ "$(painted)" != *$'48;2;107;83;0m'* ]] || fail "a mark outlived the line"
 
 # --- 08.2: `reovim view`, the reader that knows it shows a display ---
@@ -1436,8 +1461,7 @@ wanted+=$'\nbind -in window.kind=directory q "quit" "Close the listing"'
 keys bound '\'
 shown bound 'f  find'
 keys bound Escape
-[[ "$("${TMUX[@]}" capture-pane -p -t bound)" != *'f  find'* ]] \
-    || fail "which-key outlived its prefix"
+vanished bound 'f  find' "which-key outlived its prefix"
 keys bound '\' f f
 shown bound '^Files>'
 keys bound Escape
@@ -2851,32 +2875,5 @@ keys count : q Enter
 ended count
 [[ "$ENDED" == 0 ]] || fail "the count pane did not quit"
 
-# --- start to first frame -------------------------------------------
-mkdir "$DIR/start-dir"
-touch "$DIR/start-dir/first-entry"
-timed_start() {
-    local name="$1" file="$2" config="$3" before after millis
-    before="$EPOCHREALTIME"
-    start "$name" "$DIR" "XDG_CONFIG_HOME='$config' $BIN $file"
-    if [[ "$file" == start-dir ]]; then
-        shown "$name" '^first-entry'
-    else
-        editing "$name" "$file"
-    fi
-    after="$EPOCHREALTIME"
-    keys "$name" : qa ! Enter
-    ended "$name"
-    [[ "$ENDED" == 0 ]] || fail "the $name editor did not quit"
-    millis="$(printf '%s %s\n' "$after" "$before" \
-        | awk '{ printf "%d", ($1 - $2) * 1000 }')"
-    printf 'smoke.sh: %s start to first frame %s ms (tmux included)\n' \
-        "$name" "$millis"
-    if [[ "$BIN" == */release/* && "$millis" -ge 50 ]]; then
-        fail "$name first frame took $millis ms"
-    fi
-}
-timed_start time other "$DIR/config"
-timed_start time-dir start-dir "$DIR/config"
-timed_start time-init other "$DIR/rc-default-home/.config"
-timed_start time-dir-init start-dir "$DIR/rc-default-home/.config"
+source "$ROOT/apps/reovim/smoke-start.sh"
 echo "smoke.sh: the editor role holds"

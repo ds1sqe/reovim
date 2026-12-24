@@ -58,7 +58,8 @@ fn runs(host: &Host, tui: &mut Tui, id: u64, len: usize) -> Vec<looks::Look> {
     let h = ctx.open(rd, Rights::READ).unwrap();
     let range =
         looks::Range { from: 0, to: len as u64, window: window(host, id) };
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         tui.tick().unwrap();
         frame(tui);
         let answer = looks::Call(&mut (&ctx as &dyn Calls), h)
@@ -144,7 +145,8 @@ fn unchanged_reload_recovers_rainbow_after_parser_install() {
     let syntax = ops::lookup(&ctx, before.over, "syntax").unwrap();
     let h = ctx.open(syntax, Rights::READ).unwrap();
     let mut settled = false;
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         tui.tick().unwrap();
         frame(&mut tui);
         let ready =

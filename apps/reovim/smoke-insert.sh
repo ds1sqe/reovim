@@ -10,7 +10,7 @@ shown indent '2:1 ' bottom
 keys indent G '$' C-v A Enter Escape i Escape i X Escape
 shown indent '^X *$'
 keys indent ':wq' Enter
-ended indent
+ended_saving indent
 [[ "$ENDED" == 0 ]] || fail "an insert after a block insert ended the editor"
 printf '  he\n  llo\nX\n' | cmp - "$DIR/indent.txt" \
     || fail "an insert after a block insert changed the text"
@@ -24,7 +24,7 @@ editing replace replace.txt
 keys replace "\$400R$LONG" Enter Escape
 shown replace 'E: Replace count exceeds replay budget' bottom
 keys replace ':wq' Enter
-ended replace
+ended_saving replace
 [[ "$ENDED" == 0 ]] || fail "a Replace over the budget ended the editor"
 printf '    ab%s\n\nnext\n' "$LONG" | cmp - "$DIR/replace.txt" \
     || fail "a Replace over the budget wrote text that was not shown"

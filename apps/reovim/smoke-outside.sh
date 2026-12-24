@@ -87,15 +87,21 @@ for typed in rY x ddp 'A!'; do
     saved latin
     cmp "$latin" "$DIR/latin.before" || fail "$typed changed other bytes"
 done
+# The row still tells of the save before this one. Once the command row
+# has taken its place, `written` is about this save.
+latin_again() {
+    keys latin "$1" :
+    shown latin '^: *$' bottom
+    keys latin w Enter
+    saved latin
+    holds "$latin" "$2"
+}
 keys latin ':mount hex' Enter
 shown latin '^00000000: ba31'
-keys latin 10lr4lr1 : w Enter
-saved latin
+latin_again 10lr4lr1 $'A123456\nsecond'
 keys latin ':umount' Enter
 shown latin '^A123456'
-keys latin gg0rY : w Enter
-saved latin
-[[ $(cat "$latin") == $'Y123456\nsecond' ]] || fail 'the text was not edited'
+latin_again gg0rY $'Y123456\nsecond'
 keys latin : q Enter
 ended latin
 [[ "$ENDED" == 0 ]] || fail 'the latin1 file did not quit'

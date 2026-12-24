@@ -51,9 +51,20 @@ ended_saving() {
     exited "$1" "$DISK_SECONDS"
 }
 
+# Whether the editor still runs in the pane `name`.
+lives() {
+    local tty args
+    tty="$("${TMUX[@]}" display-message -p -t "$1" '#{pane_tty}')"
+    args="$(ps -t "${tty#/dev/}" -o args= || true)"
+    grep -q "^$BIN\( \|\$\)" <<< "$args"
+}
+
+# The limit is the editor's. Once it has gone, its code is the shell's to
+# write, and that wait is one on another program.
 exited() {
     local name="$1" limit="$2" pids
-    if within "$limit" test -s "$DIR/exit-$name"; then
+    if within "$limit" test -s "$DIR/exit-$name" \
+        || { ! lives "$name" && on_disk test -s "$DIR/exit-$name"; }; then
         ENDED="$(cat "$DIR/exit-$name")"
         return
     fi

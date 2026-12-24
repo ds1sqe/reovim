@@ -109,7 +109,8 @@ impl Scene {
 
 fn ready(scene: &mut Scene, key: Option<Key>, round: usize) -> view::Indent {
     let mut result = scene.sample(key, round);
-    for _ in 0..2000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         if result != Err(Error::Busy) {
             return result.unwrap();
         }

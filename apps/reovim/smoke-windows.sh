@@ -5,8 +5,15 @@ mkdir "$DIR/tiles"
 printf 'tile-start\nsecond\n' > "$DIR/tiles/plan.md"
 start tiles "$DIR/tiles" "$BIN plan.md"
 editing tiles plan.md
-tile_cursor() {
-    "${TMUX[@]}" display -p -t tiles '#{cursor_x} #{cursor_y}'
+# Type a key that must not move the cursor. Nothing on the pane tells that
+# it was taken, so leave window mode with a key behind it, and come back.
+tile_stays() {
+    local at="col == $col && row == $row"
+    keys tiles "$1" Escape
+    shown tiles 'plan.md  1:1  r1 All *$' bottom
+    stands tiles "$at" "$2"
+    keys tiles Space w
+    shown tiles 'WINDOW' bottom
 }
 keys tiles Space
 shown tiles 'w  windows'
@@ -26,23 +33,22 @@ keys tiles g g Space w
 shown tiles 'WINDOW'
 keys tiles '|'
 shown tiles 'tile-start.*tile-start'
-read -r right top < <(tile_cursor)
-(( right >= 40 )) || fail "split did not focus the right tile"
-keys tiles l
-[[ "$(tile_cursor)" == "$right $top" ]] || fail "l moved past the right edge"
+stands tiles 'col >= 40' "split did not focus the right tile"
+right="$col" top="$row"
+tile_stays l "l moved past the right edge"
 keys tiles '-'
 shown tiles '^ *│tile-start'
-read -r col bottom < <(tile_cursor)
-(( col == right && bottom > top )) || fail "split did not focus below"
-keys tiles j
-[[ "$(tile_cursor)" == "$right $bottom" ]] || fail "j moved past the bottom"
+stands tiles 'col == right && row > top' "split did not focus below"
+tile_stays j "j moved past the bottom"
 keys tiles H '='
-read -r left row < <(tile_cursor)
-(( left < right && row == top )) || fail "swap did not carry focus left"
+# Equal columns have their border one cell further right.
+shown tiles "^tile-start \{$((right - 10))\}│tile-start"
+stands tiles 'col < right && row == top' "swap did not carry focus left"
 pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
 grep -q 'tile-start.*tile-start' <<< "$pane" || fail "top tiles missing"
 grep -q '^ *│tile-start' <<< "$pane" || fail "lower right tile missing"
 keys tiles c Escape
+shown tiles 'plan.md  1:1  r1 All *$' bottom
 pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
 [[ "$pane" != *WINDOW* ]] || fail "Escape left window mode active"
 mapfile -t starts < <(grep 'tile-start' <<< "$pane")
@@ -52,8 +58,8 @@ mapfile -t starts < <(grep 'tile-start' <<< "$pane")
 keys tiles Space w '|' Escape
 keys tiles j i X BSpace C-h L
 shown tiles 'Ltile-start'
-read -r col row < <(tile_cursor)
-(( col < right && row == top )) || fail "insert did not continue on the left"
+stands tiles 'col < right && row == top' \
+    "insert did not continue on the left"
 shown tiles 'INSERT'
 keys tiles Escape : w Enter
 holds "$DIR/tiles/plan.md" $'Ltile-start\nsecond'

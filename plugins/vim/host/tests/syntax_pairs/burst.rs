@@ -14,7 +14,8 @@ struct Outcome {
 }
 
 fn drain(host: &Host, tui: &mut Tui, vim: &Editor) {
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         vim.poll_pairs(&host.own()).unwrap();
         let step = tui.tick().unwrap();
         frame(tui);

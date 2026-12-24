@@ -256,7 +256,8 @@ fn viewport_cache() {
     let queries = native(&rig);
     let (_, mut tui, _) = editor(&rig, "note.rs");
     tui.frame(80, 6).unwrap();
-    for _ in 0..1000 {
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
+    while Instant::now() < until {
         let step = tui.tick().unwrap();
         tui.frame(80, 6).unwrap();
         if step == Step::Same {
@@ -405,8 +406,19 @@ fn injected_fences() {
     colour(&undone, 7, "p", "tag");
 }
 
+fn answered(tui: &mut Tui, vim: &Editor) {
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
+    while vim.waiting() {
+        assert!(Instant::now() < until, "syntax did not answer");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        tui.tick().unwrap();
+        frame(tui);
+    }
+}
+
 fn settle(tui: &mut Tui, mut screen: Frame) -> Frame {
-    for _ in 0..1000 {
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
+    while Instant::now() < until {
         if tui.tick().unwrap() == Step::Same {
             return screen;
         }
@@ -700,7 +712,8 @@ fn coloured_sample(
     let mut screen = frame(tui);
     let mut samples = vec![start.elapsed().as_nanos()];
     assert_eq!(screen.lines[row], if highlighted { "fn" } else { "f" });
-    for _ in 0..1000 {
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
+    while Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(1));
         let start = Instant::now();
         if tui.tick().unwrap() == Step::Same {
@@ -784,7 +797,8 @@ fn tree_line(
     expected: &str,
 ) {
     let mut screen = frame(tui);
-    for _ in 0..1000 {
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
+    while Instant::now() < until {
         if !vim.waiting() && screen.lines[row] == expected {
             return;
         }
@@ -1162,15 +1176,7 @@ fn native_query_refusal_keeps_accepted_text_and_the_editor() {
     native(&rig);
     let (host, mut tui, vim) = editor(&rig, "note.rs");
     typed(&mut tui, "A x<Esc>0dif");
-    for _ in 0..1000 {
-        if !vim.waiting() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        tui.tick().unwrap();
-        frame(&mut tui);
-    }
-    assert!(!vim.waiting());
+    answered(&mut tui, &vim);
     assert_eq!(reovim_rig::said(&mut tui), "Syntax query limit reached");
     let expected = text.replacen("// a comment", "// a comment x", 1);
     assert_eq!(
@@ -1199,15 +1205,7 @@ fn native_wait_rejects_an_answer_for_an_externally_changed_draft() {
     typed(&mut tui, "dif");
     assert!(vim.waiting());
     draft_replace(&host, tui.over().unwrap(), old.len(), new);
-    for _ in 0..1000 {
-        if !vim.waiting() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        tui.tick().unwrap();
-        frame(&mut tui);
-    }
-    assert!(!vim.waiting());
+    answered(&mut tui, &vim);
     assert_eq!(reovim_rig::said(&mut tui), "Syntax changed; command cancelled");
     assert_eq!(
         ops::bytes(&host.own(), tui.over().unwrap()).unwrap(),

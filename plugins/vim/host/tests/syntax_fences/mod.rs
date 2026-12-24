@@ -159,7 +159,8 @@ fn native_markdown_tokens_stay_inside_the_visible_viewport() {
 
 fn small_frame(tui: &mut Tui) -> Frame {
     let mut screen = tui.frame(80, 6).unwrap();
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         if tui.tick().unwrap() == Step::Same {
             return screen;
         }

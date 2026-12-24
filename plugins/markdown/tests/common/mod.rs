@@ -77,7 +77,8 @@ pub fn native(rig: &Rig) {
 
 pub fn settled(tui: &mut Tui) -> Frame {
     let mut screen = frame(tui);
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         if tui.tick().unwrap() == Step::Same {
             return screen;
         }
@@ -105,7 +106,8 @@ pub fn read(text: &str, range: &looks::Range) -> Vec<looks::Look> {
     let rd = cell::resolve(&ctx, ROOT, "/self/markdown/0/looks").unwrap();
     let h = ctx.open(rd, Rights::READ).unwrap();
     let mut caller: &dyn Calls = &ctx;
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         let answer = looks::Call(&mut caller, h).runs(range.clone());
         if let Some(answer) = ready(answer) {
             ops::close(&ctx, h).unwrap();

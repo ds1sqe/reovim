@@ -40,7 +40,8 @@ fn queries(
     held: Handle,
     width: u32,
 ) -> (view::Folds, view::Indent) {
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         let own = host.own();
         let mut ctx: &dyn Calls = &own;
         let folds = view::Call(&mut ctx, held)

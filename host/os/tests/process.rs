@@ -81,7 +81,13 @@ fn stdin_stdout_stderr_exit_and_eof_are_distinct() {
     assert_eq!(drain(&mut *process, Stream::Err), b"error");
     assert_eq!(terminal(&mut *process), Status::Exited(7));
     assert_eq!(process.wait(), Status::Exited(7));
-    assert_eq!(process.write(b"late"), Err(Error::Gone));
+    // False is `not now`: the worker may still hold the lock.
+    let mut late = Ok(false);
+    until(|| {
+        late = process.write(b"late");
+        late != Ok(false)
+    });
+    assert_eq!(late, Err(Error::Gone));
 }
 
 #[test]
@@ -257,13 +263,14 @@ fn discarded_stderr_does_not_retain_a_daemonized_childs_stream() {
         }],
         None,
     );
-    let mut args = request(b"sleep 30 >/dev/null & printf '%s' $!");
+    let mut args = request(b"sleep 300 >/dev/null & printf '%s' $!");
     args.program = "daemon".into();
     let mut process = binding.spawn(args).unwrap();
     let pid = drain(&mut *process, Stream::Out);
     let pid = std::str::from_utf8(&pid).unwrap().parse::<u32>().unwrap();
     let _background = Background(pid);
-    assert_eq!(process.read(Stream::Err, 65536).unwrap(), Read::Eof);
+    // The child outlives this wait, so a stderr it held open would fail.
+    assert!(drain(&mut *process, Stream::Err).is_empty());
     assert_eq!(terminal(&mut *process), Status::Exited(0));
     drop(process);
     assert!(

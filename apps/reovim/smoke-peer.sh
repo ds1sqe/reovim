@@ -119,7 +119,7 @@ shown names '^my own file'
 keys names ':e b.txt' Enter
 shown names '^my other file'
 keys names ggA ' saved' Escape ':wq' Enter
-ended names
+ended_saving names
 [[ "$ENDED" == 0 && "$(cat "$DIR/names/mine/b.txt")" == *saved ]] ||
     fail 'an attached editor did not save the file beside it'
 names_server narrow "$DIR/names/server"
@@ -146,14 +146,14 @@ start names-new "$DIR/names/mine" \
     "$BIN tui --socket $DIR/names/linked.sock new.txt"
 shown names-new 'new.txt'
 keys names-new inew Escape ':wq' Enter
-ended names-new
+ended_saving names-new
 [[ "$ENDED" == 0 && "$(cat "$DIR/names/mine/new.txt")" == new ]] ||
     fail 'a server over a link did not see its own directory'
 climbs() {
     start "climb-$1" "$DIR/names/mine" "$2 lo/../a.txt"
     shown "climb-$1" '^the far file'
     keys "climb-$1" ggA " $1" Escape ':wq' Enter
-    ended "climb-$1"
+    ended_saving "climb-$1"
     [[ "$ENDED" == 0 && "$(cat "$DIR/names/far/a.txt")" == *"$1" ]] ||
         fail "$1: a climb from a link saved another file"
     sed -i 's/ .*/ far file/' "$DIR/names/far/a.txt"
@@ -215,7 +215,7 @@ keys leaves ':b0' Enter
 shown leaves '^text'
 shown leaves 'Stopped waiting, still saving "bytes"' bottom
 keys lease Enter
-shown leaves 'written' bottom
+saved leaves
 [[ "$(cat "$DIR/leaves/again")" == Bytes ]] ||
     fail "the view that was left lost its save"
 keys leaves ':q' Enter

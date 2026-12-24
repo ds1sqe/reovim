@@ -110,7 +110,8 @@ impl Scene {
 
 fn ready(scene: &mut Scene, key: Option<Key>, round: usize) -> view::Folds {
     let mut result = scene.sample(key, round);
-    for _ in 0..2000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         if result != Err(Error::Busy) {
             return result.unwrap();
         }
@@ -207,7 +208,8 @@ fn window_folds(host: &Host, len: u64) -> Vec<reovim_client_api::folds::Fold> {
 }
 
 fn settle_window(tui: &mut Tui, vim: &Editor) {
-    for _ in 0..2000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         tui.tick().unwrap();
         frame(tui);
         if !vim.waiting() {

@@ -110,7 +110,8 @@ fn retheme_and_cursor_changes_reuse_tokens_and_exact_seed() {
     };
     let mut state = State::default();
     let mut before = None;
-    for _ in 0..1000 {
+    let until = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < until {
         let answer = state.read(&observed, facts.clone(), &range).unwrap();
         if answer.settled {
             before = Some(answer);
