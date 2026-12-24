@@ -403,10 +403,10 @@ poured /sys/loglevel 6 > /dev/null
     || fail "the level written as 6 does not read back as info"
 grep -qE '^\[ *[0-9]+\.[0-9]{6} < *[0-9]+\.[0-9]{6}>\] ' <<< "$said" \
     || fail "dmesg -d says no delta: $(head -1 <<< "$said")"
-grep -q 'call rd=/module/text/.* api=text method=replace_many dispatch' \
+grep -q 'call rd=/module/text/.* api=seen method=replace_many dispatch' \
     <<< "$said" \
     || fail "the call pair is not in words: $(grep -m1 'call ' <<< "$said")"
-round='api=text method=replace_many reply took=[0-9.]+[^ ]*s heap='
+round='api=seen method=replace_many reply took=[0-9.]+[^ ]*s heap='
 grep -qE "$round[-+][0-9]+$" <<< "$said" \
     || fail "the reply says no round trip: $(grep -m1 reply <<< "$said")"
 # No read of the Buffer crosses any more, the draft being the Client's:
