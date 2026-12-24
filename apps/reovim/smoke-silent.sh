@@ -73,6 +73,10 @@ shown asks 'Waiting for another editor. Ctrl-C twice leaves.' bottom
 keys asks A + c Escape
 kill -CONT "$owing"
 shown asks '^one-b+c$'
+# On a busy machine the first question can have ended by its limit of two
+# seconds. Until that editor answers, the next is refused at once.
+on_disk "$BIN" cli --socket "$socket" cat "$other/self/vim/mode" \
+    > /dev/null 2>&1 || fail "the editor let go on gave no answer"
 kill -STOP "$owing"
 keys asks ":cat $other/self/vim/mode" Enter
 shown asks 'Waiting for another editor. Ctrl-C twice leaves.' bottom
