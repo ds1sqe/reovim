@@ -213,7 +213,8 @@ A long command whose replies come at once does not.
 A command can also ask for the state of another editor on the server, such
 as `:cat /session/2/client/2/self/vim/mode`. If that editor has stopped, the
 row says `Waiting for another editor. Ctrl-C twice leaves.` The keys work as
-above.
+above. The wait ends after two seconds with `Busy`, and until that editor
+answers again, the next such question is refused at once.
 
 An editor that is its own server has no such way out. If its disk hangs, or
 it asks an attached editor that has stopped, it reads no key until the
