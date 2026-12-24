@@ -1,4 +1,5 @@
-//! A text whose bytes are not UTF-8: it is shown and never edited.
+//! A text that is shown and never edited: one whose bytes are not UTF-8,
+//! or a line that stands for a file too large to be shown.
 //!
 //! Each bad byte is shown as U+FFFD, which has three bytes, so a place
 //! in the shown text is another place in the file.
@@ -22,6 +23,20 @@ use crate::{Register, Vim};
 /// ```
 pub const NOT_UTF8: &str = "not UTF-8: :mount hex edits its bytes";
 
+/// Why an edit is refused where the text is not the file's.
+///
+/// ```
+/// use reovim_client_api::{Key, NONE, keyboard::Press, mode, origin};
+/// use reovim_plugin_vim::{E21, Vim, keyed};
+/// let mut vim = Vim::default();
+/// vim.loaded(b"9 bytes\n");
+/// vim.modifiable(false);
+/// let press = Press { key: 0, when: 0, source: NONE };
+/// vim.key(keyed(Key::Char('i'), origin::TYPED, &press));
+/// assert_eq!((vim.saying(), vim.state().mode), (E21.into(), mode::NORMAL));
+/// ```
+pub const E21: &str = "E21: Cannot make changes, 'modifiable' is off";
+
 /// The text shown for `bytes`, and `bytes` where that text is not them.
 pub fn shown(bytes: &[u8]) -> (Cow<'_, str>, Option<Vec<u8>>) {
     let text = String::from_utf8_lossy(bytes);
@@ -30,19 +45,30 @@ pub fn shown(bytes: &[u8]) -> (Cow<'_, str>, Option<Vec<u8>>) {
 }
 
 impl Vim {
-    /// Whether the text is the Buffer's own bytes, which every edit
-    /// needs. A U+FFFD the file itself holds is text like any other.
-    pub(crate) const fn is_utf8(&self) -> bool {
-        self.buffer_state.raw.is_none()
+    /// Whether the keys that follow may edit the text. Where they may
+    /// not, no Insert or Replace mode begins either.
+    pub const fn modifiable(&mut self, on: bool) {
+        self.fixed = !on;
+    }
+
+    /// Why every edit is refused: the text is not the Buffer's own bytes.
+    /// A U+FFFD the file itself holds is text like any other.
+    pub(crate) const fn uneditable(&self) -> Option<&'static str> {
+        if self.buffer_state.raw.is_some() {
+            return Some(NOT_UTF8);
+        }
+        if self.fixed { Some(E21) } else { None }
     }
 
     /// Whether a register takes `taken`: not from a delete that is about
     /// to be refused. A yank says when U+FFFD is not what the file has.
     pub(crate) fn takes(&mut self, taken: &Register, took: Took) -> bool {
-        if self.is_utf8() {
+        if self.uneditable().is_none() {
             return true;
         }
-        if matches!(took, Took::Yank) && taken.text.contains('\u{fffd}') {
+        let raw = self.buffer_state.raw.is_some();
+        if raw && matches!(took, Took::Yank) && taken.text.contains('\u{fffd}')
+        {
             self.say(String::from("not UTF-8: yanked with \u{fffd} in it"));
         }
         matches!(took, Took::Yank)

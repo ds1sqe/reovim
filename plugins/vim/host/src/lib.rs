@@ -159,8 +159,8 @@ use reovim_text_api::{history, publish, text};
 
 use reovim_plugin_vim::bins::canonical;
 use reovim_plugin_vim::{
-    BUDGET, E32, Edit, Effect, Filled, Goto, Key, Mode, Quit, Register, Switch,
-    Vim, Want, options,
+    BUDGET, E21, E32, Edit, Effect, Filled, Goto, Key, Mode, Quit, Register,
+    Switch, Vim, Want, options,
 };
 
 /// How many entries one read of `matches` asks for. The 48 KiB they
@@ -342,7 +342,6 @@ const E37: &str = "E37: No write since last change (add ! to override)";
 const E13: &str = "E13: File exists (add ! to override)";
 /// What a write says when the host would not make the file.
 const E212: &str = "E212: Can't open file for writing";
-const E21: &str = "E21: Cannot make changes, 'modifiable' is off";
 /// What a write of part of a draft says when the file it would write
 /// is the draft's own and no bang says to take it.
 const E140: &str = "E140: Use ! to write partial buffer";
@@ -1808,7 +1807,7 @@ impl Editor {
     /// a released key's maker's among them, and it stands there until
     /// the whole effect of this input has been performed.
     fn key(&self, input: Input) -> Effect {
-        self.vim.borrow_mut().key(input)
+        self.modifies().key(input)
     }
 
     fn charged(&self, input: &Input) {
@@ -2258,7 +2257,7 @@ impl Editor {
         ctx: &dyn Calls,
         made: impl FnOnce(&mut Vim) -> Effect,
     ) -> Result<String, Error> {
-        let effect = self.vim.borrow_mut().ran(made);
+        let effect = self.modifies().ran(made);
         self.act(ctx, effect)?;
         self.publish_hints(ctx)?;
         self.publish_options(ctx)?;

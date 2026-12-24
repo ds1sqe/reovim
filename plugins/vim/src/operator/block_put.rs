@@ -27,6 +27,9 @@ impl Vim {
             self.settle(&effect);
             return effect;
         }
+        if self.fixed {
+            return self.nothing_changed();
+        }
         if self.is_unfilled() {
             self.pending.register = None;
             // As nvim, `.` tries the same put again.

@@ -43,6 +43,21 @@ impl Driver for ReadOnly {
     }
 }
 
+/// Each is refused.
+const EDITS: [&str; 11] = [
+    "x",
+    "i",
+    "o",
+    "R",
+    "cw",
+    "J",
+    "u",
+    "<C-r>",
+    ":w<CR>",
+    ":s/a/Z/<CR>",
+    ":delete<CR>",
+];
+
 #[test]
 fn readonly_has_no_history_refuses_mutations_and_fences_rows_by_generation() {
     let rig = Rig::new("readonly-presentation");
@@ -91,7 +106,7 @@ fn readonly_has_no_history_refuses_mutations_and_fences_rows_by_generation() {
     );
     assert_eq!(publish::Call(&mut ctx, h).save(), Err(Error::Denied));
     assert_eq!(ops::write(ctx, h, 0, b"X".to_vec()), Err(Error::Denied));
-    for key in ["x", "u", "<C-r>", ":w<CR>", ":s/a/Z/<CR>", ":delete<CR>"] {
+    for key in EDITS {
         typed(&mut tui, key);
         tui.frame(80, 24).unwrap();
         assert_eq!(

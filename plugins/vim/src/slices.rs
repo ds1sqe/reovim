@@ -239,6 +239,9 @@ impl Vim {
         if spent {
             return self.too_costly();
         }
+        if self.fixed {
+            return self.nothing_changed();
+        }
         let joins = ended.crossing.as_ref().is_some_and(|on| on.joins);
         let none = ended.edits.is_empty() && !self.global.busy;
         if none && joins {

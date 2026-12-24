@@ -319,7 +319,7 @@ impl Vim {
             recount(&mut keys, count);
         }
         next_register(&mut keys);
-        if self.is_utf8() {
+        if self.uneditable().is_none() {
             self.repeat.last.clone_from(&keys);
         }
         self.repeat.first = true;

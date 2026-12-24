@@ -7,7 +7,7 @@ use reovim_client_api::resolver::Reply;
 use reovim_client_api::{mode, reply};
 use reovim_kernel_interface::Rd;
 use reovim_plugin_vim::windows::WindowStart;
-use reovim_plugin_vim::{Effect, NOT_UTF8, PageWant, Paging, edited};
+use reovim_plugin_vim::{E21, Effect, NOT_UTF8, PageWant, Paging, edited};
 
 const LATIN: &[u8] = b"\xba123456\ncaf\xe9 (two words)\n\nlast\xe2\x82";
 
@@ -114,6 +114,41 @@ fn a_change_of_such_a_text_leaves_text_registers_and_repeat_alone() {
         typed(&mut vim, "gg0.");
         assert_eq!(vim.text(), "bc\n", "{keys}");
     }
+}
+
+#[test]
+fn a_change_of_a_text_that_takes_none_is_refused_before_it_begins() {
+    for keys in CHANGES {
+        // What an insert would take is left out: it would be commands.
+        let taken =
+            ["Q", "!", "new", "ab", "XY", "z<", "<CR>", "<BS>", "<Esc>"];
+        let ends = taken.iter().filter_map(|text| keys.find(text)).min();
+        let begins = &keys[..ends.unwrap_or(keys.len())];
+        let mut vim = Vim::default();
+        vim.loaded(b"one two\nthree\n\nlast (a)");
+        typed(&mut vim, "\"ayw\"cyyjxggjlmaggl");
+        vim.modifiable(false);
+        let before = kept(&vim);
+        assert_eq!(edits(&mut vim, begins), [], "{keys}");
+        assert_eq!(kept(&vim), before, "{keys}");
+        assert_eq!(vim.state().mode, mode::NORMAL, "{keys}");
+        assert_eq!(vim.saying(), E21, "{keys}");
+        vim.modifiable(true);
+        vim.loaded(b"abc\n");
+        typed(&mut vim, "gg0.");
+        assert_eq!(vim.text(), "bc\n", "{keys}");
+    }
+}
+
+#[test]
+fn a_text_that_takes_no_change_is_still_read() {
+    let mut vim = Vim::default();
+    vim.loaded("one \u{fffd}\n".as_bytes());
+    vim.modifiable(false);
+    typed(&mut vim, "yyw");
+    assert_eq!(vim.saying(), "");
+    assert_eq!(vim.stored('0'), "one \u{fffd}\n");
+    assert_eq!(vim.position(), (0, 4));
 }
 
 #[test]

@@ -12,8 +12,8 @@ use core::cmp::Reverse;
 use crate::operator::Took;
 use crate::visual::BlockInsert;
 use crate::{
-    Edit, Effect, Key, Mode, NOT_UTF8, Pos, Register, Vim, VisualPut,
-    effect_edits, minimal_edit,
+    Edit, Effect, Key, Mode, Pos, Register, Vim, VisualPut, effect_edits,
+    minimal_edit,
 };
 
 /// The most text one edit of a call declares, and the most edits.
@@ -203,7 +203,7 @@ impl Vim {
     /// The change under way is what `.` repeats, unless it is refused.
     pub(crate) fn repeats(&mut self) {
         let record = core::mem::take(&mut self.repeat.record);
-        if !self.is_utf8() {
+        if self.uneditable().is_some() {
             return;
         }
         let last = core::mem::replace(&mut self.repeat.last, record);
@@ -295,7 +295,7 @@ impl Vim {
     }
 
     /// Take back what `effect` did when it is too large for one change, or
-    /// the text is not UTF-8; `before` and `typed` are
+    /// the text takes none; `before` and `typed` are
     /// [`Vim::changing`]'s. One that stands gives the registers what it
     /// took. True when nothing of `effect` is left to move marks by.
     pub(crate) fn takes_back(
@@ -306,8 +306,14 @@ impl Vim {
     ) -> bool {
         let trial = core::mem::take(&mut self.trial);
         let edits = effect_edits(effect);
-        let why = if !self.is_utf8() && (trial.over || !edits.is_empty()) {
-            Cow::Borrowed(NOT_UTF8)
+        let begins =
+            !typed && matches!(self.mode, Mode::Insert | Mode::Replace);
+        // As nvim, an edit is refused before it finds nothing to change.
+        let asked =
+            self.fixed && (begins || matches!(effect, Effect::Edits(_)));
+        let tried = trial.over || !edits.is_empty() || asked;
+        let why = if tried && let Some(why) = self.uneditable() {
+            Cow::Borrowed(why)
         } else if !trial.over && self.fits(edits, trial.held) {
             trial.taken.into_iter().for_each(|taken| self.filed(taken));
             return false;
@@ -322,6 +328,7 @@ impl Vim {
         }
         self.buffer_state.undone.saved = None;
         self.buffer_state.undone.put = None;
+        self.buffer_state.undone.idle = None;
         self.buffer_state.marks.in_place = false;
         self.buffer_state.marks.around = None;
         self.buffer_state.marks.broken = None;

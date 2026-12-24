@@ -16,6 +16,9 @@ impl Vim {
     /// this, `moved`'s merge arm finding it afresh where its line
     /// now begins, `3J`'s middle lines among them.
     pub(crate) fn join(&mut self, n: usize, spaced: bool) -> Effect {
+        if self.fixed {
+            return self.nothing_changed();
+        }
         let line = self.position().0;
         let joins = (n.max(2) - 1).min(self.line_count() - 1 - line);
         if joins == 0 && n > 2 {

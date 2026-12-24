@@ -24,6 +24,7 @@ mod theirs;
 mod told;
 #[path = "undone.rs"]
 mod undone;
+mod unmounted;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {

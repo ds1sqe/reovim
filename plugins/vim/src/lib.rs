@@ -36,7 +36,7 @@ mod paging;
 mod pasted;
 pub use paging::{PageWant, Paging, PreparedPage};
 mod raw;
-pub use raw::NOT_UTF8;
+pub use raw::{E21, NOT_UTF8};
 mod readback;
 use readback::{Change, Made, Undone, VisualPut};
 mod references;
@@ -609,14 +609,14 @@ struct BufferState {
 
 /// One Vim session and its active window/Buffer working state.
 /// Inactive contexts retain their owned state by Resource identity.
-// The bell, insert joining, wanted column and visual end are independent
-// state flags; combining them into an enum would invent invalid coupling.
+// Independent flags: one enum of them would invent invalid coupling.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub struct Vim {
     macros: macros::Macros,
     pasted: pasted::Pasted,
     bell: bool,
+    fixed: bool,
     // One stay.
     global: global::Global,
     job: Option<slices::Job>,

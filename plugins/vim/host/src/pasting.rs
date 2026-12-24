@@ -4,7 +4,8 @@
 use reovim_client_api::Key;
 use reovim_client_api::chrome::{TOO_LONG, first_line, paste_whole};
 
-use super::{Calls, Editor, Error, Input, ROOT, String, TYPED, cell, ops};
+use super::{Calls, Editor, Error, Input, ROOT, String, TYPED, Vim, cell, ops};
+use core::cell::RefMut;
 
 /// The number of the paste `input` is, when it is one.
 fn paste(input: &Input) -> Option<u32> {
@@ -15,6 +16,15 @@ fn paste(input: &Input) -> Option<u32> {
 }
 
 impl Editor {
+    /// The engine, told whether this window's draft takes edits: a refusal
+    /// after the key would find Insert mode begun, and what is typed lost.
+    pub(super) fn modifies(&self) -> RefMut<'_, Vim> {
+        let on = self.stay().is_ok_and(|s| s.modifiable && s.editable);
+        let mut vim = self.vim.borrow_mut();
+        vim.modifiable(on);
+        vim
+    }
+
     /// Keep `text`, which a terminal pasted, and give the key that puts it
     /// in; see `Vim::pasted`.
     pub fn keep_paste(&self, text: &str) -> Key {
