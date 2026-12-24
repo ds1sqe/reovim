@@ -184,6 +184,28 @@ fn turn(host: &Host) -> usize {
 }
 
 #[test]
+fn a_client_may_leave_what_it_was_asked_for_its_next_turn() {
+    let rig = Rig::new("wire-serve-while");
+    let a = rig.host();
+    let cells = Rc::new(Cells);
+    a.load("cells", cells.clone(), vec![cells]).unwrap();
+    let b = rig.host();
+    let theirs = b.own();
+    let rows = ["one", "two"].map(|name| {
+        let path = format!("/session/1/client/1/self/cells/{name}");
+        cell::resolve(&theirs, ROOT, &path).unwrap()
+    });
+    for rd in rows {
+        ops::watch(&theirs, rd).unwrap();
+    }
+    let _ = ops::since(&a.own(), 0).unwrap();
+    assert_eq!(a.serve_while(|| false), 1, "the first watch");
+    assert_eq!(a.serve(), 1, "the second's open, not asked again");
+    assert_eq!(turn(&a), 1, "the watch behind it");
+    assert_eq!(turn(&a), 0, "and nothing more");
+}
+
+#[test]
 fn a_change_on_a_client_reaches_a_remote_watcher_and_nobody_else() {
     let rig = Rig::new("wire-changed");
     let a = rig.host();

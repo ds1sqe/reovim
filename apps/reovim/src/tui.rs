@@ -630,7 +630,7 @@ fn drive(
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
-        served = (host.serve() > 0).then(Instant::now).or(served);
+        served = services::answer(host, key).or(served);
         let step = match step {
             Step::Same if before != fault => Step::Changed,
             step => step,

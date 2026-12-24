@@ -158,8 +158,11 @@ tree. A pointer rd is a Read rd whose content is the target rd id.
 A Client's own rds stand under `client/<cid>/self`, mirrored row by
 row as somebody asks for them: the metadata is the mirror's and costs
 no message, while every op that acts is forwarded and the Client's
-answer is the truth. The Client announces its side with `changed`,
-which carries four kinds over the wire where a Module's carries two:
+answer is the truth. All a listing names is asked for together, and
+the listings beside it before anybody wants them, so that a walk does
+not wait a turn of the Client for each name. The Client announces its
+side with `changed`, which carries four kinds over the wire where a
+Module's carries two:
 `Modify` and `Attrib` are events; `Gone` retires the mirrored row
 with its subtree; `Create` unmarks that row's listing, so the next
 `children` asks the Client again.

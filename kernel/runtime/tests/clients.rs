@@ -90,6 +90,8 @@ struct Rig {
     at: Rd,
     api: Decl,
     ran: Vec<Op>,
+    /// What it was asked and has not run.
+    due: Vec<(Token, Op)>,
 }
 
 fn api(output: Ty, right: Rights) -> Decl {
@@ -115,22 +117,30 @@ impl Rig {
         let (session, at) = editor.connect(&kernel, b"tui:1", None);
         let mut shell = Side::default();
         shell.connect(&kernel, b"", None);
+        let (ran, due) = (Vec::new(), Vec::new());
         let mut rig =
-            Self { kernel, editor, shell, session, at, api, ran: Vec::new() };
+            Self { kernel, editor, shell, session, at, api, ran, due };
         rig.turn();
         rig
     }
 
-    /// The editor runs what it was asked since its last turn.
-    fn turn(&mut self) -> usize {
+    /// The editor hears what it is asked and runs none of it yet.
+    fn hears(&mut self) {
         let since = Op::Since { cursor: 0 };
         let Reply::Ready(Ok(Out::Events { serve, .. })) =
             self.editor.ask(&self.kernel, since)
         else {
             panic!("no events")
         };
-        let count = serve.len();
-        for (token, op) in serve {
+        self.due.extend(serve);
+    }
+
+    /// The editor runs what it was asked since its last turn.
+    fn turn(&mut self) -> usize {
+        self.hears();
+        let due = std::mem::take(&mut self.due);
+        let count = due.len();
+        for (token, op) in due {
             self.ran.push(op.clone());
             let outcome = self.run(op);
             self.editor.ask(&self.kernel, Op::Done { token, outcome });
@@ -215,9 +225,10 @@ impl Rig {
         }
     }
 
-    /// `op` with no answer: still waiting just under the limit, `Busy`
-    /// at it, and the token gone.
+    /// `op` with no answer from an editor that ran until then: still
+    /// waiting just under the limit, `Busy` at it, and the token gone.
     fn refused(&mut self, op: Op) {
+        self.hears();
         let said = format!("{op:?}");
         let token = self.shell.waits(&self.kernel, op);
         pass(2 * SECOND - 1);

@@ -11,6 +11,7 @@
 
 mod declarations;
 mod identities;
+mod walks;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -28,6 +29,7 @@ use crate::dispatch::mark;
 use crate::kernel::{Kernel, kind_name};
 use crate::log::DEBUG;
 use crate::table::{Owner, ROOT};
+use walks::{TURN, Walk, Want};
 
 /// Ops one link holds: made and not sent, plus sent and not answered.
 /// The bound is the Driver's own (01-core-runtime.md:120-122) and it
@@ -49,40 +51,6 @@ use crate::table::{Owner, ROOT};
 /// nothing.
 const QUEUE: usize = 64;
 
-/// What a caller asked for, which says how the rows answer it.
-#[derive(Clone, Copy)]
-enum Want {
-    /// A `lookup`: the one row it found.
-    One,
-    /// A listing: every row, in the Client's order.
-    All,
-}
-
-/// A forwarded `lookup` or `children` being turned into mirror rows,
-/// one `Info` at a time.
-struct Walk {
-    /// The mirrored parent every row is registered under.
-    at: Rd,
-    want: Want,
-    /// The Client's rds still to shape, the first of them asked for
-    /// now.
-    rest: Vec<Rd>,
-    /// The rows made, in the Client's order.
-    made: Vec<Rd>,
-}
-
-impl Walk {
-    /// The caller's answer, once nothing is left to shape.
-    fn answer(&self) -> Outcome {
-        match self.want {
-            Want::One => {
-                self.made.first().copied().map(Out::Rd).ok_or(Error::Invalid)
-            }
-            Want::All => Ok(Out::Rds(self.made.clone())),
-        }
-    }
-}
-
 /// The one `Out` a forwarded op promises its caller. A Client may
 /// answer with anything; what is not the op's own shape is no answer
 /// to the op the caller ran.
@@ -98,7 +66,6 @@ enum Promise {
 
 /// What the proxy does with the Client's answer.
 enum After {
-    Walk(Walk),
     Returned(Box<identities::Returned>),
     Refresh { row: Rd, stamp: Token },
 }
@@ -121,9 +88,12 @@ enum Then {
         at: Rd,
         want: Want,
     },
-    /// An `Info` the proxy asked for itself, to give the rd the walk
-    /// stopped at its name and flags.
-    Shape(Walk),
+    /// An `Info` the proxy asked for itself, to give an rd the walk
+    /// answered on the token `walk` found its name and flags.
+    Shape {
+        walk: Token,
+        rd: Rd,
+    },
     /// Canonical declarations loaded before a mirror row is published.
     Declaration(Box<declarations::Loading>),
     Call(Ty),
@@ -188,6 +158,16 @@ struct State {
     queue: VecDeque<Job>,
     /// Ops sent and not answered, by the token the Client names.
     waiting: BTreeMap<Token, Then>,
+    /// The `lookup`s and listings the Client answered, by their own
+    /// token, until each rd they named has its row.
+    walks: BTreeMap<Token, Walk>,
+    /// The walks that wait for a declaration, by its hash.
+    loads: BTreeMap<Hash, Vec<Token>>,
+    /// The listings asked for before anybody wanted them, by the row.
+    /// Who then does takes the token over and waits on it.
+    ahead: BTreeMap<Rd, Token>,
+    /// Rows a name came under while their listing was on its way here.
+    moved: BTreeSet<Rd>,
     /// The mirror rows a remote watches, and the Client's own handle
     /// the proxy keeps for each. A row goes when the last watcher does.
     watched: BTreeMap<Rd, Watched>,
@@ -214,19 +194,15 @@ impl State {
         self.to_server.insert(client, server);
     }
 
-    /// Ops made or sent and not answered: what [`QUEUE`] bounds.
-    fn held(&self) -> usize {
-        self.queue.len() + self.waiting.len()
-    }
-
     /// The next job to go out, taken from the queue with its op in the
     /// Client's own space; `None` while the one at the front has no
     /// row for its rd yet, which leaves it queued and everything
     /// behind it with it.
     fn next_out(&mut self) -> Option<(Token, Op, Then)> {
-        let Self { queue, waiting, retired, .. } = self;
+        let Self { queue, waiting, walks, retired, .. } = self;
         retired.retain(|rd| {
-            queue.iter().any(|job| references(&job.then, *rd))
+            walks.values().any(|walk| walk.rest.contains(rd))
+                || queue.iter().any(|job| references(&job.then, *rd))
                 || waiting.values().any(|then| references(then, *rd))
         });
         let front = self.queue.front()?;
@@ -280,17 +256,28 @@ impl Proxy {
     /// A job whose rd has no row in the mirror yet — only ever one
     /// made before the Client said where `/self` is — waits, and
     /// everything behind it with it, so the Client is asked in the
-    /// order the callers asked.
+    /// order the callers asked. What is past [`TURN`] waits for the
+    /// next `Since`.
     pub(crate) fn take_out(&self, kernel: &Kernel) -> Vec<(Token, Op)> {
         let mut out = Vec::new();
-        let mut s = self.state.borrow_mut();
-        while let Some((token, op, then)) = s.next_out() {
-            let (at, word) = (token.0, word(&op));
-            kernel.say(DEBUG, || alloc::format!("serve token={at} op={word}"));
-            s.waiting.insert(token, then);
-            out.push((token, op));
+        while out.len() < TURN
+            && let Some(job) = self.take_one(kernel)
+        {
+            out.push(job);
         }
         out
+    }
+
+    fn take_one(&self, kernel: &Kernel) -> Option<(Token, Op)> {
+        let next = self.state.borrow_mut().next_out();
+        let (token, op, then) = next?;
+        if let Then::Found { at, want: Want::All } = then {
+            self.look_ahead(kernel, token, at);
+        }
+        let (at, word) = (token.0, word(&op));
+        kernel.say(DEBUG, || alloc::format!("serve token={at} op={word}"));
+        self.state.borrow_mut().waiting.insert(token, then);
+        Some((token, op))
     }
 
     /// The Client finished an op it was asked to serve: a `lookup` and
@@ -327,17 +314,11 @@ impl Proxy {
             }
             Then::Root { rd } => self.rooted(rd, &outcome),
             Then::Found { at, want } => {
-                let rest = match outcome {
-                    Ok(Out::Rd(rd)) => alloc::vec![rd],
-                    Ok(Out::Rds(rds)) => rds,
-                    // A name that went, or one that never was: what
-                    // the Client says is what the caller hears.
-                    other => return kernel.calls(id).done(token, other),
-                };
-                let walk = Walk { at, want, rest, made: Vec::new() };
-                self.walk(kernel, id, token, walk)
+                self.found(kernel, id, token, (at, want), outcome)
             }
-            Then::Shape(walk) => self.shaped(kernel, id, token, walk, &outcome),
+            Then::Shape { walk, rd } => {
+                self.shaped(kernel, id, walk, rd, outcome)
+            }
             Then::Call(ty) => {
                 identities::answered(self, kernel, id, token, ty, outcome)
             }
@@ -375,7 +356,7 @@ impl Proxy {
             return;
         };
         let op = held(&mut s, rd, h);
-        s.queue.push_back(Job { token, op, then: Then::Drop });
+        s.put(Job { token, op, then: Then::Drop });
     }
 
     /// A remote started or stopped watching the mirror row `rd`. The
@@ -413,7 +394,10 @@ impl Proxy {
         let row = self.state.borrow().to_server.get(&rd).copied();
         let told = row.map(|row| match kind {
             Kind::Gone => self.retire(kernel, id, row),
-            Kind::Create => unlist(kernel, id, row),
+            Kind::Create => {
+                self.state.borrow_mut().came(row);
+                unlist(kernel, id, row)
+            }
             Kind::Attrib => self.refresh(kernel, id, rd, row),
             kind => kernel.calls(id).changed(row, kind),
         });
@@ -431,7 +415,8 @@ impl Proxy {
             return;
         }
         let mut state = self.state.borrow_mut();
-        let held = state.queue.iter().any(|job| references(&job.then, rd))
+        let held = state.walks.values().any(|walk| walk.rest.contains(&rd))
+            || state.queue.iter().any(|job| references(&job.then, rd))
             || state.waiting.values().any(|then| references(then, rd));
         if held {
             state.retired.insert(rd);
@@ -541,73 +526,12 @@ impl Proxy {
         self.state.borrow().root == Some(rd)
     }
 
-    /// Shape the next rd of the walk, or answer the caller with the
-    /// rows. An rd the mirror already holds costs no message.
-    fn walk(
-        &self,
-        kernel: &Kernel,
-        id: ModuleId,
-        token: Token,
-        mut walk: Walk,
-    ) -> Result<(), Error> {
-        while let Some(server) = self.known(&walk) {
-            walk.rest.remove(0);
-            walk.made.push(server);
-        }
-        let Some(&rd) = walk.rest.first() else {
-            return kernel.calls(id).done(token, walk.answer());
-        };
-        if rd == Rd::NONE {
-            return kernel.calls(id).done(token, Err(Error::Invalid));
-        }
-        // Its name and flags are the Client's; the row is made when
-        // they land.
-        self.hold(token, Op::Info { rd }, Then::Shape(walk));
-        Ok(())
-    }
-
-    /// The mirror row for the rd the walk stands at, if it has one.
-    fn known(&self, walk: &Walk) -> Option<Rd> {
-        let rd = walk.rest.first()?;
-        self.state.borrow().to_server.get(rd).copied()
-    }
-
-    /// The name and flags of the rd the walk stopped at: one mirror
-    /// row, and on with the walk.
-    fn shaped(
-        &self,
-        kernel: &Kernel,
-        id: ModuleId,
-        token: Token,
-        walk: Walk,
-        outcome: &Outcome,
-    ) -> Result<(), Error> {
-        let calls = kernel.calls(id);
-        let (Ok(Out::Info(info)), Some(rd)) =
-            (outcome, walk.rest.first().copied())
-        else {
-            // The name went between the listing and the asking.
-            return calls.done(token, Err(errored(outcome)));
-        };
-        if self.state.borrow().to_server.contains_key(&rd) {
-            // Another walk made the row while this one asked for it.
-            return self.walk(kernel, id, token, walk);
-        }
-        let install = declarations::Installation::new(
-            rd,
-            walk.at,
-            info.clone(),
-            After::Walk(walk),
-        );
-        declarations::install(self, kernel, id, token, install)
-    }
-
     /// One more op on a token a caller is already waiting on: it goes
     /// behind whatever else is queued, counted with the rest and
     /// refused by nothing ([`QUEUE`]).
     fn hold(&self, token: Token, op: Op, then: Then) {
         let mut s = self.state.borrow_mut();
-        s.queue.push_back(Job { token, op, then });
+        s.put(Job { token, op, then });
     }
 
     /// The same on a token of the proxy's own, for the ops no caller
@@ -615,6 +539,16 @@ impl Proxy {
     fn own(&self, op: Op, then: Then) {
         let token = self.state.borrow_mut().token();
         self.hold(token, op, then);
+    }
+
+    /// The listing of `rd`: the one that is on its way, or a new one.
+    fn listing(&self, rd: Rd) -> Reply<Rd> {
+        let taken = self.state.borrow_mut().taken(rd);
+        let then = Then::Found { at: rd, want: Want::All };
+        taken.map_or_else(
+            || self.queue(Op::Children { rd }, then),
+            Reply::Pending,
+        )
     }
 
     /// One op for the Client and the token the caller waits on, or
@@ -625,7 +559,7 @@ impl Proxy {
             return Reply::err(Error::Busy);
         }
         let token = s.token();
-        s.queue.push_back(Job { token, op, then });
+        s.put(Job { token, op, then });
         Reply::Pending(token)
     }
 }
@@ -635,8 +569,7 @@ impl Driver for Proxy {
         // An empty name is the Kernel asking for the whole listing,
         // which is `Op::Children` at the Client.
         if name.is_empty() {
-            let then = Then::Found { at: rd, want: Want::All };
-            return self.queue(Op::Children { rd }, then);
+            return self.listing(rd);
         }
         let op = Op::Lookup { rd, name: String::from(name) };
         self.queue(op, Then::Found { at: rd, want: Want::One })
@@ -741,6 +674,8 @@ fn unlist(kernel: &Kernel, id: ModuleId, row: Rd) -> Result<(), Error> {
 fn forget(s: &mut State, below: &[Rd]) -> Vec<Token> {
     for server in below {
         s.refresh.remove(server);
+        s.ahead.remove(server);
+        s.moved.remove(server);
         if let Some(client) = s.to_client.remove(server) {
             s.to_server.remove(&client);
         }
@@ -770,7 +705,7 @@ fn waited(s: &mut State, job: &Job) -> Option<Token> {
         }
         Then::Drop
         | Then::Root { .. }
-        | Then::Shape(_)
+        | Then::Shape { .. }
         | Then::Declaration(_)
         | Then::Call(_)
         | Then::Parent(_)
@@ -889,7 +824,6 @@ const fn word(op: &Op) -> &'static str {
 
 fn references(then: &Then, rd: Rd) -> bool {
     match then {
-        Then::Shape(walk) => walk.rest.contains(&rd),
         Then::Declaration(loading) => declarations::references(loading, rd),
         Then::Parent(returned) | Then::ResultInfo(returned) => {
             identities::references(returned, rd)

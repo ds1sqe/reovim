@@ -242,6 +242,58 @@ impl Host {
         self.submitted(super::ModuleId(0), op.clone())
     }
 
+    /// Every op a remote asked of this Client's tree, run here and
+    /// answered, and then every change on an rd a remote watches
+    /// announced; how many ops were run.
+    ///
+    /// Called from the host's own loop and nowhere else. At any depth
+    /// but zero the Host is inside a slot of its own, and a served
+    /// read of a region's view inside that region's own view read is
+    /// the one `RefCell` borrowed twice; both guards below make that a
+    /// nothing rather than a panic. The list itself rides a `Since`
+    /// the loop already makes, so serving nothing costs no message.
+    ///
+    /// With nobody watching or listing, the sweep walks empty maps and
+    /// sends nothing, and the Host's own `emit` kept no event for it to
+    /// walk in the first place: nothing crosses while nobody reads. A
+    /// row that went is the one thing said whether anybody read it,
+    /// a mirror row nobody watches standing for it all the same.
+    pub fn serve(&self) -> usize {
+        self.serve_while(|| true)
+    }
+
+    /// As [`Self::serve`], but after each op only while `more` holds.
+    /// The rest is the next call's.
+    pub fn serve_while(&self, mut more: impl FnMut() -> bool) -> usize {
+        if self.depth.get() != 0 {
+            return 0;
+        }
+        let Ok(mut wire) = self.wire.try_borrow_mut() else {
+            return 0;
+        };
+        if wire.in_frame() {
+            drop(wire);
+            return self.serve_owned();
+        }
+        let mut next = wire.next_served();
+        drop(wire);
+        self.jobs.step(self);
+        let mut ran = 0;
+        while let Some((token, op)) = next {
+            // `ModuleId(0)` is the Client's own, which no `unload`
+            // reaches, so a remote's handle outlives every Plugin.
+            let outcome = self.served_op(&op);
+            self.noted(&op, &outcome);
+            let done = Op::Done { token, outcome };
+            let _ = self.wire.borrow_mut().request(done);
+            ran += 1;
+            next =
+                more().then(|| self.wire.borrow_mut().next_served()).flatten();
+        }
+        self.announce();
+        ran
+    }
+
     fn poll_serving(&self) -> bool {
         let Some((token, local)) = self.turns.borrow_mut().serving.pop_front()
         else {

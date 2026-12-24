@@ -1,4 +1,5 @@
-//! Declaration loading continues the same pending walk that found the row.
+//! Declaration loading continues what found the row: the one installation
+//! that wants it, or every walk that does.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -28,8 +29,15 @@ impl Installation {
     }
 }
 
+/// What a loaded declaration goes to.
+enum Whose {
+    Row(Installation),
+    /// The walks that wait for its hash ([`super::State::loads`]).
+    Walks,
+}
+
 pub(super) struct Loading {
-    install: Installation,
+    whose: Whose,
     hash: Hash,
     step: Step,
 }
@@ -64,62 +72,88 @@ pub(super) fn install(
             install.apis.push(known);
             continue;
         }
-        let name = alloc::format!("{:016x}", hash.0);
-        let op = Op::Lookup { rd: DECLS, name };
-        let loading = Loading { install, hash, step: Step::Lookup };
-        hold(proxy, token, op, loading);
+        ask(proxy, token, hash, Whose::Row(install));
         return Ok(());
     }
-    finish(proxy, kernel, id, token, install)
-}
-
-fn finish(
-    proxy: &Proxy,
-    kernel: &Kernel,
-    id: ModuleId,
-    token: Token,
-    install: Installation,
-) -> Result<(), Error> {
     let result = publish(proxy, kernel, id, &install);
     completed(proxy, kernel, id, token, install.after, result)
 }
 
+/// Ask for a declaration the walks named in [`super::State::loads`]
+/// wait for.
+pub(super) fn load(proxy: &Proxy, hash: Hash) {
+    let token = proxy.state.borrow_mut().token();
+    ask(proxy, token, hash, Whose::Walks);
+}
+
+fn ask(proxy: &Proxy, token: Token, hash: Hash, whose: Whose) {
+    let name = alloc::format!("{:016x}", hash.0);
+    let op = Op::Lookup { rd: DECLS, name };
+    hold(proxy, token, op, Loading { whose, hash, step: Step::Lookup });
+}
+
+/// The row of one installation, with every declaration it reports.
 fn publish(
     proxy: &Proxy,
     kernel: &Kernel,
     id: ModuleId,
     install: &Installation,
 ) -> Result<Rd, Error> {
-    if proxy.state.borrow().retired.contains(&install.client)
-        || !kernel.state.borrow().table.exists(install.parent)
-    {
-        return Err(Error::Gone);
-    }
-    renamed(proxy, &install.apis)?;
-    let calls = kernel.calls(id);
-    let known = proxy.state.borrow().to_server.get(&install.client).copied();
-    let rd = match (known, &install.after) {
-        (Some(rd), After::Refresh { row, stamp }) => {
-            if rd != *row
-                || proxy.state.borrow().refresh.get(row) != Some(stamp)
-            {
-                return Err(Error::Stale);
-            }
-            calls.report(rd, install.info.flags, &install.apis)?;
-            rd
-        }
-        (None, After::Refresh { .. }) => return Err(Error::Gone),
-        (Some(rd), _) => return Ok(rd),
-        (None, _) => {
-            super::row(&calls, install.parent, &install.info, &install.apis)?
-        }
+    let After::Refresh { row: refreshed, stamp } = &install.after else {
+        let Installation { client, parent, info, apis, .. } = install;
+        return self::row(proxy, kernel, id, (*client, *parent), info, apis);
     };
+    let (client, row) = (install.client, *refreshed);
+    placeable(proxy, kernel, client, install.parent)?;
+    renamed(proxy, &install.apis)?;
+    let known = proxy.state.borrow().to_server.get(&client).copied();
+    let known = known.ok_or(Error::Gone)?;
+    if known != row || proxy.state.borrow().refresh.get(&row) != Some(stamp) {
+        return Err(Error::Stale);
+    }
+    kernel.calls(id).report(row, install.info.flags, &install.apis)?;
+    told(proxy, client, row, &install.apis);
+    Ok(row)
+}
+
+/// The mirror row for the rd `client` under `parent`, made where there
+/// is none.
+pub(super) fn row(
+    proxy: &Proxy,
+    kernel: &Kernel,
+    id: ModuleId,
+    (client, parent): (Rd, Rd),
+    info: &Info,
+    apis: &[Decl],
+) -> Result<Rd, Error> {
+    placeable(proxy, kernel, client, parent)?;
+    renamed(proxy, apis)?;
+    let known = proxy.state.borrow().to_server.get(&client).copied();
+    if let Some(row) = known {
+        return Ok(row);
+    }
+    let row = super::row(&kernel.calls(id), parent, info, apis)?;
+    told(proxy, client, row, apis);
+    Ok(row)
+}
+
+fn placeable(
+    proxy: &Proxy,
+    kernel: &Kernel,
+    client: Rd,
+    parent: Rd,
+) -> Result<(), Error> {
+    let gone = proxy.state.borrow().retired.contains(&client)
+        || !kernel.state.borrow().table.exists(parent);
+    if gone { Err(Error::Gone) } else { Ok(()) }
+}
+
+fn told(proxy: &Proxy, client: Rd, row: Rd, apis: &[Decl]) {
     let mut state = proxy.state.borrow_mut();
-    state.bind(install.client, rd);
-    for decl in &install.apis {
+    state.bind(client, row);
+    for decl in apis {
         state.decls.insert(decl.hash(), decl.clone());
     }
-    Ok(rd)
 }
 
 /// One Client gives a name and version one meaning, as Modules do.
@@ -141,10 +175,6 @@ pub(super) fn completed(
     result: Result<Rd, Error>,
 ) -> Result<(), Error> {
     match after {
-        After::Walk(walk) => match result {
-            Ok(_) => proxy.walk(kernel, id, token, walk),
-            Err(error) => kernel.calls(id).done(token, Err(error)),
-        },
         After::Returned(returned) => super::identities::installed(
             proxy, kernel, id, token, *returned, result,
         ),
@@ -170,14 +200,15 @@ pub(super) fn answered(
     loading: Loading,
     outcome: Outcome,
 ) -> Result<(), Error> {
-    let Loading { install, hash, step } = loading;
+    let Loading { whose, hash, step } = loading;
+    if matches!(whose, Whose::Walks) {
+        proxy.heard(kernel, id, hash);
+    }
     match step {
-        Step::Lookup => {
-            lookup(proxy, kernel, id, token, install, hash, outcome)
-        }
-        Step::Open => opened(proxy, kernel, id, token, install, hash, outcome),
+        Step::Lookup => lookup(proxy, kernel, id, token, whose, hash, outcome),
+        Step::Open => opened(proxy, kernel, id, token, whose, hash, outcome),
         Step::Read { h, bytes } => {
-            read(proxy, token, install, hash, h, bytes, outcome);
+            read(proxy, token, whose, hash, h, bytes, outcome);
             Ok(())
         }
         Step::Close { result } => {
@@ -185,7 +216,7 @@ pub(super) fn answered(
                 Ok(Out::Unit) => Ok(decl),
                 other => Err(super::errored(&other)),
             });
-            loaded(proxy, kernel, id, token, install, result)
+            loaded(proxy, kernel, id, token, whose, hash, result)
         }
     }
 }
@@ -195,25 +226,19 @@ fn lookup(
     kernel: &Kernel,
     id: ModuleId,
     token: Token,
-    install: Installation,
+    whose: Whose,
     hash: Hash,
     outcome: Outcome,
 ) -> Result<(), Error> {
     let rd = match outcome {
         Ok(Out::Rd(rd)) => rd,
         other => {
-            return completed(
-                proxy,
-                kernel,
-                id,
-                token,
-                install.after,
-                Err(super::errored(&other)),
-            );
+            let refused = Err(super::errored(&other));
+            return loaded(proxy, kernel, id, token, whose, hash, refused);
         }
     };
     let op = Op::Open { rd, rights: Rights::READ };
-    hold(proxy, token, op, Loading { install, hash, step: Step::Open });
+    hold(proxy, token, op, Loading { whose, hash, step: Step::Open });
     Ok(())
 }
 
@@ -222,21 +247,15 @@ fn opened(
     kernel: &Kernel,
     id: ModuleId,
     token: Token,
-    install: Installation,
+    whose: Whose,
     hash: Hash,
     outcome: Outcome,
 ) -> Result<(), Error> {
     let h = match outcome {
         Ok(Out::Handle(h)) => h,
         other => {
-            return completed(
-                proxy,
-                kernel,
-                id,
-                token,
-                install.after,
-                Err(super::errored(&other)),
-            );
+            let refused = Err(super::errored(&other));
+            return loaded(proxy, kernel, id, token, whose, hash, refused);
         }
     };
     let op = Op::Read {
@@ -245,14 +264,14 @@ fn opened(
         len: u32::try_from(Decl::MAX_BYTES).unwrap_or(u32::MAX - 1) + 1,
     };
     let step = Step::Read { h, bytes: Vec::new() };
-    hold(proxy, token, op, Loading { install, hash, step });
+    hold(proxy, token, op, Loading { whose, hash, step });
     Ok(())
 }
 
 fn read(
     proxy: &Proxy,
     token: Token,
-    install: Installation,
+    whose: Whose,
     hash: Hash,
     h: Handle,
     mut bytes: Vec<u8>,
@@ -261,16 +280,16 @@ fn read(
     let chunk = match outcome {
         Ok(Out::Bytes(chunk)) => chunk,
         other => {
-            close(proxy, token, install, hash, h, Err(super::errored(&other)));
+            close(proxy, token, whose, hash, h, Err(super::errored(&other)));
             return;
         }
     };
     if chunk.len() > Decl::MAX_BYTES.saturating_sub(bytes.len()) {
-        close(proxy, token, install, hash, h, Err(Error::Invalid));
+        close(proxy, token, whose, hash, h, Err(Error::Invalid));
         return;
     }
     if chunk.is_empty() {
-        close(proxy, token, install, hash, h, parsed(&bytes, hash));
+        close(proxy, token, whose, hash, h, parsed(&bytes, hash));
         return;
     }
     bytes.extend(chunk);
@@ -280,7 +299,7 @@ fn read(
         len: u32::try_from(Decl::MAX_BYTES).unwrap_or(u32::MAX - 1) + 1,
     };
     let step = Step::Read { h, bytes };
-    hold(proxy, token, op, Loading { install, hash, step });
+    hold(proxy, token, op, Loading { whose, hash, step });
 }
 
 fn parsed(bytes: &[u8], hash: Hash) -> Result<Decl, Error> {
@@ -294,12 +313,12 @@ fn parsed(bytes: &[u8], hash: Hash) -> Result<Decl, Error> {
 fn close(
     proxy: &Proxy,
     token: Token,
-    install: Installation,
+    whose: Whose,
     hash: Hash,
     h: Handle,
     result: Result<Decl, Error>,
 ) {
-    let loading = Loading { install, hash, step: Step::Close { result } };
+    let loading = Loading { whose, hash, step: Step::Close { result } };
     hold(proxy, token, Op::Close { h }, loading);
 }
 
@@ -308,9 +327,14 @@ fn loaded(
     kernel: &Kernel,
     id: ModuleId,
     token: Token,
-    mut install: Installation,
+    whose: Whose,
+    hash: Hash,
     result: Result<Decl, Error>,
 ) -> Result<(), Error> {
+    let Whose::Row(mut install) = whose else {
+        proxy.declared(kernel, id, hash, &result);
+        return Ok(());
+    };
     match result {
         Ok(decl) => {
             install.apis.push(decl);
@@ -333,7 +357,13 @@ fn warn(kernel: &Kernel, row: Rd, error: Error) {
 }
 
 pub(super) fn references(loading: &Loading, rd: Rd) -> bool {
-    loading.install.client == rd
-        || matches!(&loading.install.after, After::Returned(returned)
+    let Whose::Row(install) = &loading.whose else { return false };
+    install.client == rd
+        || matches!(&install.after, After::Returned(returned)
             if super::identities::references(returned, rd))
+}
+
+/// Whether the walks wait for this one, and not a caller.
+pub(super) const fn shared(loading: &Loading) -> bool {
+    matches!(loading.whose, Whose::Walks)
 }

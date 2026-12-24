@@ -262,11 +262,7 @@ impl Client {
         self.tree.broken_reply.take()
     }
 
-    /// What is left to serve, taken out.
-    pub(crate) fn take_served(&mut self) -> Vec<(Token, Op)> {
-        core::mem::take(&mut self.served)
-    }
-
+    /// The next of what is left to serve, taken out.
     pub(crate) fn next_served(&mut self) -> Option<(Token, Op)> {
         (!self.served.is_empty()).then(|| self.served.remove(0))
     }

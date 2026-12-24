@@ -141,7 +141,7 @@ impl Kernel {
         immediate_open: bool,
     ) -> (Answer, Option<Trace>) {
         let trace = tracing(self, caller, &op);
-        let limited = self.reads_client(&op);
+        let client = self.reads_client(&op);
         let answer = match op {
             Op::Lookup { rd, name } => lookup(self, caller, rd, &name),
             Op::Open { rd, rights } => open(self, caller, rd, rights),
@@ -169,8 +169,9 @@ impl Kernel {
             // takes both before dispatch ever sees them.
             Op::Done { .. } | Op::Changed { .. } => Err(Error::Unsupported),
         };
-        if limited && let Ok(Reply::Pending(token)) = &answer {
-            self.state.borrow_mut().pending.limit(*token, self.now());
+        if let (Some(client), Ok(Reply::Pending(token))) = (client, &answer) {
+            let now = self.now();
+            self.state.borrow_mut().pending.limit(client, *token, now);
         }
         let answer = if immediate_open {
             abandon_open(self, caller, answer)

@@ -230,7 +230,8 @@ impl Connection {
     /// again carries the same ops, and a sequence sent twice takes
     /// none out of the queue.
     fn serving(&self, kernel: &Kernel, reply: Reply<Out>) -> Reply<Out> {
-        let Some((proxy, _)) = &self.proxy else { return reply };
+        let Some((proxy, id)) = &self.proxy else { return reply };
+        kernel.state.borrow_mut().pending.awake(*id);
         match reply {
             Reply::Ready(Ok(Out::Events { events, cursor, .. })) => {
                 let serve = proxy.take_out(kernel);

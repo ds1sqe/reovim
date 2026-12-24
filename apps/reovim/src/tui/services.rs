@@ -1,5 +1,7 @@
 //! The background services the terminal loop ticks between keys.
 
+use std::time::{Duration, Instant};
+
 use super::{Editor, Host, Rc, Served, Tui};
 
 pub(super) struct Services {
@@ -31,6 +33,16 @@ impl Services {
         );
         tui.service("check diagnostics", diagnostics);
     }
+}
+
+/// What a remote asked of this Client's tree, answered between two
+/// frames: one op where a key waits for its frame, else for a moment.
+/// When that was, if anything was asked.
+pub(super) fn answer(host: &Host, key: bool) -> Option<Instant> {
+    const SLICE: Duration = Duration::from_millis(4);
+    let began = Instant::now();
+    let ran = host.serve_while(|| !key && began.elapsed() < SLICE);
+    (ran > 0).then(Instant::now)
 }
 
 pub(super) fn editor(

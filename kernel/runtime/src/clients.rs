@@ -95,9 +95,9 @@ impl Kernel {
         Err(Error::Busy)
     }
 
-    /// Whether `op` only reads the tree of a Client. Anything that may
-    /// change it waits for as long as it takes.
-    pub(crate) fn reads_client(&self, op: &Op) -> bool {
+    /// The Client whose tree `op` only reads. Anything that may change
+    /// it waits for as long as it takes.
+    pub(crate) fn reads_client(&self, op: &Op) -> Option<ModuleId> {
         let s = self.state.borrow();
         let rd = match op {
             Op::Lookup { rd, .. } | Op::Children { rd } => Some(*rd),
@@ -113,9 +113,12 @@ impl Kernel {
                 .and_then(|_| s.handles.get(h).map(|slot| slot.rd)),
             _ => None,
         };
-        let owner = rd.and_then(|rd| s.table.get(rd).ok()).map(|e| e.owner);
-        matches!(owner, Some(Owner::Driver { module, .. })
-            if of_client(&s, module))
+        match s.table.get(rd?).ok()?.owner {
+            Owner::Driver { module, .. } if of_client(&s, module) => {
+                Some(module)
+            }
+            _ => None,
+        }
     }
 }
 

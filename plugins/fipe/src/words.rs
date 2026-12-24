@@ -123,16 +123,15 @@ impl<'a> Call<'a> {
             .unwrap_or_else(|| error.to_string())
     }
 
-    /// The Client that a call waited for in vain.
+    /// The Client that a call waited for in vain. The Kernel waits the
+    /// limit out once, and refuses the calls after that at once.
     fn silent(&self, error: &CallError) -> Option<String> {
         let CallError::Refused(Error::Busy) = error else { return None };
         let spent = time(self.ctx)?.saturating_sub(self.began?);
-        let (last, before) = self.clients.split_last()?;
-        if spent < LIMIT {
-            return None;
-        }
-        let silent = before.iter().find(|client| client.silent(self.ctx));
-        let id = &silent.unwrap_or(last).id;
+        let silent = self.clients.iter().find(|one| one.silent(self.ctx));
+        // It may run again by now.
+        let waited = || self.clients.last().filter(|_| spent >= LIMIT);
+        let id = &silent.or_else(waited)?.id;
         Some(format!("Busy: client {id} gave no answer in 2 s"))
     }
 

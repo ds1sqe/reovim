@@ -37,6 +37,8 @@ pub struct Wait {
     /// When its Client was last heard on it, or the op was run, for a
     /// read that does not wait for ever.
     since: Option<u64>,
+    /// The Client such a read waits for.
+    client: Option<ModuleId>,
     pub state: State,
 }
 
@@ -51,6 +53,7 @@ impl Wait {
             listing: None,
             call: None,
             since: None,
+            client: None,
             state: State::Waiting,
         }
     }
@@ -67,6 +70,9 @@ pub struct Pending {
     by_token: BTreeMap<Token, Wait>,
     by_driver: BTreeMap<(ModuleId, u64), Producer>,
     next: u64,
+    /// Clients that let a limit pass and were not heard since: who asks
+    /// one of them now does not wait the limit out again.
+    silent: BTreeSet<ModuleId>,
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +83,12 @@ struct Producer {
 
 impl Pending {
     pub const fn new() -> Self {
-        Self { by_token: BTreeMap::new(), by_driver: BTreeMap::new(), next: 1 }
+        Self {
+            by_token: BTreeMap::new(),
+            by_driver: BTreeMap::new(),
+            next: 1,
+            silent: BTreeSet::new(),
+        }
     }
 
     /// A slot answered `Pending(own)`; `Invalid` if `own` is outstanding.
@@ -103,11 +114,19 @@ impl Pending {
         Ok(())
     }
 
-    /// This wait began at `now` and has a limit.
-    pub fn limit(&mut self, token: Token, now: u64) {
+    /// This wait on the Client `module` began at `now` and has a limit,
+    /// which a silent Client has let pass already.
+    pub fn limit(&mut self, module: ModuleId, token: Token, now: u64) {
+        let since = if self.silent.contains(&module) { 0 } else { now };
         if let Some(wait) = self.by_token.get_mut(&token) {
-            wait.since = Some(now);
+            wait.since = Some(since);
+            wait.client = Some(module);
         }
+    }
+
+    /// The Client asks what there is to do, so it runs.
+    pub fn awake(&mut self, module: ModuleId) {
+        self.silent.remove(&module);
     }
 
     /// The Client answered one of the ops behind this wait, which goes on
@@ -131,7 +150,12 @@ impl Pending {
         let over = wait.caller == caller
             && matches!(wait.state, State::Waiting)
             && wait.since.is_some_and(late);
-        if over { self.by_token.remove(&token) } else { None }
+        if !over {
+            return None;
+        }
+        let wait = self.by_token.remove(&token)?;
+        self.silent.extend(wait.client);
+        Some(wait)
     }
 
     /// The same for the `open` that made `handle`, whose `done` the
