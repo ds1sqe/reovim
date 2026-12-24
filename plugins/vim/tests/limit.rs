@@ -451,11 +451,22 @@ fn a_block_change_refused_at_escape_gives_back_what_it_took() {
     assert!(now.0 == stood.0, "the registers");
     // The marks `[`, `]` and `.` are where every undo puts them.
     assert_eq!((now.2, now.3, now.4), (stood.2, stood.3, stood.4));
-    // An arrow ends the undo step, so one more change puts the rows back.
-    typed(&mut vim, "1gg0l<C-v>G");
-    let at = vim.position();
-    let end = typed(&mut vim, &format!("c{}<Left><Esc>", "Q".repeat(40)));
-    assert!(matches!(end, Effect::Edits(_)));
-    assert!(vim.text() == text && kept(&vim).0 == stood.0);
-    assert_eq!(vim.position(), at);
+    // An arrow ends the undo step: each is undone, and nothing is added.
+    for (keys, steps) in [("<Left>", 1), ("<Left>Z", 2)] {
+        typed(&mut vim, "1gg0l<C-v>G");
+        let at = vim.position();
+        let first = format!("c{}", "Q".repeat(40));
+        typed(&mut vim, &first);
+        let half = String::from(vim.text());
+        let end = typed(&mut vim, &format!("{keys}<Esc>"));
+        assert_eq!((end, vim.notice().2), (Effect::Undo, SAID));
+        if steps == 2 {
+            vim.loaded(half.as_bytes());
+            assert!(vim.undoes_on(), "the step before the arrow");
+        }
+        vim.loaded(text.as_bytes());
+        assert!(!vim.undoes_on(), "{keys}: no change before the insert");
+        assert!(vim.text() == text && kept(&vim).0 == stood.0);
+        assert_eq!(vim.position(), at);
+    }
 }

@@ -82,6 +82,24 @@ impl Buffers {
         ctx.changed(rd, Kind::Modify)
     }
 
+    /// Room for more edits, what is pending flushed where there is none.
+    pub(super) fn reserve_pending(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        edits: usize,
+        bytes: usize,
+    ) -> Result<bool, Error> {
+        if self.on(rd, |draft| !draft.over_budget(edits, bytes))? {
+            return Ok(false);
+        }
+        match self.flushed(ctx, rd) {
+            Ok(()) | Err(Error::NoSpace) => {}
+            Err(error) => return Err(error),
+        }
+        self.on(rd, |draft| draft.overflow(edits, bytes))
+    }
+
     fn pending_append(
         &self,
         ctx: &dyn Calls,

@@ -582,8 +582,14 @@ impl Vim {
         let origin = self.window.visual_origin;
         let lines = (first, last);
         let ends = (origin, origin);
-        self.buffer_state.undone.put =
-            Some(VisualPut { origin, lines, back: None, unchanged, ends });
+        self.buffer_state.undone.put = Some(VisualPut {
+            origin,
+            lines,
+            back: None,
+            unchanged,
+            goes_on: false,
+            ends,
+        });
     }
 
     /// `put` is what the selection gave way to.

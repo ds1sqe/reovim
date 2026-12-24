@@ -171,6 +171,26 @@ fn edits_completion_history_and_session_focus_use_the_owner() {
     assert_eq!(s.shown(), "/");
 }
 
+/// A line left with Esc, Ctrl-C or an Alt key is there again on Up, and
+/// was not submitted; an empty one is not kept.
+#[test]
+fn a_line_that_was_left_is_in_the_history() {
+    let s = Scene::new("minibuffer-left");
+    for (label, key) in
+        [(":", Key::Esc), ("/", Key::Ctrl('c')), ("?", Key::Alt('j'))]
+    {
+        s.open(label, "left").unwrap();
+        s.key(key).unwrap();
+        s.open(label, "").unwrap();
+        s.key(Key::Esc).unwrap();
+        s.open(label, "").unwrap();
+        s.key(Key::Up).unwrap();
+        assert_eq!(s.shown(), format!("{label}left"));
+        s.key(Key::Esc).unwrap();
+    }
+    assert!(s.owner.submitted.borrow().is_empty());
+}
+
 #[test]
 fn rejected_edits_keep_the_line_and_submit_failure_still_ends_it() {
     let s = Scene::new("minibuffer-refused");

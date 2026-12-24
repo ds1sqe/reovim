@@ -80,9 +80,11 @@ pub struct Before {
     /// The registers, where the insert is a `c` and so writes them.
     registers: Option<(Option<Register>, BTreeMap<char, Register>)>,
     text: String,
-    /// Whether one undo takes back the insert and nothing else: not in a
-    /// macro that made changes before it, nor after an arrow key.
-    pub own: bool,
+    /// Whether undo takes back the insert and nothing else: not in a
+    /// macro that made changes before it.
+    own: bool,
+    /// The undo steps an arrow key ended inside the insert.
+    pub steps: usize,
 }
 
 impl Trial {
@@ -218,14 +220,16 @@ impl Vim {
             registers: takes.then(registers),
             text: self.buffer_state.text.clone(),
             own: !shared,
+            steps: 0,
         }
     }
 
     /// The row typed on, and what a `c` took, as before the block insert:
-    /// one undo, or where that is not the insert alone, one more change.
+    /// one undo of each of its steps, `joining` telling whether the last
+    /// has a change, or where that is not the insert alone, one more change.
     /// Where a `c` took too much to be put back by one, it is the undo all
     /// the same, and the registers keep what was taken.
-    fn uninserted(&mut self, before: Before) -> Effect {
+    fn uninserted(&mut self, before: Before, joining: bool) -> Effect {
         let back = self.rows_back(&before.text);
         let fits = !before.own && self.fits(&back, 0);
         if (before.own || fits)
@@ -240,12 +244,15 @@ impl Vim {
             self.clamp();
             return Effect::Edits(back);
         }
-        if let Some(change) = self.buffer_state.undone.before.last_mut() {
+        let steps = before.steps + usize::from(joining);
+        let made = self.buffer_state.undone.before.iter_mut().rev();
+        for (step, change) in made.take(steps).enumerate() {
             change.put = Some(VisualPut {
                 origin,
                 lines: (origin.line, origin.line),
                 back: None,
                 unchanged: false,
+                goes_on: step + 1 < steps,
                 ends: (origin, origin),
             });
         }
@@ -321,7 +328,7 @@ impl Vim {
         }
         *effect = self.error(&why);
         if let Some(block) = trial.block {
-            *effect = self.uninserted(block.before);
+            *effect = self.uninserted(block.before, trial.joining);
             return *effect == Effect::Undo;
         }
         true

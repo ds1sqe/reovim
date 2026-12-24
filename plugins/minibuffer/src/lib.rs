@@ -263,6 +263,10 @@ impl Minibuffer {
         mut session: Session,
         submitted: Option<String>,
     ) -> Result<(), Error> {
+        if submitted.is_none() {
+            // As Vim: a line that was left is in the history too.
+            session.editing.line.key(Key::Enter);
+        }
         session.editing.begin("");
         self.state
             .borrow_mut()

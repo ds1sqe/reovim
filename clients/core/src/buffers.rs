@@ -46,6 +46,7 @@
 
 mod canonical;
 mod flushing;
+mod fold;
 mod history_turn;
 mod overwrite;
 mod ownership;
@@ -609,7 +610,9 @@ impl Buffers {
         self.paged_edits(ctx, rd, edits)?;
         let more = edits.len();
         let bytes = edits.iter().map(|edit| edit.text.len()).sum();
-        let overflow = self.reserve_pending(ctx, rd, more, bytes)?;
+        let folded = self.on(rd, |draft| draft.folded(edits))?;
+        let overflow =
+            folded.is_none() && self.reserve_pending(ctx, rd, more, bytes)?;
         let mut s = self.state.borrow_mut();
         let draft = drafted(&mut s, rd)?;
         if expected != 0 && expected != draft.revision()? {
@@ -632,7 +635,9 @@ impl Buffers {
         if overflow && let Some(log) = draft.working.as_mut() {
             log.overflow = true;
         }
-        if !draft.working.as_ref().is_some_and(|log| log.overflow) {
+        if let Some(folded) = folded {
+            draft.pending = folded;
+        } else if !draft.working.as_ref().is_some_and(|log| log.overflow) {
             draft.pending.extend_from_slice(edits);
         }
         if draft.freeze == Freeze::Paused {
@@ -643,23 +648,6 @@ impl Buffers {
         drop(s);
         self.syntax(rd, |syntax| syntax.feed(ctx, edits))?;
         ctx.changed(rd, Kind::Modify)
-    }
-
-    fn reserve_pending(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        edits: usize,
-        bytes: usize,
-    ) -> Result<bool, Error> {
-        if self.on(rd, |draft| !draft.over_budget(edits, bytes))? {
-            return Ok(false);
-        }
-        match self.flushed(ctx, rd) {
-            Ok(()) | Err(Error::NoSpace) => {}
-            Err(error) => return Err(error),
-        }
-        self.on(rd, |draft| draft.overflow(edits, bytes))
     }
 
     /// The pending revision as one `replace_many` on `over`. A draft

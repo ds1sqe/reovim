@@ -141,6 +141,9 @@ impl Editor {
             }
             Err(error) => self.fails(&format!("E: history: {error:?}")),
         }
+        if history.back && result.is_ok() && self.vim.borrow_mut().undoes_on() {
+            return self.start_history(ctx, true);
+        }
         Ok(())
     }
 

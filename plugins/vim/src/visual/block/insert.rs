@@ -189,7 +189,7 @@ impl Vim {
         if self.joining
             && let Some(insert) = &mut self.window.block
         {
-            insert.before.own = false;
+            insert.before.steps += 1;
         }
         self.joining = false;
     }

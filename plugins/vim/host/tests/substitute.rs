@@ -286,6 +286,38 @@ fn a_block_insert_too_large_at_escape_is_taken_back_whole() {
     block_refused(1_864, "<C-v>G", &format!("c{}", "Q".repeat(40)));
 }
 
+/// An arrow key ends an undo step inside the insert: undo goes past
+/// each of them, and none is left to take back.
+#[test]
+fn a_block_insert_refused_after_an_arrow_leaves_no_step_of_it() {
+    block_refused(1_900, "<C-v>G", "IQQ<Left>Q");
+    block_refused(1_900, "<C-v>G", "IQQ<Left>Q<Left>Q");
+    let typed = "Q".repeat(40);
+    block_refused(1_864, "<C-v>G", &format!("c{typed}<Left>Q"));
+}
+
+/// What a `c` takes from wide rows and what Escape puts there are each
+/// more than half of what one step holds, and one step still.
+#[test]
+fn a_change_of_a_large_block_is_undone_by_one_u() {
+    for rows in [900, 1_864] {
+        let old = wide(rows);
+        let (_rig, host, editor, mut tui) = scene("large", old.as_bytes());
+        typed(&mut tui, "x0<C-v>GlcQZ<Esc>");
+        let row = |now: &str| now.replace("ab o", "QZ o");
+        let first = row(&old).replacen("QZ o", "QZo", 1);
+        assert!(editor.text() == first, "{rows}: every row");
+        let draft = ops::bytes(&host.own(), tui.over().unwrap()).unwrap();
+        assert!(draft == first.as_bytes(), "{rows}: the draft");
+        typed(&mut tui, "u");
+        assert!(editor.text() == old[1..], "{rows}: one step");
+        typed(&mut tui, "<C-r>");
+        assert!(editor.text() == first, "{rows}: and back");
+        typed(&mut tui, "uu");
+        assert!(editor.text() == old, "{rows}: `x` is a step of its own");
+    }
+}
+
 /// An arrow key ends an undo step inside the insert, and a macro is one
 /// step with what it did before: one more edit takes the insert back.
 #[test]

@@ -17,6 +17,9 @@ pub struct VisualPut {
     /// The last line an undo of a put over a block gives back.
     pub back: Option<usize>,
     pub unchanged: bool,
+    /// An undo of it goes on with the change before, both being of a
+    /// block insert that was refused.
+    pub goes_on: bool,
     /// What was put, for the next `gv`.
     pub ends: (Pos, Pos),
 }
@@ -227,6 +230,29 @@ impl Vim {
     /// ```
     pub const fn history_refused(&mut self) {
         self.buffer_state.undone.walking = None;
+    }
+
+    /// Whether the undo just made is only a part of one, and another is to
+    /// follow it: an arrow key ends a step inside a block insert, which
+    /// is taken back whole when it is refused.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Effect, Vim};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"ab\n");
+    /// vim.ran(|vim| vim.replace(0, 1, "x".into()));
+    /// vim.ran(|_| Effect::Undo);
+    /// vim.loaded(b"ab\n");
+    /// assert!(!vim.undoes_on(), "one step, and it is over");
+    /// ```
+    pub fn undoes_on(&mut self) -> bool {
+        let undone = self.buffer_state.undone.next_change(true);
+        let on =
+            undone.and_then(|change| change.put).is_some_and(|put| put.goes_on);
+        if on {
+            self.buffer_state.undone.walking = Some(false);
+        }
+        on
     }
 
     /// A changed reload outside a history step can bring in another

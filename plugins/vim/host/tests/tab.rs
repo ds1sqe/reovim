@@ -294,7 +294,8 @@ fn the_colon_line_and_the_searches_keep_a_history_each() {
     typed(&mut tui, "<Esc>");
     assert_eq!(said_after(&mut tui, "?<Up>"), "?two", "one search history");
     typed(&mut tui, "<Esc>");
-    assert_eq!(said_after(&mut tui, ":<Up>"), ":ls", "not the search's");
+    // The newest `:` line is the one that Esc left, and nvim keeps it.
+    assert_eq!(said_after(&mut tui, ":<Up>"), ":l", "not the search's");
     typed(&mut tui, "<Esc>");
 }
 
