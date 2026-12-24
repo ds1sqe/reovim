@@ -160,7 +160,9 @@ fn said_during_the_wait(name: &str, mut messages: i32) -> String {
 fn a_long_wait_for_the_disk_names_the_file_on_the_terminal() {
     let line = "reovim: still saving \"module/slow/file\"\n";
     assert_eq!(said_during_the_wait("wait-says-slow", 600), line);
-    assert_eq!(said_during_the_wait("wait-says-quick", 1), "");
+    for (name, messages) in [("wait-says-quick", 1), ("wait-says-soon", 40)] {
+        assert_eq!(said_during_the_wait(name, messages), "", "{name}");
+    }
 }
 
 /// The disk answers only once the attached Client is gone.

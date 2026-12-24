@@ -24,7 +24,10 @@ struct Mounted {
 
 /// `big` changed in Hex, then shown again as a new view of the change.
 fn mounted(name: &str, bytes: &[u8]) -> Mounted {
-    let rig = Rig::new(name);
+    mounted_in(Rig::new(name), bytes)
+}
+
+fn mounted_in(rig: Rig, bytes: &[u8]) -> Mounted {
     rig.load("hex", reovim_module_hex::boot("")).unwrap();
     rig.file("big", bytes);
     let host = rig.utilities();
@@ -134,6 +137,41 @@ fn a_change_on_its_way_when_the_save_lands_is_kept() {
     }
     assert!(editor.text().starts_with("00000000: 4536"));
     assert!(changed(&ctx, view));
+}
+
+fn insert(ctx: &dyn Calls, draft: Rd, text: String) {
+    let h = ctx.open(draft, Rights::READ | Rights::WRITE).unwrap();
+    let edit = text::Edit { at: 0, len: 0, text };
+    text::Call(&mut &*ctx, h).replace(edit).unwrap();
+    ops::close(ctx, h).unwrap();
+}
+
+/// A quit reads the state of the Buffer below a view, which does not have
+/// what is still on its way from the text.
+#[test]
+fn a_text_below_a_view_on_its_way_is_unsaved() {
+    let Mounted { rig, editor, host, tui: _tui, file, .. } =
+        mounted("unsent-below", b"00\n");
+    let ctx = host.own();
+    saved(&host, file);
+    assert_eq!(editor.unsaved_draft(&ctx, file), Ok(false));
+    let frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    insert(&ctx, file, "x".into());
+    assert_eq!(editor.unsaved_draft(&ctx, file), Ok(true));
+    drop(frame);
+    rig.hold_flush(false);
+}
+
+#[test]
+fn a_text_below_a_view_that_is_refused_is_unsaved() {
+    let Mounted { rig: _rig, editor, host, tui: _tui, file, .. } =
+        mounted_in(Rig::holding("refused-below", 64), b"00\n");
+    let ctx = host.own();
+    saved(&host, file);
+    insert(&ctx, file, "x".repeat(200));
+    assert_eq!(all_sent(&ctx, file), Ok(true), "only the refusal tells");
+    assert_eq!(editor.unsaved_draft(&ctx, file), Ok(true));
 }
 
 #[test]
