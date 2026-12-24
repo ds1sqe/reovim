@@ -19,7 +19,7 @@ pub struct Local {
     connection: Connection,
     files: Files,
     /// The server's links, when this Client shares a thread with them;
-    /// `None` for one that waits on nobody, as the log's sink does.
+    /// `None` for one that waits on nobody.
     links: Option<Rc<RefCell<Links>>>,
     queued: Option<Vec<u8>>,
 }

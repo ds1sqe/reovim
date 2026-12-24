@@ -12,15 +12,19 @@ use std::time::{Duration, Instant};
 
 use reovim_host::{clock, fs, link, mem, provider, wake};
 use reovim_kernel_interface::wire::MAX_FRAME_BYTES;
-use reovim_kernel_interface::{
-    Booted, Error, ModuleId, Op, Out, Rd, Reply, Rights,
-};
-use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader, ROOT};
+use reovim_kernel_interface::{Booted, Error, ModuleId, Op, Rd, Rights};
+use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader};
 use reovim_module_text::Text;
+#[cfg(test)]
+use {
+    reovim_kernel_interface::{Out, Reply},
+    reovim_kernel_runtime::ROOT,
+};
 
 use crate::Fail;
 use crate::link::MODULES;
 use crate::log::Sink;
+use crate::own::Own;
 
 /// Maximum messages before the terminal loop can handle input again.
 pub const REMOTE_BATCH: usize = 16;
@@ -229,43 +233,14 @@ fn construct(
     }
 }
 
-/// `/sys/<name>` written `value`, on a caller of the boot's own that
+/// `/sys/<name>` written `value`, on a caller of the app's own that
 /// ends with the write.
-fn set(kernel: &Kernel, name: &str, value: &str) -> Result<(), Error> {
-    let caller = kernel.caller_new();
-    let written = written(kernel, caller, name, value);
-    kernel.caller_end(caller);
-    written
-}
-
-fn written(
-    kernel: &Kernel,
-    caller: reovim_kernel_interface::Caller,
-    name: &str,
-    value: &str,
-) -> Result<(), Error> {
-    let seq = std::cell::Cell::new(0);
-    let step = |op: Op| -> Result<Out, Error> {
-        seq.set(seq.get() + 1);
-        match kernel.submit(caller, seq.get(), op) {
-            Reply::Ready(result) => result,
-            Reply::Pending(_) => Err(Error::Unsupported),
-        }
-    };
-    let mut rd = ROOT;
-    for part in format!("sys/{name}").split('/') {
-        let name = part.to_string();
-        let Out::Rd(next) = step(Op::Lookup { rd, name })? else {
-            return Err(Error::Invalid);
-        };
-        rd = next;
-    }
-    let Out::Handle(h) = step(Op::Open { rd, rights: Rights::WRITE })? else {
-        return Err(Error::Invalid);
-    };
+pub fn set(kernel: &Kernel, name: &str, value: &str) -> Result<(), Error> {
+    let mut own = Own::new(kernel);
+    let h = own.open(name, Rights::WRITE)?;
     let bytes = value.as_bytes().to_vec();
-    step(Op::Write { h, at: 0, bytes })?;
-    step(Op::Close { h })?;
+    own.step(Op::Write { h, at: 0, bytes })?;
+    own.step(Op::Close { h })?;
     Ok(())
 }
 

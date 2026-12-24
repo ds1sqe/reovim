@@ -1,17 +1,57 @@
 //! Walk the server and the editor's own containers after the first frame.
 
-use super::{Editor, Local, ROOT, Tui, clip, dev, git_service, plugins, table};
+use super::{
+    Editor, Kernel, Local, ROOT, Rc, Sink, Tui, clip, dev, git_service,
+    plugins, table,
+};
 use crate::{client, server};
 use reovim_kernel_interface::Flags;
 use reovim_sdk::{cell, ops};
 
 #[test]
 fn every_container_in_the_started_editor_lists_its_children() {
-    let rig = reovim_rig::Rig::new("started-tree");
+    lists("started-tree", |_, _| {});
+}
+
+/// What the app itself writes to the log at start, and reads from it for
+/// `--log`, opens no session: nobody would answer for one.
+#[test]
+fn a_start_warning_and_a_log_file_leave_no_session() {
+    lists("told-tree", |kernel, dir| {
+        let module = dir.join("syntax.rvm");
+        std::fs::write(&module, b"not a module").unwrap();
+        let before = callers(kernel);
+        crate::syntax::load_path(kernel, &module, None);
+        assert_eq!(callers(kernel), before, "the warning's is still there");
+        let path = dir.join("log");
+        let mut sink = Sink::open(kernel, path.to_str().unwrap())
+            .unwrap_or_else(|error| panic!("{error}"));
+        sink.step().unwrap_or_else(|error| panic!("{error}"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let said = format!("syntax: module {}", module.display());
+        assert_eq!(text.matches(&said).count(), 1, "{text}");
+        sink
+    });
+}
+
+/// How many callers the Kernel's core names.
+fn callers(kernel: &Kernel) -> usize {
+    let core = kernel.core().unwrap();
+    let core = String::from_utf8_lossy(&core);
+    core.lines().filter(|line| line.starts_with("caller ")).count()
+}
+
+/// `before` runs ahead of the editor; what it answers lives as long.
+fn lists<T>(
+    name: &str,
+    before: impl FnOnce(&Rc<Kernel>, &std::path::Path) -> T,
+) {
+    let rig = reovim_rig::Rig::new(name);
     rig.file("note.md", b"# heading\n");
     let (kernel, _modules) =
         server::boot(rig.dir().to_str().unwrap(), &[], None)
             .unwrap_or_else(|error| panic!("{error}"));
+    let _alive = before(&kernel, rig.dir());
     let host = client::over(Local::client(&kernel, None).unwrap())
         .unwrap_or_else(|error| panic!("{error}"));
     let _git = git_service(&host).unwrap();
@@ -27,6 +67,9 @@ fn every_container_in_the_started_editor_lists_its_children() {
         host.load(name, service.module, service.drivers).unwrap();
     }
     let ctx = &host.own();
+    // Before the walk, which a session nobody answers for would stop.
+    let sessions = cell::resolve(ctx, ROOT, "/session").unwrap();
+    assert_eq!(ops::children(ctx, sessions).unwrap().len(), 1);
     let editor = Editor::new();
     let service = cell::resolve(ctx, ROOT, "/self/directories/list").unwrap();
     editor.directory_provider(service, None);

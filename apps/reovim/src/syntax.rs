@@ -4,11 +4,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use reovim_client::Rights;
 use reovim_kernel_interface::Error;
 use reovim_kernel_runtime::{Kernel, Loader};
 
-use crate::local::Local;
 use crate::server::Files;
 
 fn location(
@@ -37,16 +35,14 @@ pub fn load(kernel: &Rc<Kernel>, wake: Option<reovim_host::wake::Sender>) {
     load_path(kernel, &path, wake);
 }
 
-fn load_path(
+pub fn load_path(
     kernel: &Rc<Kernel>,
     path: &std::path::Path,
     wake: Option<reovim_host::wake::Sender>,
 ) {
     if let Err(error) = installed(kernel, path, wake) {
-        warn(
-            kernel,
-            &format!("<4>syntax: module {}: {error:?}", path.display()),
-        );
+        let text = format!("<4>syntax: module {}: {error:?}", path.display());
+        let _ = crate::server::set(kernel, "log", &text);
     }
 }
 
@@ -62,14 +58,6 @@ fn installed(
     }
     let path = path.to_str().ok_or(Error::Invalid)?;
     Files { wake }.load(kernel, path)
-}
-
-fn warn(kernel: &Rc<Kernel>, text: &str) {
-    let Ok(mut client) = Local::client(kernel, None) else { return };
-    let Ok(rd) = client.resolve("/sys/log") else { return };
-    let Ok(h) = client.open(rd, Rights::WRITE) else { return };
-    let _ = client.write(h, 0, text.as_bytes().to_vec());
-    let _ = client.close(h);
 }
 
 #[test]
@@ -92,6 +80,8 @@ fn installed_location_follows_the_data_directory() {
 
 #[test]
 fn absent_payload_is_silent_and_invalid_payload_warns_once() {
+    use crate::local::Local;
+    use reovim_client::Rights;
     use reovim_kernel_runtime::{Heap, Limits};
     let kernel = Rc::new(Kernel::new(|| 0, Heap::default, Limits::default()));
     let dir = std::env::temp_dir()

@@ -12,9 +12,9 @@ fn message(line: &str) -> &str {
 #[test]
 fn the_log_file_holds_every_entry() {
     let server = Server::with("file", &[], true);
-    // Startup finishes with the sink's own connection.
-    let first =
-        server.logged(|text| text.contains(" kernel 6 connect session="));
+    let last = include_str!("../modules").lines().last().unwrap();
+    let last = format!(" kernel 6 load module={last}\n");
+    let first = server.logged(|text| text.contains(&last));
     let loaded: Vec<_> = first
         .lines()
         .filter_map(|line| {
@@ -26,7 +26,8 @@ fn the_log_file_holds_every_entry() {
     assert!(first.starts_with("1 "), "{first}");
     // Each at its level: the Kernel's own are `info`, which is 6.
     assert!(first.contains(" kernel 6 load module=fs\n"), "{first}");
-    assert!(first.contains(" kernel 6 connect session="), "{first}");
+    // Writing the file is no session: nobody would answer for one.
+    assert!(!first.contains("connect session="), "{first}");
 
     server.out(&["-c", "\"new\" | put /module/fs/root/made"]);
     assert_eq!(server.disk("made"), b"new");

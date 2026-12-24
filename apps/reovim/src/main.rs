@@ -13,6 +13,7 @@ mod git;
 mod jobs;
 mod local;
 mod log;
+mod own;
 mod remote;
 mod server;
 mod startup;
