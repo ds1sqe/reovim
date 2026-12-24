@@ -71,7 +71,8 @@ impl Vim {
     }
 
     /// `m`, `@` and `q` with the `name` after them: the selection
-    /// stays. As nvim, `.` types what a macro typed, not its name.
+    /// stays, but for a macro on each of its lines. As nvim, `.` types
+    /// what a macro typed, not its name.
     pub(super) fn beside_selection(
         &mut self,
         first: char,
@@ -81,9 +82,8 @@ impl Vim {
         if first == 'm' {
             return self.set_mark(name);
         }
-        // Neovim runs a macro on each of the lines, not over them.
         if first == '@' && self.mode == Mode::Visual(Visual::Line) {
-            return self.declined();
+            return self.macro_on_lines(name);
         }
         self.unrecorded();
         let record = core::mem::take(&mut self.repeat.record);

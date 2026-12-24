@@ -6,7 +6,7 @@
 //! not additional control characters promised to round-trip.
 
 use crate::pasted::Pasted;
-use crate::visual::again::Size;
+use crate::visual::{Run, again::Size};
 use crate::{Effect, Fed, Key, Kind, Mode, Pending, Register, Vim};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -24,9 +24,27 @@ pub struct Macros {
     pub fed: bool,
     pub joined: bool,
     /// Where the cursor was when the run was typed, for its undo.
-    pub began: Option<(usize, usize)>,
+    pub began: Option<Began>,
     /// The run has found nothing to change so far, which is a step.
     pub idle: bool,
+    /// The runs over lines under way, the innermost last.
+    pub(crate) runs: Vec<Run>,
+    /// The last error on one of their lines, said again at their end.
+    pub(crate) failed: Option<String>,
+}
+
+/// Where a run was typed, and the column wanted there.
+pub type Began = ((usize, usize), usize);
+
+impl Macros {
+    /// A person's key: no run is under way.
+    pub(crate) fn typed(&mut self) {
+        self.joined = false;
+        self.began = None;
+        self.idle = false;
+        self.runs.clear();
+        self.failed = None;
+    }
 }
 
 /// What made the selection, and so what `.` makes it with.
@@ -264,7 +282,7 @@ impl Vim {
         }
         self.macros.last = Some(name);
         if !self.macros.fed {
-            self.macros.began = Some(self.position());
+            self.macros.began = Some((self.position(), self.window.want));
         }
         let (head, text, tail) = if name == ':' {
             (":", self.macros.last_ex.as_str(), "\r")
@@ -387,6 +405,9 @@ impl Vim {
 
     pub fn error(&mut self, message: &str) -> Effect {
         self.noted(3, String::from(message));
+        if !self.macros.runs.is_empty() {
+            self.macros.failed = Some(String::from(message));
+        }
         self.ring();
         Effect::Moved
     }

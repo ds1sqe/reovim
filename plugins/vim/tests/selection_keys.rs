@@ -6,7 +6,7 @@ use common::{Vim, as_of, on, typed};
 use reovim_client_api::resolver::Reply;
 use reovim_client_api::{Key, origin, reply};
 use reovim_kernel_interface::Rd;
-use reovim_plugin_vim::{Effect, Mode, Visual};
+use reovim_plugin_vim::{BETWEEN_LINES, Effect, Mode, Visual};
 
 const TEXT: &str = "aB cd ef\n  gh ab\nij kl m\nop\n";
 
@@ -455,17 +455,22 @@ fn a_macro_runs_in_a_selection() {
     assert_eq!(block, Effect::Fed(fed));
 }
 
-/// Neovim runs it on each line from there, not once over them all.
+/// The host asks for the keys of each line: only it knows when those of
+/// the line before are done.
 #[test]
-fn a_macro_over_whole_lines_is_refused() {
+fn a_macro_over_whole_lines_waits_for_its_first_line() {
     let mut vim = on(TEXT);
     vim.recorded_keys('a', &[Key::Char('x').code()]);
-    assert_eq!(typed(&mut vim, "Vj@a"), Effect::Nothing);
-    assert!(vim.rung());
-    assert_eq!(vim.mode(), Mode::Visual(Visual::Line));
-    // `.` takes the two lines, not the name.
-    typed(&mut vim, "d.");
-    assert_eq!(vim.text(), "");
+    let Effect::Fed(fed) = typed(&mut vim, "Vj@a") else { panic!() };
+    assert_eq!((fed.keys, fed.repeat), (vec![BETWEEN_LINES], false));
+    assert!(!vim.rung());
+    assert_eq!((vim.mode(), vim.position().0), (Mode::Normal, 1));
+    let Some(Effect::Fed(fed)) = vim.next_line() else { panic!() };
+    assert_eq!(fed.keys, [Key::Char('x').code()]);
+    assert_eq!(vim.position(), (0, 0));
+    // A key a person types ends the run.
+    typed(&mut vim, "l");
+    assert_eq!(vim.next_line(), None);
 }
 
 /// The clipboard's text is put over a selection as many times.

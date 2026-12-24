@@ -28,3 +28,20 @@ ended_saving replace
 [[ "$ENDED" == 0 ]] || fail "a Replace over the budget ended the editor"
 printf '    ab%s\n\nnext\n' "$LONG" | cmp - "$DIR/replace.txt" \
     || fail "a Replace over the budget wrote text that was not shown"
+
+# A macro over whole lines runs on each of them, one step of undo.
+printf 'one\ntwo\nthree\nfour\n' > "$DIR/lines.txt"
+start lines "$DIR" "$BIN lines.txt"
+editing lines lines.txt
+keys lines q a 0 x A '!' Escape q j V j j @ a
+shown lines '^wo!'
+shown lines '^hree!'
+shown lines '^our!'
+keys lines u
+shown lines '^two'
+shown lines '^four'
+keys lines k V G @ a ':wq' Enter
+ended lines
+[[ "$ENDED" == 0 ]] || fail "a macro over lines ended the editor"
+printf 'e!!\nwo!\nhree!\nour!\n' | cmp - "$DIR/lines.txt" \
+    || fail "a macro over lines changed the text wrongly"

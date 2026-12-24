@@ -161,7 +161,9 @@ impl Vim {
         if core::mem::take(&mut self.macros.idle) {
             self.buffer_state.undone.before.pop();
         }
-        self.macros.began
+        let (at, want) = self.macros.began?;
+        self.buffer_state.undone.want = want;
+        Some(at)
     }
 
     /// The step of `nothing_changed`, once no text can join it. A run
@@ -182,7 +184,7 @@ impl Vim {
             return;
         }
         self.macros.idle = run;
-        let cursor = began.unwrap_or(cursor);
+        let cursor = began.map_or(cursor, |(at, _)| at);
         self.repeat.first = false;
         self.snapshot(None, cursor, None);
         if let Some(change) = self.buffer_state.undone.before.last_mut() {
@@ -319,8 +321,13 @@ impl Vim {
     }
 
     /// An undo goes back to where the cursor is now, though the insert
-    /// begins elsewhere.
+    /// begins elsewhere. Not in a macro that has undone something: as in
+    /// Neovim, what it changes then is undone to where the change is.
     pub(crate) fn undo_to_here(&mut self) {
+        let run = self.macros.fed && !self.repeat.replaying;
+        if run && self.macros.began.is_none() {
+            return;
+        }
         self.buffer_state.undone.saved = Some(self.position());
     }
 

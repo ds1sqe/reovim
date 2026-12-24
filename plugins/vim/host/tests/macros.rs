@@ -475,3 +475,23 @@ fn a_dot_inside_a_run_ends_where_its_keys_end() {
         "the undo cursor is where the repeat was typed"
     );
 }
+
+/// `n` goes from the last line around to the first: the search knows how
+/// long the text is that the `:s` before it left.
+#[test]
+fn a_macro_run_whole_searches_the_text_it_changed() {
+    let rig = Rig::new("macro-search-length");
+    let text = format!("ab\n{}d\n", "\n".repeat(10));
+    rig.file("file", text.as_bytes());
+    let host = rig.searching(None);
+    let vim = Editor::new();
+    let table = one(vim.clone());
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("file"), None).unwrap();
+    typed(&mut tui, "qa:2,12s/^/x/g<CR>GnRz<Esc>q3@a");
+    while vim.waiting() {
+        tui.tick().unwrap();
+    }
+    let lines = "xxxx\n".repeat(10);
+    assert_eq!(vim.text(), format!("zb\n{lines}xxxxd\n"));
+}

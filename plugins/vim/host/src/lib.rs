@@ -104,6 +104,7 @@ mod git;
 mod grepping;
 mod hints;
 mod looks;
+mod macro_keys;
 mod notebook;
 mod options_list;
 mod output;
@@ -134,12 +135,11 @@ use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 
 use reovim_client_api::chrome::{minibuffer, prompt, regions};
-use reovim_client_api::keyboard;
 use reovim_client_api::origin::TYPED;
 use reovim_client_api::resolver::Input;
 use reovim_client_api::windows::{tabs, windows::Focus};
 use reovim_client_api::{
-    NONE, buffers, draft, open, origin, part, reply, resolver, saving,
+    NONE, buffers, draft, open, part, reply, resolver, saving,
 };
 use reovim_client_region::{Region, Surface, bufferlist, count, drafted};
 use reovim_client_sh::{self as sh, Shell};
@@ -172,14 +172,6 @@ const READS: usize = 4;
 // stops a save. A macro tail retains its own BUDGET.
 const PENDING_INPUTS: usize = 1024;
 
-/// One key a macro or a `.` feeds, as the record spells it: a code,
-/// carrying the press of the key that asked for it. The engine reads
-/// a `Key` of it at its own entry, and the host reads none.
-const fn fed(key: u64, origin: u64, from: &keyboard::Press) -> Input {
-    let press = keyboard::Press { key, when: from.when, source: from.source };
-    Input { press, origin, released: false }
-}
-
 /// A view held open and its `matches` found, as the opener holds
 /// them. A failure here closes the handle that holds the view, which
 /// is what ends it.
@@ -209,6 +201,15 @@ fn unsought(ctx: &dyn Calls, stay: &Stay) {
     let Some(sought) = stay.sought.borrow_mut().take() else { return };
     let _ = ops::close(ctx, sought.matches);
     let _ = ops::close(ctx, sought.held);
+}
+
+/// The view ended unless it is of `epoch`: it knows its text only as
+/// long as it was when the view was opened, and an edit changes that.
+fn unsought_unless(ctx: &dyn Calls, stay: &Stay, epoch: u64) {
+    let sought = stay.sought.borrow().as_ref().map(|held| held.want.epoch);
+    if sought.is_some_and(|held| held != epoch) {
+        unsought(ctx, stay);
+    }
 }
 
 /// The view read on by `read` bytes.
@@ -1690,6 +1691,9 @@ impl Editor {
 
     fn run_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let Some(queued) = self.next_input(ctx)? else { return Ok(false) };
+        if macro_keys::ends_line(&queued) {
+            return self.line_ended(ctx, queued);
+        }
         let Some(queued) = self.to_run(queued) else { return Ok(true) };
         if self.vim.borrow().mode() != Mode::Insert
             || !matches!(Key::of(queued.press.key), Some(Key::Char(_)))
@@ -1759,29 +1763,6 @@ impl Editor {
         Ok(())
     }
 
-    /// The tail every key and every crank has: what was let go back at
-    /// the queue's front, then the bell or the budget dropping what a
-    /// macro fed.
-    fn tail(&self) {
-        // The hand-off first: each released input carries the origin
-        // it was taken with, so the sweep below reads the queue alone
-        // and the engine keeps no copy to sweep beside it.
-        let released = self.vim.borrow_mut().released();
-        let mut queue = self.queue.borrow_mut();
-        for input in released.into_iter().rev() {
-            queue.push_front(input);
-        }
-        drop(queue);
-        let exhausted = self.spent.get() >= BUDGET;
-        if self.vim.borrow_mut().rung() || exhausted {
-            self.queue.borrow_mut().retain(|input| input.origin == TYPED);
-            self.vim.borrow_mut().cancel();
-        }
-        if exhausted {
-            self.says(&format!("@: stopped after {BUDGET} keys"));
-        }
-    }
-
     /// One input, and what the budget makes of its origin: a typed
     /// key zeroes what a replay has spent, every key nobody typed
     /// counts, and a key a prefix let go neither.
@@ -1818,37 +1799,6 @@ impl Editor {
             .unwrap_or(reovim_client_api::resolver::Outcome::Nothing);
         let effect = self.vim.borrow_mut().resolved(outcome);
         self.act(ctx, effect)
-    }
-
-    /// Keep only the fed prefix the remaining budget can reach, plus a
-    /// sentinel. Typed input is never cancelled by a replay's bound.
-    ///
-    /// `repeat` is whether these are the keys `.` answered, which run
-    /// as a repeat's: the queue carries that as far as `Vim::fed`, so
-    /// a `.` inside `@a` ends where its own keys end.
-    fn replayed(&self, mut keys: Vec<u64>, repeat: bool) {
-        let capacity = (BUDGET + 1).saturating_sub(self.spent.get());
-        keys.truncate(capacity);
-        let mut spare = capacity - keys.len();
-        // The press of the key that made them, which the engine holds
-        // as the input it is running: the `@a` or the `.`, so the
-        // host invents no keyboard for what it feeds.
-        let Some(maker) = self.vim.borrow().taken().cloned() else { return };
-        let origin = if repeat { origin::REPEAT } else { origin::FED };
-        let mut queue = self.queue.borrow_mut();
-        queue.retain(|input| {
-            // A released key charges nothing, so the bound it was
-            // charged under is already spent on the key it came from;
-            // every other key nobody typed is one this bound holds,
-            // as [`Self::key`] charges it.
-            let fed = !input.released && input.origin != TYPED;
-            let keep = !fed || spare != 0;
-            spare = spare.saturating_sub(usize::from(fed));
-            keep
-        });
-        for key in keys.into_iter().rev() {
-            queue.push_front(fed(key, origin, &maker.press));
-        }
     }
 
     /// The draft flushed: what it holds goes down as one revision, or
@@ -1930,6 +1880,7 @@ impl Editor {
             self.reloaded(ctx)?;
             self.warn_stale(ctx, None)?;
             self.stay()?.stale.set(true);
+            self.drop_fed(false);
             return Ok(());
         }
         if asked == Some(EDIT)
@@ -2164,6 +2115,7 @@ impl Editor {
         if stay.sought.borrow().as_ref().is_some_and(|s| s.want == *want) {
             return Ok(());
         }
+        unsought_unless(ctx, stay, want.epoch);
         let view = stay.sought.borrow().as_ref().map(|sought| sought.view);
         view.map_or_else(
             || self.viewed(ctx, stay, open, want),
@@ -2275,14 +2227,7 @@ impl Editor {
     fn wanted(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let stay = self.stay()?;
         let epoch = self.vim.borrow().epoch();
-        let gone = stay
-            .sought
-            .borrow()
-            .as_ref()
-            .is_some_and(|sought| sought.want.epoch != epoch);
-        if gone {
-            unsought(ctx, &stay);
-        }
+        unsought_unless(ctx, &stay, epoch);
         while self.filling(ctx)? {}
         Ok(())
     }
@@ -3369,6 +3314,7 @@ fn local_draft(ctx: &dyn Calls, rd: Rd) -> Option<Rd> {
 #[cfg(test)]
 mod macro_queue_tests {
     use super::*;
+    use reovim_client_api::{keyboard, origin};
 
     #[test]
     fn a_flush_notice_is_emitted_once_for_its_handle_and_generation() {

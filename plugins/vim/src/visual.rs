@@ -5,8 +5,10 @@
 pub mod again;
 mod block;
 mod capital;
+mod lines;
 mod object;
 pub use block::BlockInsert;
+pub use lines::{BETWEEN_LINES, Run};
 
 use alloc::string::String;
 use alloc::vec::Vec;

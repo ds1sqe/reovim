@@ -73,7 +73,7 @@ pub use rows::{RowWant, Scroll};
 /// beside the matches themselves: see [`Vim::matched`].
 pub use search::Filled;
 pub use slices::Pause;
-pub use visual::Visual;
+pub use visual::{BETWEEN_LINES, Visual};
 
 use reovim_client_api::resolver::Outcome;
 /// The declared records an [`Effect`] carries: a line for the shell
@@ -890,6 +890,7 @@ impl Vim {
     ) {
         if matches!(effect, Effect::Undo | Effect::Redo) {
             self.macros.joined = false;
+            self.macros.began = None;
             self.keep_want = true;
         }
         match effect {
@@ -1876,9 +1877,7 @@ impl Vim {
         // and it ended a join, the first time.
         let typed = !past && input.origin == origin::TYPED;
         if typed {
-            self.macros.joined = false;
-            self.macros.began = None;
-            self.macros.idle = false;
+            self.macros.typed();
         }
         self.macros.fed = matches!(input.origin, origin::FED | origin::REPEAT);
         self.taken = Some(input);

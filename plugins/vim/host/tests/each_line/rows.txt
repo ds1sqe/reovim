@@ -1,0 +1,150 @@
+A!<Esc> | x | Vjj@a | one two!/three four!/five six!/seven eight/nine ten | 2,8 | normal
+x | x | wVj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x | x | jjVkk@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+jx | x | Vjj@a | one two/hree four/ive six/even eight/nine ten | 3,0 | normal
+kx | x | jVj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+oNEW<Esc> | x | Vjj@a | one two/NEW/NEW/NEW/three four/five six/seven eight/nine ten | 3,2 | normal
+ONEW<Esc> | x | Vjj@a | NEW/NEW/NEW/one two/three four/five six/seven eight/nine ten | 2,2 | normal
+dd | x | Vjj@a | three four/seven eight | 1,0 | normal
+dd | x | VG@a |  | 0,0 | normal
+2dd | x | VG@a | five six | 0,0 | normal
+fex | x | Vjjj@a | on two/thre four/fiv six/sven eight/nine ten | 3,1 | normal
+ftx | x | Vjjj@a | one wo/three four/five six/seven eigh/nine ten | 3,9 | normal
+iab | x | Vjj@a | abone two/abthree four/abfive six/seven eight/nine ten | 2,1 | normal
+3iab | x | Vj@a | abababone two/abababthree four/five six/seven eight/nine ten | 1,5 | normal
+oab | x | Vjj@a | one two/ab/ab/ab/three four/five six/seven eight/nine ten | 3,1 | normal
+xd | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+xf | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+x"b | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+x3 | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+xg | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+xr | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x:s/e/E/ | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+:s/e/E/<CR> | x | Vjj@a | onE two/thrEe four/fivE six/seven eight/nine ten | 2,0 | normal
+:s/v/V/<CR>x | x | Vjjj@a | one two/three four/iVe six/eVen eight/nine ten | 3,0 | normal
+x/four | x | Vjj@a | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+/four<CR>x | x | Vjj@a | one two/three our/five six/seven eight/nine ten | 2,0 | normal
+/zzz<CR>x | x | Vjj@a | one two/three four/five six/seven eight/nine ten | 2,0 | normal
+xvl | x | Vjj@a | even eight/nine ten | 0,1 | visual
+xV | x | Vj@a | five six/seven eight/nine ten | 0,0 | visual line
+x<C-v> | x | Vjj@a |  two/ree four/ive six/seven eight/nine ten | 0,0 | visual block
+vex | x | Vjj@a |  two/ four/ six/seven eight/nine ten | 2,0 | normal
+qbxq | x | Vj@a | one wo/three four/five six/seven eight/nine ten | 0,4 | normal
+@bA!<Esc> | x | Vjj@a | ne two!/hree four!/ive six!/seven eight/nine ten | 2,7 | normal
+@bA!<Esc> | ftx | Vjj@a | one wo!/three four/five six/seven eight/nine ten | 2,0 | normal
+Vj@bA!<Esc> | x | Vj@a | ne two/ree four!/ive six!/seven eight/nine ten | 2,7 | normal
+Vj@bA!<Esc> | x | @a | ne two/hree four!/five six/seven eight/nine ten | 1,9 | normal
+Vj@bA!<Esc> | ftx | @a | one wo/three four!/five six/seven eight/nine ten | 1,10 | normal
+Vj@bA!<Esc> | xd | @a | ne two/hree four!/five six/seven eight/nine ten | 1,9 | normal
+x | x | @aVjj@@ | e two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+@bx | x | @aVjj@@ |  two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+x | x | Vjj@@ | one two/three four/five six/seven eight/nine ten | 2,0 | normal
+x | x | Vj@a@@ | ne two/ree four/five six/seven eight/nine ten | 1,0 | normal
+x | x | :s/$/!/<CR>Vjj@: | one two!!/three four!/five six!/seven eight/nine ten | 2,0 | normal
+x | x | Vjj@: | one two/three four/five six/seven eight/nine ten | 2,0 | normal
+x | x | Vj3@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x | x | 2V@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x | x | Vj@A | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x | x | Vj@z | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+x | x | Vj@aG. | ne two/hree four/five six/seven eight/ine ten | 4,0 | normal
+A!<Esc> | x | Vj@aG. | one two!/three four!/five six/seven eight/nine ten! | 4,8 | normal
+iab | x | Vj@aG. | abone two/abthree four/five six/seven eight/nabine ten | 4,2 | normal
+x | x | A?<Esc>gg0Vj@aG. | ne two?/hree four/five six/seven eight/ine ten | 4,0 | normal
+l | x | A?<Esc>gg0Vj@aG. | one two?/three four/five six/seven eight/nine ten? | 4,8 | normal
+A!<Esc>x | x | Vjj@au | one two/three four/five six/seven eight/nine ten | 0,0 | normal
+A!<Esc> | x | jjwVkk@au | one two/three four/five six/seven eight/nine ten | 2,5 | normal
+x | x | xVjj@auu | one two/three four/five six/seven eight/nine ten | 0,0 | normal
+x | x | xVjj@auu<C-r><C-r> | e two/hree four/ive six/seven eight/nine ten | 0,0 | normal
+x | x | Vj@aGgvd | five six/seven eight/nine ten | 0,0 | normal
+xxu | x | Vj@a | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+xv | x | Vj@ad | ree four/five six/seven eight/nine ten | 0,0 | normal
+$ | x | Vj@aj | one two/three four/five six/seven eight/nine ten | 2,7 | normal
+x | x | qcVj@aqG@c | ne two/hree four/five six/seven eight/nine ten | 4,0 | visual line
+ggx | x | Vjj@a |  two/three four/five six/seven eight/nine ten | 0,0 | normal
+Gx | x | Vjj@a | one two/three four/five six/seven eight/e ten | 4,0 | normal
+J | x | Vjj@a | one two three four/five six seven eight/nine ten | 2,0 | normal
+yyp | x | Vjj@a | one two/one two/one two/one two/three four/five six/seven eight/nine ten | 3,0 | normal
+x | x | vj@a | hree four/five six/seven eight/nine ten | 0,0 | normal
+x | x | <C-v>j@a | ne two/hree four/five six/seven eight/nine ten | 0,0 | normal
+A!<Esc> | x | jwVj@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+A!<Esc> | x | jwVjo@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+A!<Esc> | x | jjjwVkkl@au | one two/three four/five six/seven eight/nine ten | 3,6 | normal
+dd | x | jwVj@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+A!<Esc> | x | jwVj:s/e/E/<CR>u | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+jA!<Esc> | x | wVj@au | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+GA!<Esc> | x | wVj@au | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+GA!<Esc> | x | jjwVk@au | one two/three four/five six/seven eight/nine ten | 2,5 | normal
+Vj@bA!<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+A!<Esc> | x | wvjV@au | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+jx | x | wVj@a | one two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+jx | x | $Vj@a | one two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+l | x | wVj@ajx | one two/three four/fve six/seven eight/nine ten | 2,1 | normal
+xvf | x | Vj@a | hree four/five six/seven eight/nine ten | 0,0 | visual
+xv3 | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+xvl<Esc> | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,1 | normal
+xRZ | x | Vj@a | Ze two/Zree four/five six/seven eight/nine ten | 1,0 | normal
+3RZ | x | Vj@a | ZZZ two/ZZZee four/five six/seven eight/nine ten | 1,2 | normal
+<C-v>lIab | x | Vj@a | abone two/abthree four/five six/seven eight/nine ten | 1,0 | normal
+x> | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+i1<CR>2 | x | Vj@a | 1/1/22one two/three four/five six/seven eight/nine ten | 2,0 | normal
+cwNEW | x | Vj@a | NEW two/NEW four/five six/seven eight/nine ten | 1,2 | normal
+cwNEW | x | Vj@aG0. | NEW two/NEW four/five six/seven eight/NEW ten | 4,2 | normal
+@bx | v | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+@bx | x | Vj@aVj@@ | e two/ee four/ive six/seven eight/nine ten | 2,0 | normal
+3ftx | x | Vjjj@a | one two/three four/five six/seven eight/nine ten | 3,0 | normal
+x2@bA!<Esc> | ftx | Vjj@a | ne wo/hree four/ive six/seven eight/nine ten | 2,0 | normal
+Vj@b | A!<Esc> | 2@a | one two!/three four!!/five six!/seven eight/nine ten | 2,8 | normal
+Vj@bA!<Esc> | ftx | Vj@a | one wo/three four!/five six!/seven eight/nine ten | 2,8 | normal
+Vj@bftx | A!<Esc> | Vj@a | one two!/three four!!/five six!/seven eight/nine ten | 2,8 | normal
+x | x | :2,3s/$/!/<CR>ggVj@: | one two/three four!!!/five six!!!/seven eight/nine ten | 2,0 | normal
+x | x | :s/$/!/<CR>jV@a@: | one two!/hree four!/five six/seven eight/nine ten | 1,0 | normal
+:s/e/E/g<CR>x | x | VG@a | nE two/hrEE four/ivE six/EvEn Eight/inE tEn | 4,0 | normal
+:g/o/s/$/!/<CR> | x | Vj@a | one two!!/three four!!/five six/seven eight/nine ten | 1,0 | normal
+xu | x | Vj@au | x/one two/three four/five six/seven eight/nine ten | 0,0 | normal
+A!<Esc>uA?<Esc> | x | Vj@au | one two/three four/five six/seven eight/nine ten | 0,6 | normal
+x. | x | Vj@a | e two/ree four/five six/seven eight/nine ten | 1,0 | normal
+ftx. | x | Vj@a | one o/three four/five six/seven eight/nine ten | 1,0 | normal
+x | x | qcVj@aqG2k@c | ne two/hree four/ive six/even eight/nine ten | 3,0 | normal
+xq | x | qcVj@axq | ne two/ree four/five six/seven eight/nine ten | 1,0 | normal
+x | x | GV@a | one two/three four/five six/seven eight/ine ten | 4,0 | normal
+jx | x | GkVj@a | one two/three four/five six/seven eight/ine ten | 4,0 | normal
+~ | x | Vjj@a | One two/Three four/Five six/seven eight/nine ten | 2,1 | normal
+nx | x | /e<CR>ggVjj@a | on two/thre four/fiv six/seven eight/nine ten | 2,3 | normal
+mbx | x | Vj@a`bx | ne two/ree four/five six/seven eight/nine ten | 1,0 | normal
+yyGp | x | Vj@a | one two/three four/five six/seven eight/nine ten/one two/three four | 6,0 | normal
+"Cyy | x | "cyyVj@a"cP | one two/one two/one two/three four/three four/five six/seven eight/nine ten | 1,0 | normal
+*x | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x: | x | Vj@ax | ne two/ree four/five six/seven eight/nine ten | 1,0 | normal
+x/ | x | Vj@ax | ne two/ree four/five six/seven eight/nine ten | 1,0 | normal
+V | x | Vj@a | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+Vd | x | Vjj@a | three four/seven eight | 1,0 | normal
+gJ | x | Vjj@a | one twothree four/five sixseven eight/nine ten | 2,0 | normal
+<Esc>x | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+xZ | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+x<C-w> | x | Vj@a | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+Vj@bwx | l | w@au | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+Vj@bA!<Esc> | l | w@au | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+A!<Esc> | x | jwVj@auj | one two/three four/five six/seven eight/nine ten | 2,6 | normal
+A!<Esc> | x | jjwVk@auk | one two/three four/five six/seven eight/nine ten | 1,5 | normal
+gjx | x | wgjVj@a | one two/three four/ive six/even eight/nine ten | 3,0 | normal
+jgjx | x | $gjVj@a | one two/three four/five six/even eight/ine ten | 4,0 | normal
+x | x | wVj@aj. | ne two/hree four/ive six/seven eight/nine ten | 2,0 | normal
+xVj@bA!<Esc> | x | w@au | one two/three four/five six/seven eight/nine ten | 0,4 | normal
+Vj@bVj@b | x | @a | ne two/ree four/ive six/seven eight/nine ten | 2,0 | normal
+Vj@bVj@b | A!<Esc> | Vj@a | one two!/three four!!!/five six!!!/seven eight!/nine ten | 3,11 | normal
+l | x | dwVj@a. | two/tfour/five six/seven eight/nine ten | 1,1 | normal
+l | x | dwVj@ajp | two/three four/fione ve six/seven eight/nine ten | 2,5 | normal
+:s/e/E/<CR> | x | jwVj@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+x | x | wVj@a"_ | ne two/hree four/five six/seven eight/nine ten | 1,0 | normal
+xj | x | Vj@a@a | ne two/hree four/ive six/seven eight/nine ten | 3,0 | normal
+Vj@b@b | ftx | Vj@a | one wo/three four/five six/seven eight/nine ten | 2,0 | normal
+cj | $ | wVj@a | //nine ten | 1,0 | normal
+ujJ | x | jVj@a | x/one two/three four five six/seven eight/nine ten | 2,10 | normal
+u | x | jxxVj@a | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+xu | x | jjxwVk@au | one two/three four/five six/seven eight/nine ten | 2,0 | normal
+A!<Esc>uA?<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,9 | normal
+xua?<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,7 | normal
+xuI?<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+xuI?<Esc> | x | jVj@au | one two/three four/five six/seven eight/nine ten | 1,0 | normal
+A?<Esc> | x | jw@au | one two/three four/five six/seven eight/nine ten | 1,6 | normal
+xu0. | x | A!<Esc>0jw@au | one two!/three four/five six/seven eight/nine ten | 1,0 | normal
