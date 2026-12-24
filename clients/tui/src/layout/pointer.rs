@@ -162,11 +162,10 @@ impl Projection {
         if col >= cols {
             return Err(Error::Invalid);
         }
-        let row = self
-            .rows
-            .get(row)
-            .and_then(Option::as_ref)
-            .ok_or(Error::Invalid)?;
+        // Below the text is its last line, as in nvim.
+        let last = || self.rows.iter().flatten().next_back();
+        let row = self.rows.get(row).map_or_else(last, Option::as_ref);
+        let row = row.ok_or(Error::Invalid)?;
         let width = cols - self.gutter;
         let cursor = crate::at_of(self.view.cursor) - self.origin;
         let span = crate::rows::includes(row, cursor).then(|| {

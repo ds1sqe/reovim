@@ -204,7 +204,7 @@ impl Vim {
             Key::Ctrl('v') => self.enter_visual(Visual::Block),
             Key::Char('o') => self.swap_ends(false),
             Key::Char('O') => self.swap_ends(kind == Visual::Block),
-            Key::Char('d' | 'x') => {
+            Key::Char('d' | 'x') | Key::Delete => {
                 self.visual_operate(kind, Operator::Delete, n)
             }
             Key::Char('c' | 's') => {
@@ -257,6 +257,20 @@ impl Vim {
             ('m' | 'q' | '@', Key::Char(name @ ('a'..='z' | 'A'..='Z')))
             | ('@', Key::Char(name @ ('@' | ':'))) => {
                 return self.beside_selection(first, name, n);
+            }
+            // As nvim, they only go to where Normal mode would insert.
+            ('g', Key::Char('I')) => {
+                return self.visual_motion(Motion::LineStart, n);
+            }
+            ('g', Key::Char('i'))
+                if !self.buffer_state.marks.local.contains_key(&'^') =>
+            {
+                self.given_up();
+                return Effect::Nothing;
+            }
+            ('g', Key::Char('i')) => {
+                let last = Motion::Mark { name: '^', exact: true };
+                return self.visual_motion(last, n);
             }
             ('\\', Key::Ctrl('n' | 'g')) => {
                 return self.leave_visual();
@@ -519,6 +533,7 @@ impl Vim {
         self.take_visual();
         let text = self.buffer_state.text[start..end]
             .chars()
+            .filter(|old| !reovim_client_api::combining(*old))
             .map(|old| keep_newline(old, c))
             .collect();
         self.joining = false;
@@ -563,7 +578,14 @@ impl Vim {
             return self.visual_operate(kind, Operator::Delete, 1);
         }
         let over = Some(kind);
-        let mut put = Put { lowercase, count: n, past, over, continuation: 0 };
+        let mut put = Put {
+            lowercase,
+            count: n,
+            past,
+            over,
+            typed: false,
+            continuation: 0,
+        };
         let Some(register) = self.fetch() else {
             put.continuation = self.continuing();
             self.put = Some(put);

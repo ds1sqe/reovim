@@ -21,7 +21,7 @@ use crate::{Edit, counted};
 /// How nvim keeps a position (`:help getpos`), and so how `moved`
 /// keeps one too, one unit with the edits it moves through, which are
 /// bytes themselves.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Pos {
     pub line: usize,
     pub column: usize,

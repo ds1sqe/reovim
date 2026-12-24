@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use reovim_client_api::resolver::{Input, Reply};
+use reovim_client_api::resolver::{Input, Outcome, Released, Reply};
 use reovim_client_api::{NONE, keyboard::Press, origin, reply};
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{Edit, Effect, Fed, Filled, Key, Want, ex_parts};
@@ -75,6 +75,7 @@ impl Host {
     /// Does what `effect` asks, and what the answer to it asks next.
     fn answer(&mut self, effect: Effect) -> Option<Effect> {
         match effect {
+            Effect::Resolve(input) => Some(self.vim.resolved(resolve(&input))),
             Effect::Tree(want) => Some(self.vim.tree_found(want.epoch, None)),
             Effect::Search(want) => Some(self.found(&want)),
             Effect::Clipboard(continuation) => Some(self.vim.reply(&Reply {
@@ -120,7 +121,7 @@ impl Host {
         self.steps[self.at].clone_from(&self.text);
     }
 
-    /// `:d`, `:s` and `:g`, as their commands run them.
+    /// `:d`, `:s`, `:g` and `:set`, as their commands run them.
     fn ex(&mut self, line: &str) -> Effect {
         let (mut range, name, _, rest) = ex_parts(line);
         if name == "g" && range.is_empty() {
@@ -136,6 +137,7 @@ impl Host {
                 self.vim.ran(|vim| vim.substitute(lines, rest))
             }
             "g" => self.each(lines, rest),
+            "set" => self.vim.ran(|vim| vim.set(rest)),
             _ => Effect::Nothing,
         }
     }
@@ -190,14 +192,38 @@ const fn coded(key: u64, origin: u64) -> Input {
     Input { press, origin, released: false }
 }
 
+/// What the bundled `resolve/insert.fipe` answers.
+fn resolve(input: &Input) -> Outcome {
+    match Key::of(input.press.key) {
+        Some(Key::Char(c)) => Outcome::Insert(u64::from(c)),
+        Some(Key::Enter) => Outcome::Newline,
+        Some(Key::Tab) => Outcome::Insert(9),
+        Some(Key::Backspace) => Outcome::Backspace,
+        Some(Key::Left) => Outcome::Left,
+        Some(Key::Right) => Outcome::Right,
+        Some(Key::Up) => Outcome::Up,
+        Some(Key::Down) => Outcome::Down,
+        Some(Key::Home) => Outcome::Home,
+        Some(Key::End) => Outcome::End,
+        Some(Key::Esc) => Outcome::Leave,
+        Some(Key::Alt(c)) => Outcome::Release(Released {
+            keys: vec![Key::Esc.code(), Key::Char(c).code()],
+        }),
+        _ => Outcome::Nothing,
+    }
+}
+
 pub type Row = (&'static str, &'static str, (usize, usize), &'static str);
 
 /// Each row's keys typed over `text`, and what they leave: the text, the
-/// cursor and the unnamed register. `|` ends a line.
+/// cursor and the unnamed register, with the insert resolver and without.
+/// `|` ends a line.
 pub fn check(text: &str, rows: &[Row]) {
     let lines = |text: &str| text.replace('|', "\n");
-    for (typed, left, cursor, register) in rows {
+    let both = rows.iter().flat_map(|row| [(row, false), (row, true)]);
+    for ((typed, left, cursor, register), scripted) in both {
         let mut host = Host::new(&(lines(text) + "\n"));
+        host.vim.resolve_insert(scripted);
         for key in keys(typed).unwrap() {
             host.typed(key);
         }
@@ -206,6 +232,7 @@ pub fn check(text: &str, rows: &[Row]) {
         let text = host.vim.text();
         let text = text.strip_suffix('\n').unwrap_or(text);
         let got = (text, host.vim.position(), held);
-        assert_eq!(got, (&*lines(left), *cursor, &*lines(register)), "{typed}");
+        let expected = (&*lines(left), *cursor, &*lines(register));
+        assert_eq!(got, expected, "{typed} scripted: {scripted}");
     }
 }

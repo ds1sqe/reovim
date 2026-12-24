@@ -41,6 +41,7 @@ impl Vim {
             count,
             past,
             over: None,
+            typed: false,
             continuation: continuation.unwrap_or(0),
         };
         if let Some(register) = register {

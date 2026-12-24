@@ -118,7 +118,7 @@ impl Vim {
         });
         self.window.cursor = from;
         self.mode = Mode::Insert;
-        self.indent = 0;
+        self.indent = None;
     }
 
     /// The text typed on the first row, copied to the others. `None`
@@ -133,7 +133,8 @@ impl Vim {
             let typed = self.typed_after(&insert)?;
             (insert, typed)
         };
-        let mut cursor = insert.cursor.unwrap_or_else(|| self.stepped_back());
+        let back = self.stepped_back();
+        let mut cursor = insert.cursor.unwrap_or(back);
         let places: Vec<_> = self
             .block_rows(insert.block)
             .skip(1)
@@ -166,14 +167,21 @@ impl Vim {
             .filter(|edit| self.line_end(counted(edit.at)) < cursor)
             .map(|edit| edit.text.len() - counted(edit.len))
             .sum::<usize>();
+        let back = self.position_of(back);
         let (from, len, new) = spliced(&self.buffer_state.text, &edits);
         self.swap(from, len, &new);
         self.window.cursor = self.buffer_state.text.floor_char_boundary(cursor);
         // Its lines stay where they are, and marks on them for a redo.
-        if let Some(change) = self.buffer_state.undone.before.last_mut() {
-            change.in_place = true;
-        }
         edits.reverse();
+        if self.joining || insert.cursor.is_none() {
+            let last = self.buffer_state.undone.before.last_mut();
+            let _marked = last.map(|change| change.in_place = true);
+        } else {
+            // A move was last: as nvim, `u` takes the copies back first.
+            edits[0].join = false;
+            self.buffer_state.marks.in_place = true;
+            self.buffer_state.undone.saved = Some(back);
+        }
         self.trial.block = Some(insert);
         Some(Effect::Edits(edits))
     }
@@ -196,11 +204,22 @@ impl Vim {
 
     /// The text from where the insert began to the cursor.
     fn typed_after(&self, insert: &BlockInsert) -> Option<String> {
-        let end = self.window.cursor;
-        let typed = self.buffer_state.text.get(insert.from..end)?;
+        let (before, rest) = insert.around;
+        // Keys may have left it in the middle of a character, or on the
+        // next line.
+        if !self.buffer_state.text.is_char_boundary(insert.from)
+            || self.line_end(insert.from) < self.window.cursor
+        {
+            return None;
+        }
+        let len = self.line_end(insert.from) - self.line_start(insert.from);
+        // As nvim, no more than the line grew by: `<Del>` takes some back.
+        let grown = len.checked_sub(before + rest)?;
+        let end = self.window.cursor.min(insert.from + grown);
+        let end = self.buffer_state.text.floor_char_boundary(end);
         let from = self.copied_from(insert).min(end);
         let whole = String::from(&self.buffer_state.text[from..end]);
-        (!typed.contains('\n') && !whole.is_empty()).then_some(whole)
+        (insert.from <= end && !whole.is_empty()).then_some(whole)
     }
 
     /// The same after a move, `went` being where the insert is now. As
@@ -213,10 +232,10 @@ impl Vim {
         went: (usize, usize),
     ) -> Option<(BlockInsert, String)> {
         let line = self.line_at(insert.block.first)?;
-        let (before, after) = insert.around;
+        let (before, rest) = insert.around;
         let end = self.line_end(line);
         let len = end - line;
-        let len = len.checked_sub(before + after).filter(|len| *len > 0)?;
+        let len = len.checked_sub(before + rest).filter(|len| *len > 0)?;
         // Keys may have left either in the middle of a character.
         let floor =
             |at: usize| self.buffer_state.text.floor_char_boundary(at.min(end));
@@ -231,6 +250,8 @@ impl Vim {
         }
         let append = insert.append;
         let least = if append { 0 } else { start };
+        let leftward =
+            !append && insert.block.right != usize::MAX && at <= start;
         let to_end = insert.block.right == usize::MAX;
         let first = insert.block.first;
         let (row, typed_at) = insert.last;
@@ -251,16 +272,25 @@ impl Vim {
         let moved = |left| if append { at <= left } else { at != start };
         if !to_end && went.0 == first && left.is_some_and(moved) {
             insert.cursor = Some(at);
+        }
+        if !to_end && !leftward && went.0 == first && left.is_some_and(moved) {
             start = at.max(least);
             insert = self.begun_at(insert, line, start);
         }
+        let stop = if leftward {
+            // A tab may take up what was typed left of the block.
+            start = edge(self, line, 0, insert.block.left).at;
+            floor(end - rest).max(start)
+        } else {
+            floor(start + len)
+        };
         let from = if start == insert.from {
             self.copied_from(&insert)
         } else {
             start
         };
         // Never on into the next line.
-        let typed = self.buffer_state.text.get(from..floor(start + len))?;
+        let typed = self.buffer_state.text.get(from..stop)?;
         (!typed.is_empty()).then(|| (insert, String::from(typed)))
     }
 

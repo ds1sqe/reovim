@@ -32,6 +32,15 @@ pub enum Typed {
     Key(Outcome),
     /// A paste, which goes in as it is.
     Pasted(Rc<str>),
+    /// Ctrl-W and its like, `0` for Ctrl-D after a `0`.
+    Control(char),
+    Text(String),
+    Delete,
+    /// Put before the cursor, or above its line when `whole`.
+    Put {
+        whole: bool,
+        text: String,
+    },
     /// What the pair provider made of a key: `text` for the `len` bytes
     /// `ahead` of the cursor, which then goes `step` bytes on. Ahead are
     /// closing characters that were there and equal the ones it adds.
@@ -56,7 +65,7 @@ struct Once {
     text: String,
     /// How far into the new text the cursor went, and the indent pending.
     step: usize,
-    indent: usize,
+    indent: Option<usize>,
 }
 
 impl Vim {
@@ -65,7 +74,7 @@ impl Vim {
     pub(super) fn enter_insert(&mut self) -> Effect {
         self.mode = Mode::Insert;
         self.joining = false;
-        self.indent = 0;
+        self.indent = None;
         self.window.block = None;
         self.repeating = Repeating::default();
         Effect::Moved
@@ -132,6 +141,12 @@ impl Vim {
         let (ahead, len, text, step) = match typed {
             Typed::Key(outcome) => return self.inserted_once(outcome),
             Typed::Pasted(text) => return self.pasted_in(&text),
+            Typed::Control(c) => return self.controlled(c),
+            Typed::Delete => return self.take_ahead(),
+            Typed::Text(text) => return self.put_text_in(&text),
+            Typed::Put { whole, text } => {
+                return self.put_whole(whole, &text);
+            }
             Typed::Paired { ahead, len, text, step } => {
                 (ahead, len, text, step)
             }
@@ -160,9 +175,10 @@ impl Vim {
         }
         let dropped = self.indent_left(from);
         self.parted();
-        self.indent = 0;
+        self.indent = None;
         self.repeating = Repeating::default();
         self.replacing.clear();
+        self.typing_went();
         if let Some(block) = &mut self.window.block {
             block.left();
         }
@@ -191,6 +207,7 @@ impl Vim {
         let refused = again.as_ref().err().cloned();
         let mut edits = self.as_one(&again.unwrap_or_default());
         self.replacing.clear();
+        self.typing_ended();
         let ended = self.leave_insert();
         put_below(&mut edits, effect_edits(&ended));
         if let Some(why) = refused {
@@ -274,7 +291,7 @@ impl Vim {
 
     /// `edits`, already made one after the other, as the one edit they
     /// come to: the marks and folds of a long file move once.
-    fn as_one(&self, edits: &[Edit]) -> Vec<Edit> {
+    pub(crate) fn as_one(&self, edits: &[Edit]) -> Vec<Edit> {
         let Some(first) = edits.first() else { return Vec::new() };
         // Where it is, and the bytes there before and after.
         let (mut at, mut old, mut new) = (counted(first.at), 0, 0);

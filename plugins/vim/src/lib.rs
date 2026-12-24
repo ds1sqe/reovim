@@ -50,6 +50,7 @@ pub use references::heading_line;
 pub mod options;
 pub mod tab_command;
 mod tree;
+mod typing;
 mod view_options;
 pub mod window_command;
 pub mod windows;
@@ -529,6 +530,8 @@ struct Put {
     past: bool,
     /// The selection it goes over, if any.
     over: Option<Visual>,
+    /// Ctrl-R in an insert types it.
+    typed: bool,
     continuation: u64,
 }
 
@@ -645,6 +648,7 @@ pub struct Vim {
     mode: Mode,
     replacing: replace::Replacing,
     repeating: insert::Repeating,
+    typing: typing::Typing,
     pending: Pending,
     scripted: bool,
     pairing: bool,
@@ -685,8 +689,8 @@ pub struct Vim {
     /// The last key kept `want` rather than setting it.
     keep_want: bool,
     /// Bytes of indent `o`, `O` or Enter just copied, dropped again if
-    /// nothing is typed on the line.
-    indent: usize,
+    /// nothing is typed on the line. `None` once something is.
+    indent: Option<usize>,
     /// Text for the clipboard, until the tui takes it.
     clipboard: Option<String>,
     yank: Option<Vec<(usize, usize)>>,
@@ -928,7 +932,7 @@ impl Vim {
         if starting && (!self.repeat.replaying || first) {
             let saved = self.run_began().or(saved);
             self.snapshot(saved, before, put);
-        } else if self.mode == Mode::Insert {
+        } else if matches!(self.mode, Mode::Insert | Mode::Replace) {
             // The text it is for is yet to be typed.
             self.buffer_state.undone.saved = saved;
         }
@@ -1086,11 +1090,27 @@ impl Vim {
         self.position_of(self.window.cursor)
     }
 
+    /// `<Del>` is `x`, also in what `.` repeats: after a count there it
+    /// would take off a digit.
+    fn delete_key(&mut self, count: usize) -> Effect {
+        if let Some(last) = self.repeat.record.last_mut() {
+            *last = Key::Char('x');
+        }
+        self.operate_by_one_key('x', count)
+    }
+
     /// A digit onto the count: `0` only after another, being a motion
     /// else.
-    const fn digit(&mut self, key: Key) -> bool {
+    fn digit(&mut self, key: Key) -> bool {
         if matches!(self.pending.key, Some(key) if key != '\u{17}') {
             return false;
+        }
+        if matches!(key, Key::Delete) && self.pending.count > 0 {
+            self.pending.count /= 10;
+            // What `.` repeats has neither the key nor its digit.
+            let keys = self.repeat.record.len().saturating_sub(2);
+            self.repeat.record.truncate(keys);
+            return true;
         }
         let Key::Char(digit @ '0'..='9') = key else { return false };
         if digit == '0' && self.pending.count == 0 {
@@ -1179,6 +1199,7 @@ impl Vim {
             Key::Char(c @ ('x' | 'X' | 's' | 'S' | 'D' | 'C' | 'Y')) => {
                 self.operate_by_one_key(c, n)
             }
+            Key::Delete => self.delete_key(n),
             Key::Char('p') => self.paste(true, n, false),
             Key::Char('P') => self.paste(false, n, false),
             Key::Char('J') => self.join(n, true),
@@ -1239,6 +1260,11 @@ impl Vim {
                 effect
             }
             ('g', Key::Char(c @ ('p' | 'P'))) => self.paste_past(c == 'p', n),
+            ('g', Key::Char(c @ ('i' | 'I')))
+                if self.pending.operator.is_none() =>
+            {
+                self.insert_again(c == 'i', n)
+            }
             ('"', Key::Char(name)) => self.named(name, count),
             ('m', Key::Char(name @ ('a'..='z' | 'A'..='Z'))) => {
                 self.repeat.record.clear();
@@ -1339,15 +1365,11 @@ impl Vim {
             }
         };
         let at = self.window.cursor;
-        let end = self.line_end(at);
-        if self.buffer_state.text[at..end].chars().count() < n {
+        let (end, had) = self.past_chars(at, n);
+        if had < n {
             return self.declined();
         }
-        let len: usize = self.buffer_state.text[at..end]
-            .chars()
-            .take(n)
-            .map(char::len_utf8)
-            .sum();
+        let len = end - at;
         self.open_fold();
         let (text, last) = if c == '\n' {
             // One break for the whole count, the cursor on the line
@@ -1450,24 +1472,6 @@ impl Vim {
         }
     }
 
-    fn insert(&mut self, key: Key) -> Effect {
-        let outcome = match key {
-            Key::Char(c) => Outcome::Insert(u64::from(c)),
-            Key::Enter => Outcome::Newline,
-            Key::Tab => Outcome::Insert(u64::from('\t')),
-            Key::Backspace => Outcome::Backspace,
-            Key::Left => Outcome::Left,
-            Key::Right => Outcome::Right,
-            Key::Up => Outcome::Up,
-            Key::Down => Outcome::Down,
-            Key::Home => Outcome::Home,
-            Key::End => Outcome::End,
-            Key::Esc => Outcome::Leave,
-            _ => Outcome::Nothing,
-        };
-        self.inserted(outcome)
-    }
-
     /// Select declared insert resolution for subsequent keys.
     ///
     /// ```
@@ -1480,7 +1484,9 @@ impl Vim {
     }
 
     /// Apply the answer to the most recent [`Effect::Resolve`].
-    /// A consumed or abandoned request has no effect.
+    /// A consumed or abandoned request has no effect. A Ctrl key or
+    /// Delete answered with `Nothing` does what it does without a
+    /// resolver, as no other outcome says so.
     ///
     /// ```
     /// use reovim_client_api::resolver::Outcome;
@@ -1490,7 +1496,9 @@ impl Vim {
     /// ```
     pub fn resolved(&mut self, outcome: Outcome) -> Effect {
         let Some(key) = self.resolving.take() else { return Effect::Nothing };
-        self.acted_by(key, Some(outcome))
+        let own = outcome == Outcome::Nothing
+            && matches!(key, Key::Ctrl(_) | Key::Delete);
+        self.acted_by(key, (!own).then_some(outcome))
     }
 
     /// Enable the host's optional pairing provider for insert scalars.
@@ -1597,12 +1605,7 @@ impl Vim {
                 .ok()
                 .and_then(char::from_u32)
                 .map_or(Effect::Nothing, |c| self.typing(c)),
-            Outcome::Newline => {
-                self.open_line(&self.indent_of(self.window.cursor))
-            }
-            Outcome::Backspace if self.mode == Mode::Replace => {
-                self.replace_backspace()
-            }
+            Outcome::Newline => self.newline(),
             Outcome::Backspace => self.backspace(),
             Outcome::Left => self.arrow(Self::left),
             Outcome::Right => self.arrow(Self::right),
@@ -1645,12 +1648,17 @@ impl Vim {
     }
 
     fn typing(&mut self, c: char) -> Effect {
+        if c == '\t'
+            && let Some(effect) = self.tab()
+        {
+            return effect;
+        }
         if self.mode == Mode::Replace { self.overtyped(c) } else { self.put(c) }
     }
 
     /// `c` at the cursor.
     fn put(&mut self, c: char) -> Effect {
-        self.indent = 0;
+        self.indent = None;
         self.put_str(&String::from(c))
     }
 
@@ -1659,17 +1667,6 @@ impl Vim {
         let at = self.window.cursor;
         self.window.cursor += text.len();
         self.edit(at, 0, String::from(text))
-    }
-
-    fn backspace(&mut self) -> Effect {
-        self.indent = 0;
-        let Some(c) =
-            self.buffer_state.text[..self.window.cursor].chars().next_back()
-        else {
-            return Effect::Nothing;
-        };
-        self.window.cursor -= c.len_utf8();
-        self.edit(self.window.cursor, c.len_utf8(), String::new())
     }
 
     /// `len` bytes at `at` become `text`, joined to the revision
@@ -1781,6 +1778,7 @@ impl Vim {
             .and_then(|redo| self.buffer_state.undone.next_change(redo))
             .is_some_and(|change| change.in_place);
         self.buffer_state.text = text.into_owned();
+        self.replacing.changed(at);
         self.marked(core::slice::from_ref(&synthetic));
         match walking {
             Some(redo) => {
@@ -2393,7 +2391,8 @@ impl Vim {
         if let Some(effect) = self.paged_key(key) {
             return effect;
         }
-        let typing = matches!(self.mode, Mode::Insert | Mode::Replace);
+        let typing = matches!(self.mode, Mode::Insert | Mode::Replace)
+            && !self.typing_waits();
         if typing && let Some(outcome) = self.normal_prefix(key) {
             return self.acted_by(key, Some(outcome));
         }
@@ -2440,12 +2439,9 @@ impl Vim {
         // is still Normal here, so its own delete does not.
         let typed = matches!(self.mode, Mode::Insert | Mode::Replace);
         let effect = match self.mode {
+            Mode::Insert | Mode::Replace => self.typed_key(key, decision),
             _ if let Key::Paste(number) = key => self.put_pasted(number),
             Mode::Normal => self.normal(key),
-            Mode::Insert | Mode::Replace => match decision {
-                Some(outcome) => self.inserted(outcome),
-                None => self.insert(key),
-            },
             Mode::Command | Mode::Window => Effect::Nothing,
             Mode::Visual(kind) => {
                 let effect = self.selecting(kind, key);
@@ -2524,7 +2520,9 @@ impl Vim {
     /// the clipboard's text, or says E353 where there was none.
     fn put_back(&mut self, reply: &Reply, put: Put) -> Effect {
         let before = self.position();
-        let mut effect = if reply.kind == reply::PASTED {
+        let mut effect = if reply.kind == reply::PASTED && put.typed {
+            self.typed_text(&reply.text)
+        } else if reply.kind == reply::PASTED {
             self.put_text(&reply.text, put)
         } else {
             self.error("E353: Nothing in register +");
@@ -2532,7 +2530,7 @@ impl Vim {
         };
         self.settle(&effect);
         // A put, never typing, whatever mode asked for it.
-        self.changing(before, &mut effect, false);
+        self.changing(before, &mut effect, put.typed);
         effect
     }
 
@@ -2583,7 +2581,7 @@ impl Vim {
         }
         self.window.cursor = at;
         self.window.want = self.wanted();
-        self.indent = 0;
+        self.indent = None;
         self.enter_insert()
     }
 
@@ -2760,6 +2758,7 @@ impl Vim {
         self.mode = Mode::default();
         self.replacing = replace::Replacing::default();
         self.repeating = insert::Repeating::default();
+        self.typing.forget();
         self.pending = Pending::default();
         self.resolving = None;
         self.joining = false;
@@ -2771,7 +2770,7 @@ impl Vim {
         self.bell = false;
         self.global = global::Global::default();
         self.keep_want = false;
-        self.indent = 0;
+        self.indent = None;
         self.clipboard = None;
         self.put = None;
         self.window.anchor = 0;

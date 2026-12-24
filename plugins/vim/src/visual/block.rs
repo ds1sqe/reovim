@@ -122,14 +122,10 @@ fn padded(left: usize, text: &str, right: usize) -> String {
     result
 }
 
-const fn advance(cell: usize, c: char, stop: usize) -> usize {
-    if cell > 0 && combining(c) { cell } else { next_cell(cell, c, stop) }
-}
-
 impl Vim {
     pub(crate) fn block_cells(&self, text: &str) -> usize {
         let stop = self.tabstop();
-        text.chars().fold(0, |cell, c| advance(cell, c, stop))
+        text.chars().fold(0, |cell, c| next_cell(cell, c, stop))
     }
 
     pub(super) fn corner(&self, mut at: usize) -> (usize, Range<usize>) {
@@ -379,7 +375,7 @@ fn edge(vim: &Vim, start: usize, mut cell: usize, goal: usize) -> Edge {
         if c == '\n' {
             return Edge::boundary(at, cell);
         }
-        let next = advance(cell, c, stop);
+        let next = next_cell(cell, c, stop);
         if next > goal {
             return cut(text, at, c, cell..next, goal);
         }

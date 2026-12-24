@@ -597,7 +597,7 @@ fn a_block_of_one_empty_line_puts_its_one_cell() {
 #[test]
 fn a_corner_on_a_mark_takes_the_cell_of_its_base() {
     let mut vim = on("abe\u{301}fg\nhijklm\n");
-    typed(&mut vim, "3l<C-v>1G03ly");
+    typed(&mut vim, "2l<C-v>1G02ly");
     assert_eq!(vim.stored('"'), "e\u{301}");
 }
 
@@ -611,7 +611,7 @@ fn a_half_covered_wide_letter_keeps_its_case() {
 #[test]
 fn a_cut_wide_character_takes_its_mark_with_it() {
     let mut vim = on("ab界\u{301}cd\nabcdefgh\n");
-    typed(&mut vim, "2G3l<C-v>1G05lx");
+    typed(&mut vim, "2G3l<C-v>1G04lx");
     assert_eq!(vim.stored('"'), " cd\ndef");
     assert_eq!(vim.text(), "ab \nabcgh\n");
 }

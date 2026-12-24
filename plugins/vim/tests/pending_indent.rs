@@ -139,7 +139,7 @@ fn a_closing_bracket_stepped_over_ends_the_indent() {
 fn backspace_in_replace_ends_the_indent() {
     let mut vim = on("  foo bar\n");
     typed(&mut vim, "0fbR<CR><BS><Esc>");
-    assert_eq!(vim.text(), "  foo \n  bar\n");
+    assert_eq!(vim.text(), "  foo \nbar\n");
 }
 
 /// A selection made from outside is a way out of an insert too.

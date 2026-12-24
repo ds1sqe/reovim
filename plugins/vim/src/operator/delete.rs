@@ -62,7 +62,7 @@ impl Vim {
         }
         self.window.cursor = at;
         self.mode = Mode::Insert;
-        self.indent = 0;
+        self.indent = None;
         effect
     }
 }

@@ -68,7 +68,7 @@ pub struct Trial {
 pub struct Stood {
     swapped: usize,
     pub cursor: usize,
-    indent: usize,
+    indent: Option<usize>,
     joining: bool,
 }
 
@@ -143,7 +143,13 @@ impl Vim {
         let old = String::from(&self.buffer_state.text[at..at + len]);
         self.trial.swapped.push((at, text.len(), old));
         self.repeating.put += text.len();
+        self.put_there(at, len, text);
+    }
+
+    /// The one place that writes the text a key changes, and changes back.
+    fn put_there(&mut self, at: usize, len: usize, text: &str) {
         self.buffer_state.text.replace_range(at..at + len, text);
+        self.replacing.changed(at);
     }
 
     /// Whether a change may put in `size` bytes, `n` being the count
@@ -172,8 +178,10 @@ impl Vim {
 
     /// The text as it `stood`, and the cursor in it.
     pub(crate) fn back_to(&mut self, stood: Stood) {
-        for (at, len, old) in self.trial.swapped.drain(stood.swapped..).rev() {
-            self.buffer_state.text.replace_range(at..at + len, &old);
+        for (at, len, old) in
+            self.trial.swapped.split_off(stood.swapped).into_iter().rev()
+        {
+            self.put_there(at, len, &old);
         }
         self.window.cursor = stood.cursor;
         self.indent = stood.indent;
@@ -307,7 +315,7 @@ impl Vim {
             too_large(trial.counted).into()
         };
         for (at, len, old) in trial.swapped.into_iter().rev() {
-            self.buffer_state.text.replace_range(at..at + len, &old);
+            self.put_there(at, len, &old);
         }
         if let Some(last) = trial.last {
             self.repeat.last = last;
@@ -320,7 +328,7 @@ impl Vim {
         self.window.cursor =
             self.at_column(self.line_at(line).unwrap_or(0), column);
         self.window.block = None;
-        self.indent = 0;
+        self.indent = None;
         self.joining = typed && trial.joining;
         if !typed {
             self.mode = Mode::Normal;

@@ -903,16 +903,11 @@ impl Vim {
     /// `~`: the case of `n` chars from the cursor on its line
     /// toggled, the cursor moved past them.
     pub(crate) fn tilde(&mut self, n: usize) -> Effect {
-        let end = self.line_end(self.window.cursor);
-        let len: usize = self.buffer_state.text[self.window.cursor..end]
-            .chars()
-            .take(n)
-            .map(char::len_utf8)
-            .sum();
+        let at = self.window.cursor;
+        let len = self.past_chars(at, n).0 - at;
         if len == 0 {
             return Effect::Nothing;
         }
-        let at = self.window.cursor;
         let cased: String = self.buffer_state.text[at..at + len]
             .chars()
             .map(|c| recase(Operator::Toggle, c))
@@ -974,7 +969,7 @@ impl Vim {
         let effect = self.replace(start, end - start, indent.clone());
         self.window.cursor = start + indent.len();
         self.mode = Mode::Insert;
-        self.indent = indent.len();
+        self.indent = Some(indent.len());
         effect
     }
 

@@ -1,7 +1,7 @@
 //! Where things are in the text: lines, columns, chars, and the
 //! moves that keep the cursor where Vim keeps it.
 
-use reovim_client_api::width;
+use reovim_client_api::{combining, width};
 
 use crate::operator::Motion;
 use crate::{Effect, Mode, Vim, moved};
@@ -101,12 +101,19 @@ impl Vim {
         if end == start { start } else { self.prev_char(end) }
     }
 
-    /// The byte index of the char before `at`.
+    /// The byte index of the char before `at`, its marks with it.
     pub(crate) fn prev_char(&self, at: usize) -> usize {
-        self.buffer_state.text[..at]
-            .chars()
-            .next_back()
-            .map_or(at, |c| at - c.len_utf8())
+        let text = &self.buffer_state.text[..at];
+        let base = text.trim_end_matches(combining);
+        let mut chars = base.chars();
+        match chars.next_back() {
+            // Marks alone at a line's start.
+            None | Some('\n') if base.len() < at => {
+                text.char_indices().next_back().map_or(at, |(at, _)| at)
+            }
+            Some(_) => chars.as_str().len(),
+            None => at,
+        }
     }
 
     /// `column` chars into the line starting at `start`, or as far as
@@ -183,10 +190,8 @@ impl Vim {
     /// Where `a` inserts: after the cursor's char, unless the line is
     /// empty.
     pub(crate) fn append_at(&self) -> usize {
-        let end = self.line_end(self.window.cursor);
-        let next =
-            self.buffer_state.text[self.window.cursor..end].chars().next();
-        next.map_or(self.window.cursor, |c| self.window.cursor + c.len_utf8())
+        let at = self.window.cursor;
+        self.forward_char(at).min(self.line_end(at))
     }
 
     /// Where Esc leaves the cursor: one char back unless at the
@@ -241,12 +246,29 @@ impl Vim {
         motion == (Motion::Back { taking: true }) && !empty
     }
 
-    /// The next char boundary after `at`, or `at` at the text's end.
+    /// Past `n` chars from `at`, and how many its line had of them.
+    pub(crate) fn past_chars(&self, mut at: usize, n: usize) -> (usize, usize) {
+        let end = self.line_end(at);
+        let mut left = n;
+        while left > 0 && at < end {
+            at = self.forward_char(at);
+            left -= 1;
+        }
+        (at, n - left)
+    }
+
+    /// Past the char at `at` and its marks, or `at` at the text's end.
     pub(crate) fn forward_char(&self, at: usize) -> usize {
-        let c = self.buffer_state.text[at.min(self.buffer_state.text.len())..]
-            .chars()
-            .next();
-        c.map_or(at, |c| at + c.len_utf8())
+        let text = self.buffer_state.text.get(at..).unwrap_or_default();
+        let mut chars = text.chars();
+        let Some(c) = chars.next() else { return at };
+        let rest = chars.as_str();
+        let marks = if c == '\n' {
+            0
+        } else {
+            rest.len() - rest.trim_start_matches(combining).len()
+        };
+        at + c.len_utf8() + marks
     }
 
     /// Charwise and block selections can include the line end, just
@@ -260,11 +282,10 @@ impl Vim {
         } else {
             self.last_char(self.window.cursor)
         };
-        match self.buffer_state.text[self.window.cursor..].chars().next() {
-            Some(c) if self.window.cursor < limit => {
-                self.go(self.window.cursor + c.len_utf8())
-            }
-            _ => Effect::Nothing,
+        if self.window.cursor < limit {
+            self.go(self.forward_char(self.window.cursor))
+        } else {
+            Effect::Nothing
         }
     }
 
@@ -380,5 +401,10 @@ impl Vim {
 /// Vim counts in cells where the eye does: `curswant` is a cell, so
 /// `j` from a Hangul syllable lands where it looks like it should.
 pub const fn next_cell(cell: usize, c: char, tabstop: usize) -> usize {
-    if c == '\t' { cell / tabstop * tabstop + tabstop } else { cell + width(c) }
+    match c {
+        '\t' => cell / tabstop * tabstop + tabstop,
+        // A mark is on the char before it.
+        c if cell > 0 && combining(c) => cell,
+        c => cell + width(c),
+    }
 }

@@ -2,7 +2,9 @@
 
 use reovim_client::{Host, dev};
 use reovim_client_api::{
-    chrome::regions, folds, window, windows::pointer_rows,
+    chrome::regions,
+    folds, window,
+    windows::{pointer, pointer_rows},
 };
 use reovim_client_tui::Tui;
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
@@ -245,8 +247,8 @@ fn a_wrapped_fold_at_eof_and_a_small_viewport_keep_one_source_destination() {
     assert!(frame(&mut tui).lines.iter().any(|line| line.contains("body")));
 }
 
-fn packet(action: u8, dy: i64) -> reovim_client_api::windows::pointer::Event {
-    reovim_client_api::windows::pointer::Event {
+fn packet(action: u8, dy: i64) -> pointer::Event {
+    pointer::Event {
         seq: 0,
         when: 0,
         source: reovim_client_api::NONE,
@@ -284,6 +286,23 @@ fn half_page_wheel_and_real_click_use_the_same_folded_projection() {
     tui.tick().unwrap();
     assert_eq!(editor.position(), (0, 0));
     assert_eq!(editor.text(), text);
+}
+
+#[test]
+fn a_click_below_the_text_takes_its_last_line() {
+    let (_rig, _host, editor, mut tui) =
+        scene_text("click-below", "abc\nlonger line\n");
+    tui.frame(24, 8).unwrap();
+    for (row, col, column) in [(4, 5, 5), (2, 0, 0), (5, 20, 10)] {
+        typed(&mut tui, "gg0");
+        tui.frame(24, 8).unwrap();
+        let below = packet(1, 0);
+        tui.pointer(pointer::Event { row, col, ..below }).unwrap();
+        tui.tick().unwrap();
+        assert_eq!(editor.position(), (1, column), "{row} {col}");
+    }
+    typed(&mut tui, "gg0i<Del><Esc>j<Del>");
+    assert_eq!(editor.text(), "bc\nonger line\n");
 }
 
 #[test]

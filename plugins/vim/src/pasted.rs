@@ -121,7 +121,7 @@ impl Vim {
 
     /// The text at the cursor, as it is.
     pub(crate) fn pasted_in(&mut self, text: &str) -> Effect {
-        self.indent = 0;
+        self.indent = None;
         self.put_str(text)
     }
 
@@ -131,7 +131,7 @@ impl Vim {
         if text.is_empty() {
             return Effect::Nothing;
         }
-        self.indent = 0;
+        self.indent = None;
         let at = self.window.cursor;
         let len = text.len() - text.matches('\n').count();
         let mut to = self.line_end(at).min(at + len);

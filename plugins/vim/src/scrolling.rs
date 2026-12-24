@@ -84,10 +84,16 @@ impl Vim {
         if matches!(self.mode, Mode::Visual(_)) {
             self.leave_visual();
         }
-        // The click may yet take its indent, within the same step.
+        // The click may yet take its indent, within the same step, and
+        // the insert it is in goes on.
         let insert = (self.indent, self.joining);
+        let inserting = matches!(self.mode, Mode::Insert | Mode::Replace);
+        let record = core::mem::take(&mut self.repeat.record);
         self.focus_seam();
         (self.indent, self.joining) = insert;
+        if inserting {
+            self.repeat.record = record;
+        }
     }
 
     /// A click or the wheel in the active window.
@@ -101,6 +107,9 @@ impl Vim {
         let mut effect = self.arrow(|vim| vim.wheeled(at.cursor));
         if at.row_top > from {
             at.row_top -= at.cursor.saturating_sub(self.window.cursor);
+        }
+        if self.window.cursor != from {
+            self.typing.pointed();
         }
         // No key of its own brings an indent dropped to marks and folds.
         self.changing(before, &mut effect, true);

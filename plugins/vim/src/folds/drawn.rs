@@ -91,7 +91,7 @@ impl Vim {
         self.enter_insert();
         let effect = self.put_str(&alloc::format!("{indent}\n"));
         self.window.cursor -= 1;
-        self.indent = indent.len();
+        self.indent = Some(indent.len());
         effect
     }
 

@@ -24,6 +24,23 @@ fn bundled_resolver_applies_insert_and_alt_release() {
     assert!(vim.resolved_keys() > 0);
 }
 
+#[test]
+fn a_ctrl_key_and_delete_are_the_engine_s_with_the_resolver_there() {
+    let rig = Rig::new("insert-resolver-control");
+    rig.file("file", b"abc\n");
+    let host = rig.scripted();
+    let vim = Editor::new();
+    let mut tui =
+        opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
+            .unwrap();
+    vim.prepare(&host.own());
+    typed(&mut tui, "ione two<C-w><Del>");
+    assert!(vim.resolved_keys() > 0);
+    assert_eq!(vim.text(), "one bc\n");
+    typed(&mut tui, "<C-v>065<C-u>z<C-c>x");
+    assert_eq!(vim.text(), "bc\n");
+}
+
 fn load(rig: &Rig, host: &reovim_client::Host, source: &str) {
     rig.file("insert.fipe", source.as_bytes());
     let ctx = host.own();

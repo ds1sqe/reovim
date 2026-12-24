@@ -15,7 +15,8 @@ use crate::resolver::{Command, Fed, Released};
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// Consume the input without changing the editor.
+    /// Consume the input without changing the editor. A Ctrl key or
+    /// Delete is the engine's then, as no other outcome says what it does.
     Nothing,
     /// Insert a Unicode scalar; the engine validates it before editing.
     Insert(u64),

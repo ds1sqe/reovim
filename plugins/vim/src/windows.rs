@@ -895,7 +895,7 @@ impl Vim {
         self.found.epoch = self.continuing();
         self.preview = None;
         self.joining = false;
-        self.indent = 0;
+        self.indent = None;
         self.repeat.record.clear();
         self.repeat.first = false;
     }

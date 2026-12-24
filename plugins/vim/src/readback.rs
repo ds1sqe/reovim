@@ -141,7 +141,9 @@ fn applied(vim: &mut Vim, (cut, edit): (core::ops::Range<usize>, Edit)) {
     if edit.len == 0 && edit.text.is_empty() {
         return;
     }
+    let at = cut.start;
     vim.buffer_state.text.replace_range(cut, &edit.text);
+    vim.replacing.changed(at);
     vim.marked(core::slice::from_ref(&edit));
 }
 
@@ -172,7 +174,7 @@ impl Vim {
     /// The step of `nothing_changed`, once no text can join it. A run
     /// of a macro or `:g` is one step whatever it holds.
     pub(super) fn idled(&mut self, changed: bool) {
-        if !changed && matches!(self.mode, Mode::Insert) {
+        if !changed && matches!(self.mode, Mode::Insert | Mode::Replace) {
             return;
         }
         let undone = &mut self.buffer_state.undone;
@@ -377,19 +379,23 @@ impl Vim {
         } else {
             (&*self.buffer_state.text, len)
         };
-        let from = change.lines.0.checked_sub(1).map_or(Some(0), |line| {
-            long.match_indices('\n').nth(line).map(|(at, _)| at + 1)
-        });
-        let Some(from) = from.filter(|from| *from < at) else { return edit };
-        let bytes = long.as_bytes();
-        let same = bytes[from..at] == bytes[from + size..at + size];
-        let put = if len == 0 { long.get(from..from + size) } else { Some("") };
-        match put {
-            Some(put) if same && (len == 0 || edit.text.is_empty()) => {
-                edited(from, len, String::from(put), edit.join)
-            }
-            _ => edit,
+        if len != 0 && !edit.text.is_empty() {
+            return edit;
         }
+        let bytes = long.as_bytes();
+        let put = size - len;
+        let made = |line: usize| {
+            let starts = long.match_indices('\n').map(|(at, _)| at + 1);
+            let from = core::iter::once(0).chain(starts).nth(line)?;
+            let same =
+                from < at && bytes[from..at] == bytes[from + size..at + size];
+            let put = String::from(long.get(from..from + put)?);
+            same.then(|| edited(from, len, put, edit.join))
+        };
+        // `o` changes its line's end, and the line it adds is the next.
+        let first = change.lines.0;
+        let next = change.put.is_none().then(|| first.saturating_add(1));
+        made(first).or_else(|| next.and_then(made)).unwrap_or(edit)
     }
 
     /// Whether `edit` only takes whole lines away.
