@@ -36,6 +36,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
+use reovim_client_api::chrome::{TOO_LONG, first_line};
 use reovim_client_api::{BAR, Key, NONE, exec as execution, window};
 use reovim_client_region::{Surface, count, drafted};
 use reovim_client_sh::{Act, Line, Shell, complete};
@@ -58,16 +59,16 @@ pub fn boot() -> Booted {
     pasting(|_| String::new())
 }
 
-/// The cli buffer of [`boot`], told by `line` which line goes in where a paste
-/// is typed: the first of the text that [`Key::Paste`] has the number of.
+/// The cli buffer of [`boot`], told by `text` what a paste is: the text that
+/// [`Key::Paste`] has the number of. Its first line goes in where one is typed.
 ///
 /// ```
 /// let booted = reovim_plugin_cli::pasting(|_| "a line".into());
 /// assert_eq!(booted.drivers.len(), 1);
 /// ```
 #[must_use]
-pub fn pasting(line: impl Fn(u32) -> String + 'static) -> Booted {
-    let cli = Loaded { pasted: Some(Box::new(line)), ..Loaded::default() };
+pub fn pasting(text: impl Fn(u32) -> String + 'static) -> Booted {
+    let cli = Loaded { pasted: Some(Box::new(text)), ..Loaded::default() };
     let cli = Rc::new(cli);
     Booted { module: cli.clone(), drivers: alloc::vec![cli] }
 }
@@ -310,16 +311,17 @@ impl Loaded {
         Ok(())
     }
 
-    /// The line of a paste, each char as if typed, or none of it where
-    /// the line would be too long to run.
+    /// The first line of a paste, each char as if typed, or none of it
+    /// where the line would be too long to run.
     fn paste(&self, ctx: &dyn Calls, number: u32) -> Result<(), Error> {
-        let Some(line) = &self.pasted else { return Ok(()) };
-        let line = line(number);
+        let Some(text) = &self.pasted else { return Ok(()) };
+        let text = text(number);
+        let (line, more) = first_line(&text);
         if self.state.borrow().line.text().len() + line.len() > PIECE {
-            let said = "E: the paste is too long for this line";
-            return self.messages.push(ctx, 3, said);
+            return self.messages.push(ctx, 3, TOO_LONG);
         }
-        line.chars().try_for_each(|c| self.pressed(ctx, Key::Char(c)))
+        line.chars().try_for_each(|c| self.pressed(ctx, Key::Char(c)))?;
+        more.map_or(Ok(()), |more| self.messages.push(ctx, 6, &more))
     }
 
     /// Tab: what may stand where the line does, found over the tree

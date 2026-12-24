@@ -2,7 +2,9 @@
 
 use super::{Calls, Error, Loaded, Rd, Rights, String, Vec, ops, prompt};
 use alloc::format;
-use reovim_client_api::chrome::{minibuffer, paste_whole, regions};
+use reovim_client_api::chrome::{
+    TOO_LONG, first_line, minibuffer, paste_whole, regions,
+};
 use reovim_client_api::{Key, keyboard, origin, resolver};
 use reovim_fs_api::fs;
 use reovim_sdk::{cell, walk::ROOT};
@@ -43,22 +45,24 @@ impl Loaded {
         result
     }
 
-    /// The line of the paste `press` is, on the line that took it.
+    /// The first line of the paste `press` is, on the line that took it.
     pub(super) fn paste_routed(
         &self,
         ctx: &dyn Calls,
         press: &keyboard::Press,
     ) -> Result<(), Error> {
-        let whole = paste_whole(&self.line_of(Key::of(press.key)), |key| {
+        let text = self.text_of(Key::of(press.key));
+        let (line, more) = first_line(&text);
+        let whole = paste_whole(line, |key| {
             self.route(
                 ctx,
                 keyboard::Press { key: key.code(), ..press.clone() },
             )
         })?;
-        if whole {
-            return Ok(());
+        if !whole {
+            return self.messages.push(ctx, 3, TOO_LONG);
         }
-        self.messages.push(ctx, 3, "E: the paste is too long for this line")
+        more.map_or(Ok(()), |more| self.messages.push(ctx, 6, &more))
     }
 
     pub(super) fn create_prompt(

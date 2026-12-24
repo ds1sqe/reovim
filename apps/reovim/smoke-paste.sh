@@ -59,6 +59,7 @@ shown normal '^    abc$'
 keys normal ':'
 paste_in normal "$DIR/pasted/code"
 shown normal ':if (a) {' bottom
+shown normal 'only the first of 3 lines went in'
 keys normal Escape
 # One more byte than the line takes: none of it goes in.
 printf 'y%.0s' {1..4097} > "$DIR/pasted/long"

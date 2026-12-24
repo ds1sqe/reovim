@@ -76,10 +76,10 @@ pub fn acting_of(
     Ok(event)
 }
 
-/// The line of a paste for a Plugin beside Vim, whose Editor has the text.
+/// The text of a paste for a Plugin beside Vim, whose Editor has the text.
 pub fn pasted(vim: &Rc<Editor>) -> impl Fn(u32) -> String + 'static {
     let vim = Rc::clone(vim);
-    move |number| vim.pasted_line(number)
+    move |number| vim.pasted_text(number)
 }
 
 /// A paste is one key to the editor, which keeps the text by it.

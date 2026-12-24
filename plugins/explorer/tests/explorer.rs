@@ -68,6 +68,32 @@ fn create_uses_minibuffer_and_selects_the_file_and_directory() {
     assert_eq!(listing_frame(&mut tui).lines, ["../"]);
 }
 
+/// All that was said.
+fn notified(host: &reovim_client::Host) -> String {
+    let ctx = host.own();
+    let root = reovim_sdk::walk::ROOT;
+    let history = "/self/notifications/history";
+    let rd = reovim_sdk::cell::resolve(&ctx, root, history).unwrap();
+    String::from_utf8(reovim_sdk::ops::bytes(&ctx, rd).unwrap()).unwrap()
+}
+
+#[test]
+fn a_line_says_how_many_lines_of_a_paste_it_left_out() {
+    for open in [":", "a"] {
+        let (_rig, host, mut tui) = creation_scene("pasted-more");
+        reovim_rig::typed(&mut tui, open);
+        press(&mut tui, Key::Paste(4));
+        assert!(!notified(&host).contains("only the first"), "{open}");
+        press(&mut tui, Key::Paste(5));
+        let said = notified(&host);
+        assert!(said.contains("only the first of 2 lines went in"), "{said}");
+        if open == "a" {
+            let shown = frame(&mut tui).lines;
+            assert_eq!(shown.last().unwrap(), "Create: endedone");
+        }
+    }
+}
+
 /// A paste goes in where a name or a command is typed. In the listing,
 /// where a letter is a command, it is nothing.
 #[test]
@@ -85,12 +111,7 @@ fn a_paste_goes_to_the_line_that_takes_letters() {
     // One byte more than there is room for.
     press(&mut tui, Key::Paste(4096 - 7));
     assert_eq!(frame(&mut tui).lines.last().unwrap(), "Create: pasted 2");
-    let ctx = host.own();
-    let root = reovim_sdk::walk::ROOT;
-    let history = "/self/notifications/history";
-    let rd = reovim_sdk::cell::resolve(&ctx, root, history).unwrap();
-    let history = reovim_sdk::ops::bytes(&ctx, rd).unwrap();
-    let history = String::from_utf8(history).unwrap();
+    let history = notified(&host);
     let said = "E: the paste is too long for this line";
     assert!(history.contains(said), "{history}");
     reovim_rig::typed(&mut tui, "x<CR>");
@@ -183,11 +204,13 @@ fn table(seen: &Seen) -> Table {
     let seen = seen.clone();
     Box::new(move |want| match want {
         Want::Container => {
-            let line = |number| match number {
+            let text = |number| match number {
+                4 => String::from("ended\n"),
+                5 => String::from("one\ntwo\n"),
                 100.. => "n".repeat(number as usize),
                 _ => format!("pasted {number}"),
             };
-            let explorer = reovim_plugin_explorer::pasting(line);
+            let explorer = reovim_plugin_explorer::pasting(text);
             Some((String::from("explorer"), explorer))
         }
         Want::Cell => {

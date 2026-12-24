@@ -484,8 +484,8 @@ fn table(editor: &Rc<Editor>) -> Table {
             return Some(("vim".into(), editor.booted()));
         };
         let vim = editor.clone();
-        let line = move |number| vim.pasted_line(number);
-        Some(("cli".into(), reovim_plugin_cli::pasting(line)))
+        let text = move |number| vim.pasted_text(number);
+        Some(("cli".into(), reovim_plugin_cli::pasting(text)))
     })
 }
 
@@ -668,6 +668,41 @@ fn a_paste_goes_to_the_line_of_the_cli_buffer() {
     assert_eq!(prompts(&mut scene), ["/module/fs/root > helpx"]);
 }
 
+/// What the cli buffer has said.
+fn cli_said(scene: &Scene) -> String {
+    let ctx = scene.host.own();
+    let said = cell::resolve(&ctx, ROOT, "/self/cli/messages").unwrap();
+    String::from_utf8(ops::bytes(&ctx, said).unwrap()).unwrap()
+}
+
+/// The newline that ends the paste is no second line.
+#[test]
+fn a_line_says_how_many_lines_of_a_paste_it_left_out() {
+    let more = "only the first of 3 lines went in";
+    let mut scene = Scene::new("pasted-more", "ab\n");
+    for (open, first) in [(":", "s/ab/one"), ("/", "ab")] {
+        typed(&mut scene.tui, open);
+        scene.paste(&format!("{first}\n"));
+        assert_eq!(scene.editor.message(), "", "{open}");
+        typed(&mut scene.tui, &format!("<Esc>{open}"));
+        scene.paste(&format!("{first}\nb\r\nc\n"));
+        assert_eq!(scene.editor.message(), more, "{open}");
+        typed(&mut scene.tui, "<Esc>");
+    }
+    typed(&mut scene.tui, ":");
+    scene.paste("s/ab/one\nb\nc");
+    assert_eq!(scene.editor.message(), more);
+    typed(&mut scene.tui, "<CR>");
+    assert_eq!(scene.editor.text(), "one\n");
+    let mut scene = Scene::new("pasted-cli-more", "ab\n");
+    typed(&mut scene.tui, ":cli<CR>");
+    scene.paste("he\n");
+    assert!(!cli_said(&scene).contains("only the first"));
+    scene.paste("lp\npwd\nls\n");
+    assert!(cli_said(&scene).contains(more), "{}", cli_said(&scene));
+    assert_eq!(prompts(&mut scene), ["/module/fs/root > help"]);
+}
+
 /// The end of a long line is shown, with the cursor behind it.
 #[test]
 fn a_long_paste_is_whole_in_the_cli_buffer() {
@@ -687,9 +722,7 @@ fn a_paste_no_cli_line_takes_is_refused_and_the_most_it_takes_runs() {
     typed(&mut scene.tui, ":cli<CR>\"");
     scene.paste(&"y".repeat(1 << 20));
     assert_eq!(prompts(&mut scene), ["/module/fs/root > \""]);
-    let ctx = scene.host.own();
-    let said = cell::resolve(&ctx, ROOT, "/self/cli/messages").unwrap();
-    let said = String::from_utf8(ops::bytes(&ctx, said).unwrap()).unwrap();
+    let said = cli_said(&scene);
     assert!(said.contains("E: the paste is too long for this line"), "{said}");
     scene.paste(&"y".repeat((1 << 20) - 2));
     typed(&mut scene.tui, "\"<CR>\"ok\"<CR>");

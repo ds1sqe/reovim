@@ -12,6 +12,9 @@
 //! assert_eq!(context.search, NONE);
 //! ```
 
+use alloc::format;
+use alloc::string::String;
+
 use reovim_kernel_interface::Error;
 use reovim_sdk::declare;
 
@@ -378,6 +381,28 @@ impl Default for view_options::Values {
             foldignore: "#".into(),
         }
     }
+}
+
+/// What is said where a paste does not fit on the line it is typed on.
+pub const TOO_LONG: &str = "E: the paste is too long for this line";
+
+/// The line of a paste that goes in where one line is typed, and what to
+/// say when there are more. The newline that ends the text begins none.
+///
+/// ```
+/// use reovim_client_api::chrome::first_line;
+/// assert_eq!(first_line("ab\n"), ("ab", None));
+/// let said = String::from("only the first of 2 lines went in");
+/// assert_eq!(first_line("ab\ncd\n"), ("ab", Some(said)));
+/// ```
+#[must_use]
+pub fn first_line(text: &str) -> (&str, Option<String>) {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let Some((first, rest)) = text.split_once('\n') else {
+        return (text, None);
+    };
+    let count = rest.split('\n').count() + 1;
+    (first, Some(format!("only the first of {count} lines went in")))
 }
 
 /// Type `text` with `route` where there is room for all of it, and say so.

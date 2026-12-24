@@ -1,7 +1,8 @@
 //! A paste in the queue of keys: when it is its turn, and the line it is
 //! put on.
 
-use reovim_client_api::{Key, chrome::paste_whole};
+use reovim_client_api::Key;
+use reovim_client_api::chrome::{TOO_LONG, first_line, paste_whole};
 
 use super::{Calls, Editor, Error, Input, ROOT, String, TYPED, cell, ops};
 
@@ -81,30 +82,34 @@ impl Editor {
         })
     }
 
-    /// The first line of the paste `number`, for a line that takes typed
-    /// letters. Empty where the text is no longer kept.
+    /// The text of the paste `number`. Empty where it is no longer kept.
     #[must_use]
-    pub fn pasted_line(&self, number: u32) -> String {
-        let text = self.vim.borrow().pasted_text(number).unwrap_or_default();
-        text.split('\n').next().unwrap_or_default().into()
+    pub fn pasted_text(&self, number: u32) -> String {
+        let text = self.vim.borrow().pasted_text(number);
+        text.as_deref().unwrap_or_default().into()
     }
 
     /// The first line of a paste, each char as if typed on the line that
     /// took `input`. Nothing in it ends the line or runs it. Where there
-    /// is no room for all of it, none of it goes in.
+    /// is no room for all of it, none of it goes in. Lines left out are
+    /// said.
     pub(super) fn paste_routed(
         &self,
         ctx: &dyn Calls,
         input: &Input,
     ) -> Result<(), Error> {
         let Some(number) = paste(input) else { return Ok(()) };
-        let whole = paste_whole(&self.pasted_line(number), |key| {
+        let text = self.pasted_text(number);
+        let (line, more) = first_line(&text);
+        let whole = paste_whole(line, |key| {
             let mut input = input.clone();
             input.press.key = key.code();
             self.route(ctx, input)
         })?;
         if !whole {
-            self.fails("E: the paste is too long for this line");
+            self.fails(TOO_LONG);
+        } else if let Some(more) = more {
+            self.says(&more);
         }
         Ok(())
     }

@@ -40,7 +40,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 
-use reovim_client_api::chrome::prompt;
+use reovim_client_api::chrome::{first_line, prompt};
 use reovim_client_api::windows::command_line;
 use reovim_client_api::{BLOCK, BLUE, GREEN, Key, NONE, keyboard, window};
 use reovim_client_region::{Surface, count, drafted};
@@ -61,16 +61,16 @@ pub fn boot() -> Booted {
     pasting(|_| String::new())
 }
 
-/// The explorer of [`boot`], told by `line` which line goes in where a paste
-/// is typed: the first of the text that [`Key::Paste`] has the number of.
+/// The explorer of [`boot`], told by `text` what a paste is: the text that
+/// [`Key::Paste`] has the number of. Its first line goes in where one is typed.
 ///
 /// ```
 /// let booted = reovim_plugin_explorer::pasting(|_| "a line".into());
 /// assert_eq!(booted.drivers.len(), 1);
 /// ```
 #[must_use]
-pub fn pasting(line: impl Fn(u32) -> String + 'static) -> Booted {
-    let explorer = Loaded { pasted: Some(Box::new(line)), ..Loaded::default() };
+pub fn pasting(text: impl Fn(u32) -> String + 'static) -> Booted {
+    let explorer = Loaded { pasted: Some(Box::new(text)), ..Loaded::default() };
     let explorer = Rc::new(explorer);
     Booted { module: explorer.clone(), drivers: alloc::vec![explorer] }
 }
@@ -257,10 +257,10 @@ impl Loaded {
         self.pressed(ctx, key)
     }
 
-    /// The line a paste puts in; empty for any other key.
-    fn line_of(&self, key: Option<Key>) -> String {
+    /// The text of a paste; empty for any other key.
+    fn text_of(&self, key: Option<Key>) -> String {
         match (key, &self.pasted) {
-            (Some(Key::Paste(number)), Some(line)) => line(number),
+            (Some(Key::Paste(number)), Some(text)) => text(number),
             _ => String::new(),
         }
     }
@@ -290,12 +290,15 @@ impl Loaded {
     /// One key: the prompt's while one is open, the second half of a
     /// `gg`, or the listing's own.
     fn pressed(&self, ctx: &dyn Calls, key: Key) -> Result<(), Error> {
-        let pasted = self.line_of(Some(key));
         let mut it = self.state.borrow_mut();
         if let Some(line) = &mut it.prompt {
-            line.push_str(&pasted);
+            let text = self.text_of(Some(key));
+            let (first, more) = first_line(&text);
+            line.push_str(first);
             let line = it.typed(key);
             drop(it);
+            let said = |more: String| self.messages.push(ctx, 6, &more);
+            more.map_or(Ok(()), said)?;
             return line.map_or(Ok(()), |line| self.ran(ctx, &line));
         }
         if core::mem::take(&mut it.half_g) {

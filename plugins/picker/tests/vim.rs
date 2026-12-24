@@ -109,6 +109,23 @@ fn files_binding_narrows_and_opens_through_the_owner_method() {
 }
 
 #[test]
+fn the_query_says_how_many_lines_of_a_paste_it_left_out() {
+    let mut s = Scene::new("picker-vim-paste", "");
+    typed(&mut s.tui, "<Space>ff");
+    s.loaded();
+    for (text, said) in
+        [("be\n", ""), ("ta\nalpha\n", "only the first of 2 lines went in")]
+    {
+        let paste = s.editor.keep_paste(text);
+        s.tui.key(paste).unwrap();
+        assert_eq!(s.editor.message(), said);
+    }
+    typed(&mut s.tui, "<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.editor.text(), "beta file\n");
+}
+
+#[test]
 fn buffer_picker_returns_to_the_exact_modified_scratch_draft() {
     let mut s = Scene::new("picker-vim-buffers", "");
     s.command("edit new-file");
