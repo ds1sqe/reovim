@@ -9,8 +9,7 @@ use reovim_kernel_interface::Rd;
 
 use crate::jumps::Jump;
 use crate::{
-    Effect, Key, Kind, Land, Mode, Pos, Put, Register, Vim, Visual, going,
-    moved,
+    Effect, Key, Kind, Land, Mode, Pos, Register, Vim, Visual, going, moved,
 };
 
 mod block_put;
@@ -117,6 +116,11 @@ impl Find {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Motion {
     Left,
+    /// `<BS>`, which goes on to the line before. `taking` when the
+    /// operator takes the text away, and that line's end with it.
+    Back {
+        taking: bool,
+    },
     Right,
     Up,
     Down,
@@ -185,6 +189,10 @@ pub enum Motion {
     Star {
         forward: bool,
     },
+    /// `[z` and `]z`: the first or the last line of an open fold.
+    FoldEdge {
+        end: bool,
+    },
 }
 
 /// How far a span reaches at its end.
@@ -214,6 +222,7 @@ impl Motion {
     pub(crate) const fn of(key: Key, count: usize) -> Option<Self> {
         let motion = match key {
             Key::Char('h') | Key::Left => Self::Left,
+            Key::Backspace => Self::Back { taking: false },
             Key::Char('l') | Key::Right => Self::Right,
             Key::Char('k') | Key::Up => Self::Up,
             Key::Char('j') | Key::Down | Key::Ctrl('j') => Self::Down,
@@ -290,6 +299,7 @@ impl Vim {
         let mut whole = true;
         let effect = match motion {
             Motion::Left => self.repeat(n, Self::left),
+            Motion::Back { taking } => self.repeat(n, |vim| vim.back(taking)),
             Motion::Right => self.repeat(n, Self::right),
             Motion::Up => self.verticals(false, n),
             Motion::Down => self.verticals(true, n),
@@ -324,9 +334,13 @@ impl Vim {
                 self.search(self.again(reversed), n)
             }
             Motion::Star { forward } => self.star(forward, n),
+            Motion::FoldEdge { end } => self.seek_fold_edge(end, n),
         };
         if self.pending.running
-            && matches!(motion, Motion::Left | Motion::Right)
+            && matches!(
+                motion,
+                Motion::Left | Motion::Back { .. } | Motion::Right
+            )
         {
             self.bell = bell;
         }
@@ -641,6 +655,8 @@ impl Vim {
         // `$` is inclusive in Neovim, whose rule this is not then.
         let kind = if motion == Motion::LineEnd {
             Extent::Inclusive
+        } else if self.takes_break(motion, from, to) {
+            Extent::Exclusive
         } else if kind == Extent::Exclusive {
             return Some(self.exclusive(from, to));
         } else {
@@ -664,6 +680,7 @@ impl Vim {
             Motion::WordForward { .. }
             | Motion::WordEnd { .. }
             | Motion::Left
+            | Motion::Back { .. }
             | Motion::Right
             | Motion::LineStart
             | Motion::Home
@@ -731,6 +748,11 @@ impl Vim {
         let as_end = matches!(motion, Motion::WordForward { .. })
             && op == Operator::Change
             && !self.on_blank();
+        let taking = matches!(op, Operator::Delete | Operator::Change);
+        let motion = match motion {
+            Motion::Back { .. } => Motion::Back { taking },
+            motion => motion,
+        };
         let here = self.window.cursor;
         let span = if as_end {
             self.change_word_span(
@@ -1033,35 +1055,6 @@ impl Vim {
                 self.registers.remove(&to);
             }
         }
-    }
-
-    /// The clipboard's `text` put: lines of its own when it ends in a
-    /// newline, as nvim reads it.
-    pub(crate) fn put_text(&mut self, text: &str, put: Put) -> Effect {
-        let kind = if text.ends_with('\n') { Kind::Line } else { Kind::Char };
-        let text = String::from(text.strip_suffix('\n').unwrap_or(text));
-        let register = Register { text, kind };
-        self.last_clip = register.clone();
-        match put.over {
-            Some(kind) => {
-                self.paste_over(kind, register, put.lowercase, put.count)
-            }
-            None => self.paste_register(register, put),
-        }
-    }
-
-    fn paste_chars(&mut self, after: bool, n: usize, text: &str) -> Effect {
-        if !self.room(text.len().saturating_mul(n), n) {
-            return Effect::Moved;
-        }
-        let put = text.repeat(n);
-        let at = if after { self.append_at() } else { self.window.cursor };
-        let lines = put.contains('\n');
-        let effect = self.replace(at, 0, put);
-        let end = self.prev_char(at + effect_len(&effect));
-        self.window.cursor = if lines { at } else { end };
-        self.clamp();
-        effect
     }
 }
 

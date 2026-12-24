@@ -6,7 +6,11 @@ use alloc::vec::Vec;
 use reovim_client_api::combining;
 
 use crate::motion::next_cell;
-use crate::{Effect, Kind, Put, Register, Vim, counted, edited, effect_edits};
+use crate::operator::effect_len;
+use crate::{
+    Edit, Effect, Kind, Put, Register, Vim, Visual, counted, edited,
+    effect_edits,
+};
 
 impl Vim {
     /// `p` after the cursor or `P` before it, `n` times; a linewise
@@ -46,6 +50,69 @@ impl Vim {
         Effect::Clipboard(put.continuation)
     }
 
+    /// The clipboard's `text` put: lines of its own when it ends in a
+    /// newline, as nvim reads it.
+    pub(crate) fn put_text(&mut self, text: &str, put: Put) -> Effect {
+        let kind = if text.ends_with('\n') { Kind::Line } else { Kind::Char };
+        let text = String::from(text.strip_suffix('\n').unwrap_or(text));
+        let register = Register { text, kind };
+        self.last_clip = register.clone();
+        match put.over {
+            Some(kind) => self.put_over(kind, register, put),
+            None => self.paste_register(register, put),
+        }
+    }
+
+    /// `p` and its kin over a selection. `gp` and `gP` leave the cursor
+    /// behind the put: on the line below lines, else after its last char.
+    pub(crate) fn put_over(
+        &mut self,
+        kind: Visual,
+        register: Register,
+        put: Put,
+    ) -> Effect {
+        let lines = register.kind == Kind::Line;
+        let effect = self.paste_over(kind, register, put);
+        let last = effect_edits(&effect).last().filter(|_| put.past);
+        let Some(last) = last else { return effect };
+        let end = self.put_end(last);
+        let below = self.line_at(self.pos_at(end).line + 1);
+        self.window.cursor = match (kind, below) {
+            (Visual::Line, Some(below)) => below,
+            // As nvim, at the last char when no line is left of the text.
+            (Visual::Line, None) if last.at == 0 => self.last_char(end),
+            (Visual::Line, None) => self.line_start(end),
+            _ if lines => self.line_start(end),
+            _ => end,
+        };
+        self.clamp();
+        effect
+    }
+
+    /// Where `last`, the last edit of a put, ends in the text.
+    fn put_end(&self, last: &Edit) -> usize {
+        (counted(last.at) + last.text.len()).min(self.bound())
+    }
+
+    pub(super) fn paste_chars(
+        &mut self,
+        after: bool,
+        n: usize,
+        text: &str,
+    ) -> Effect {
+        if !self.room(text.len().saturating_mul(n), n) {
+            return Effect::Moved;
+        }
+        let put = text.repeat(n);
+        let at = if after { self.append_at() } else { self.window.cursor };
+        let lines = put.contains('\n');
+        let effect = self.replace(at, 0, put);
+        let end = self.prev_char(at + effect_len(&effect));
+        self.window.cursor = if lines { at } else { end };
+        self.clamp();
+        effect
+    }
+
     /// `gp` and `gP`, which no operator takes.
     pub(crate) fn paste_past(&mut self, after: bool, n: usize) -> Effect {
         if self.pending.operator.take().is_some() {
@@ -76,8 +143,7 @@ impl Vim {
         };
         let last = effect_edits(&effect).last().filter(|_| put.past);
         let Some(last) = last else { return effect };
-        let end = counted(last.at) + last.text.len();
-        let at = end.min(self.bound());
+        let at = self.put_end(last);
         let lines = kind == Kind::Line;
         self.window.cursor = if lines { self.line_start(at) } else { at };
         self.clamp();

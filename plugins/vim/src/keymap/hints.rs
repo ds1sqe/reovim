@@ -250,6 +250,8 @@ fn add_builtin(rows: &mut Vec<Binding>, c: char, paged: bool) {
             &[
                 ("c", "Close fold"),
                 ("o", "Open fold"),
+                ("C", "Close folds around"),
+                ("O", "Open folds inside"),
                 ("a", "Toggle fold"),
                 ("R", "Open all folds"),
                 ("M", "Close all folds"),

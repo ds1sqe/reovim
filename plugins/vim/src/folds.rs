@@ -176,13 +176,14 @@ impl State {
         self.fault = None;
     }
 
-    /// Opens or closes `count` folds at each line of `from..=to`. The
-    /// lines of a closed fold are one. Whether there is a fold at any.
+    /// Opens or closes `count` folds at each line of `from..=to`, or all
+    /// of them with none. With a count the lines of a closed fold are
+    /// one. Whether there is a fold at any.
     fn change(
         &mut self,
         (from, to): (usize, usize),
         close: bool,
-        count: usize,
+        count: Option<usize>,
     ) -> Result<bool, Error> {
         if self.generation == u64::MAX {
             return Err(Error::NoSpace);
@@ -195,10 +196,13 @@ impl State {
         }
         let candidates = self.candidates.clone();
         let before = self.closed.clone();
-        let mut next = Some(from);
+        if count.is_none() {
+            self.change_all(&candidates, (from as u64, to as u64), close);
+        }
+        let mut next = count.is_some().then_some(from);
         while let Some(at) = next.filter(|at| *at <= to) {
             let below = self.below(at);
-            let _ = (0..count.min(MAX_FOLDS))
+            let _ = (0..count.unwrap_or(0).min(MAX_FOLDS))
                 .take_while(|_| self.change_one(&candidates, at, close))
                 .count();
             // Nothing changes above the next fold's first line.
@@ -216,6 +220,30 @@ impl State {
         }
         let (from, to) = (from as u64, to as u64);
         Ok(candidates.iter().any(|v| v.range.from <= to && from < v.range.to))
+    }
+
+    /// Closes every fold at `from..=to`, or opens each closed one there
+    /// and what is closed in it.
+    fn change_all(
+        &mut self,
+        candidates: &[Candidate],
+        (from, to): (u64, u64),
+        close: bool,
+    ) {
+        let here = |v: &&Candidate| v.range.from <= to && from < v.range.to;
+        if close {
+            let open = |v: &&Candidate| !self.closed.contains(v);
+            let more: Vec<_> =
+                candidates.iter().filter(here).filter(open).cloned().collect();
+            self.closed.extend(more);
+            return;
+        }
+        let opened: Vec<_> =
+            self.closed.iter().filter(here).map(|v| v.range.clone()).collect();
+        self.closed.retain(|v| {
+            let (from, to) = (v.range.from, v.range.to);
+            !opened.iter().any(|v| v.from <= from && to <= v.to)
+        });
     }
 
     /// The first byte below the closed fold `at` is in.
@@ -338,7 +366,7 @@ impl Vim {
         &mut self,
         lines: (usize, usize),
         close: bool,
-        count: usize,
+        count: Option<usize>,
     ) -> Effect {
         if self.buffer_state.raw.is_some() {
             return self.error(NOT_UTF8);
@@ -521,7 +549,7 @@ mod tests {
             &reovim_client_api::chrome::view_options::Values::default(),
         );
         assert_eq!(state.fault, Some(Error::NoSpace));
-        assert_eq!(state.change((0, 0), true, 1), Err(Error::NoSpace));
+        assert_eq!(state.change((0, 0), true, Some(1)), Err(Error::NoSpace));
         assert_eq!(state.generation, u64::MAX);
         assert_eq!(state.fault, Some(Error::NoSpace));
         let mut vim = Vim::default();

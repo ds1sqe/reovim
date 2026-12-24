@@ -44,6 +44,7 @@ mod replace;
 mod rows;
 mod scrolling;
 mod search;
+mod shared;
 mod slices;
 pub use references::heading_line;
 pub mod options;
@@ -529,6 +530,13 @@ struct Put {
     /// The selection it goes over, if any.
     over: Option<Visual>,
     continuation: u64,
+}
+
+impl Put {
+    /// Over a selection only `P` leaves the registers as they are.
+    const fn remembers(self) -> bool {
+        self.lowercase || self.past
+    }
 }
 
 /// Operation state retained while the minibuffer owns the editable line.
@@ -1196,9 +1204,10 @@ impl Vim {
         let Key::Char(c) = key else { return None };
         let operator = self.pending.operator.is_some();
         match c {
-            'g' | 'f' | 't' | 'F' | 'T' | '"' | '\'' | '`' | 'm' => Some(c),
+            'g' | 'f' | 't' | 'F' | 'T' | '"' | '\'' | '`' | 'm' | '['
+            | ']' => Some(c),
             'i' | 'a' if operator => Some(c),
-            'Z' | 'r' | 'z' | ']' | '[' if !operator => Some(c),
+            'Z' | 'r' | 'z' if !operator => Some(c),
             _ => None,
         }
     }
@@ -1212,16 +1221,10 @@ impl Vim {
         if let Some(motion) = self.pair(first, key, count) {
             return self.motion(motion, n);
         }
-        if let Some(effect) = self.view_command(first, key, count) {
+        if let Some(effect) = self.shared_second(first, key, count) {
             return effect;
         }
         match (first, key) {
-            (']', Key::Char('h')) => {
-                self.ex(&alloc::format!("GitNextHunk {n}"))
-            }
-            ('[', Key::Char('h')) => {
-                self.ex(&alloc::format!("GitPreviousHunk {n}"))
-            }
             ('g', Key::Char('?')) if self.can_show_keys(count) => {
                 self.held.help = true;
                 self.repeat.record.clear();
@@ -1237,16 +1240,6 @@ impl Vim {
                 effect
             }
             ('g', Key::Char(c @ ('p' | 'P'))) => self.paste_past(c == 'p', n),
-            ('g', Key::Char('F')) => Effect::FileAtCursor,
-            ('g', Key::Char('d')) => Effect::GoToPosition,
-            ('g', Key::Char('t' | 'T')) => {
-                self.pending.operator = None;
-                self.repeat.record.clear();
-                Effect::Tab(tab_command::TabCommand::Cycle {
-                    backward: key == Key::Char('T'),
-                    count,
-                })
-            }
             ('"', Key::Char(name)) => self.named(name, count),
             ('m', Key::Char(name @ ('a'..='z' | 'A'..='Z'))) => {
                 self.repeat.record.clear();
@@ -1297,6 +1290,7 @@ impl Vim {
             't' => Motion::Find(Find::ForwardTo, c),
             'F' => Motion::Find(Find::Backward, c),
             'T' => Motion::Find(Find::BackwardTo, c),
+            '[' | ']' if c == 'z' => Motion::FoldEdge { end: first == ']' },
             '\'' => Motion::Mark { name: c, exact: false },
             '`' => Motion::Mark { name: c, exact: true },
             _ => return None,
@@ -2148,9 +2142,11 @@ impl Vim {
     /// selection does, typed or mapped — `ex` reads it off the front
     /// the same way either line came to hold it. A line of its own
     /// address keeps it, as `:'<,'>%s` does in nvim, so this is put
-    /// on only where there is none.
+    /// on only where there is none. A line that only moves the cursor is
+    /// a motion there: the selection stays and grows.
     fn binding(&mut self, line: &str) -> Effect {
-        let selected = matches!(self.mode, Mode::Visual(_));
+        let selected =
+            matches!(self.mode, Mode::Visual(_)) && !shared::moves(line);
         if selected {
             self.leave_visual();
         }

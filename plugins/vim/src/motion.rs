@@ -3,6 +3,7 @@
 
 use reovim_client_api::width;
 
+use crate::operator::Motion;
 use crate::{Effect, Mode, Vim, moved};
 
 impl Vim {
@@ -212,6 +213,32 @@ impl Vim {
             return Effect::Nothing;
         }
         self.go(self.prev_char(self.window.cursor))
+    }
+
+    /// One char back, and from a line's first column to the end of the
+    /// line before: past its last char in a selection and where that
+    /// line's break is taken, as nvim has it.
+    pub(crate) fn back(&mut self, taking: bool) -> Effect {
+        let at = self.window.cursor;
+        if at == 0 || at != self.line_start(at) {
+            return self.left();
+        }
+        let past = taking || matches!(self.mode, Mode::Visual(_));
+        self.go(if past { at - 1 } else { self.last_char(at - 1) })
+    }
+
+    /// Whether an operator leaves none of `from` to `to` out, as nvim has
+    /// it for `d<BS>` and `c<BS>`: not when it goes over empty lines only.
+    pub(crate) fn takes_break(
+        &self,
+        motion: Motion,
+        from: usize,
+        to: usize,
+    ) -> bool {
+        let taken = &self.buffer_state.text[from..to];
+        let empty =
+            from == self.line_start(from) && taken.bytes().all(|b| b == b'\n');
+        motion == (Motion::Back { taking: true }) && !empty
     }
 
     /// The next char boundary after `at`, or `at` at the text's end.

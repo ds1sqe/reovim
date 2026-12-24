@@ -138,7 +138,7 @@ impl Vim {
     /// Keys that do nothing here are refused, and left out of what `.`
     /// types: a `q` it types waits for no name, and the next key would
     /// run.
-    pub(super) fn unknown(&mut self) -> Effect {
+    pub(crate) fn unknown(&mut self) -> Effect {
         self.unrecorded();
         self.declined()
     }

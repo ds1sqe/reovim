@@ -149,6 +149,29 @@ fn marks_follow_esc_and_navigation_counts_wrap_without_writing_disk() {
     assert_eq!(scene.rig.disk("file"), b"ONE\nkeep\nTHREE\n");
 }
 
+/// The next hunk is where a selection ends, and it stays one.
+#[test]
+fn a_selection_goes_on_to_the_next_hunk() {
+    let rows = [
+        ("v]h", (2, 0), "HREE\n"),
+        ("jjV[h", (0, 0), ""),
+        ("j<C-v>[h", (0, 0), "NE\neep\nTHREE\n"),
+    ];
+    for (i, (keys, at, left)) in rows.into_iter().enumerate() {
+        let mut scene = Scene::new(
+            &format!("git-select-{i}"),
+            b"one\nkeep\nthree\n",
+            b"ONE\nkeep\nTHREE\n",
+        );
+        scene.settle();
+        typed(&mut scene.tui, keys);
+        let status = frame(&mut scene.tui).status;
+        assert_eq!(scene.editor.position(), at, "{keys} {status}");
+        typed(&mut scene.tui, "d");
+        assert_eq!(scene.editor.text(), left, "{keys}");
+    }
+}
+
 #[test]
 fn index_changes_refresh_marks_and_an_empty_comparison_has_no_motion() {
     let mut scene = Scene::new("git-index-refresh", b"old\n", b"new\n");

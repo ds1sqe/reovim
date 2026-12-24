@@ -131,6 +131,25 @@ impl Case {
     }
 }
 
+/// The next diagnostic is where a selection ends, and it stays one.
+#[test]
+fn a_selection_goes_on_to_the_next_diagnostic() {
+    let mut case = Case::new("runtime-select", RUNTIME);
+    assert_eq!(case.run().result.tier, 2);
+    case.tick(152_000_000);
+    for (keys, at, mode) in [
+        ("v]d", (2, 0), "visual\n"),
+        ("<Esc>V[d", (0, 0), "visual line\n"),
+        ("<Esc><C-v>]d", (2, 0), "visual block\n"),
+    ] {
+        typed(&mut case.tui, keys);
+        assert_eq!(case.vim.position(), at, "{keys}");
+        let ctx = case.host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/vim/mode").unwrap();
+        assert_eq!(ops::bytes(&ctx, rd).unwrap(), mode.as_bytes(), "{keys}");
+    }
+}
+
 #[test]
 fn runtime_faults_merge_survive_recheck_navigate_and_clear() {
     let mut case = Case::new("runtime-merge", RUNTIME);

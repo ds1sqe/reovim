@@ -4,6 +4,7 @@ use crate::Editor;
 use alloc::{format, string::String};
 use reovim_client_api::git;
 use reovim_kernel_interface::{Calls, Error, Rights};
+use reovim_plugin_vim::Mode;
 use reovim_sdk::{cell, ops, walk::ROOT};
 use reovim_text_api::history;
 
@@ -33,8 +34,12 @@ impl Editor {
         name: &str,
         count: u64,
     ) -> Result<String, Error> {
-        if self.vim.borrow().mode() != reovim_plugin_vim::Mode::Normal {
-            return Err(Error::Stale);
+        // A selection goes on to the next hunk, but is no hunk itself.
+        let moves = matches!(name, "GitNextHunk" | "GitPreviousHunk");
+        match self.vim.borrow().mode() {
+            Mode::Normal => {}
+            Mode::Visual(_) if moves => {}
+            _ => return Err(Error::Stale),
         }
         let rows = self.sized(ctx)?;
         let view = self.vim.borrow_mut().view(rows);

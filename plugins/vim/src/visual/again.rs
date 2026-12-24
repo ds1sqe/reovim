@@ -7,7 +7,7 @@ use crate::{Effect, Key, Mode, Vim, operator::Motion};
 /// The size of the text the last operator on a selection took.
 #[derive(Clone, Copy, Debug)]
 pub struct Size {
-    pub(super) kind: Visual,
+    pub(crate) kind: Visual,
     lines: usize,
     /// Screen cells; of a charwise selection over more lines, the
     /// cell it ends at.

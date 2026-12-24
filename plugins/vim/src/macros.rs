@@ -55,8 +55,8 @@ pub enum Made {
     Keys,
     /// `gv`: `.` takes one of its size.
     Size,
-    /// A scroll or the wheel moved its end, or a counted start had no
-    /// room: by its size too, but `p` and `P` put as in Normal mode.
+    /// A scroll, the wheel or `<BS>` moved its end, or a counted start
+    /// had no room: by its size too, but `p` and `P` put as in Normal mode.
     Scroll,
 }
 

@@ -43,12 +43,19 @@ children do not introduce navigation stops. `zv` opens every closed ancestor
 covering the source cursor without changing foldlevel. Cursor source identity
 survives close/all commands; the shared projection paints it on the summary.
 
+`zC` closes every fold around the line, and `zO` opens the closed one there
+with every fold closed in it. Neither takes a count. `[z` and `]z` go to the
+first and the last line of the open fold around the cursor, from there to
+those of the fold around it, and with a count that many folds out. They are
+motions: an operator takes the text up to that line, and a selection grows.
+
 ## In a selection
 
 `za zv zj zk zM zR` do in a selection what they do in Normal mode, and it
 stays: `za` and `zv` look at the cursor's line. `zo` and `zc` are operators
 there, as in nvim. They open or close one level at every line selected, take
-no count, and end the selection.
+no count, and end the selection. `zO` and `zC` are too, for every fold at
+those lines.
 
 `.` types them again, but not one that failed, as `zj` does with no fold
 below. A fold they close adds no lines to the selection `.` makes: only one
@@ -62,14 +69,14 @@ by their kind, with the kinds of nvim's default `'foldopen'`:
 
 | Kind | Moves |
 | --- | --- |
-| hor | `h l 0 ^ $ w W b B e E f F t T ; ,`, Left, Right, End |
+| hor | `h l 0 ^ $ w W b B e E f F t T ; ,`, Left, Right, End, `<BS>` |
 | mark | `'x`, `` `x ``, Ctrl-O, Tab, when the line changes |
 | percent | `%`, when the line changes |
 | search | `/ ? n N * #`, also where the match is under the cursor |
 | undo | `u`, Ctrl-R |
 | quickfix, tag | a place given by a list, a reference or a command |
 
-`j k G gg H M L ge` and Home open none. Nor does a motion under an operator,
+`j k G gg H M L ge [z ]z` and Home open none. Nor does a motion under an operator,
 a key that a macro or `.` types, or a move that fails; a word motion fails
 when the text ends before its count. A selection's moves open folds as well.
 There is no `:set foldopen`. After an undo of indent or syntax folds the fold

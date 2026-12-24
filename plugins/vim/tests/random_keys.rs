@@ -32,6 +32,7 @@ const KEYS: &[&str] = &[
     "<C-n> <C-p> <C-v> <Left> <Right> <Up> <Down> <Home> <End> <Esc> <Esc>",
     "<Esc> <Esc> ma mb `a 'a `` '' `[ `] '<lt> `> `. <C-o> <C-i> g; g, d`a \
      y'b",
+    "zO zC [z ]z d]z d[z <BS> <BS> 3<BS> d<BS> c<BS> gp gP vI VA v3l2gP",
     "zf zo zc za zd zR zM zj zk zE zfj zfip zv zx zcj zcdj zMj zMk \
      zMkié<Down> zMkié<Down> zMkié<Down>",
     "<C-v>A<CR><Esc> <C-v>jA<CR> <C-v>I<CR><Esc> <C-v>c<CR><Esc> \

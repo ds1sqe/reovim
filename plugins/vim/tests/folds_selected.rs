@@ -65,6 +65,21 @@ fn a_fold_key_in_a_selection_does_what_neovim_does() {
         ("4GVjjzc", Mode::Normal, (4, 0), &[(2, 6), (3, 5)]),
         ("zM2Gvzc", Mode::Normal, (2, 0), ALL),
         ("Vzo", Mode::Normal, (1, 0), &[]),
+        // Every level at every line.
+        ("zMVGzO", Mode::Normal, (1, 0), &[]),
+        ("zMVzO", Mode::Normal, (1, 0), ALL),
+        ("zM2GvzO", Mode::Normal, (2, 0), &[(7, 8)]),
+        ("3Gzc2GVzO", Mode::Normal, (2, 0), &[(3, 5)]),
+        ("3Gzc1GVGzO", Mode::Normal, (1, 0), &[]),
+        ("7GVzC", Mode::Normal, (7, 0), &[(7, 8)]),
+        ("VGzC", Mode::Normal, (1, 0), ALL),
+        ("4GllvjzC", Mode::Normal, (4, 2), &[(2, 6), (3, 5)]),
+        ("4Gll<C-v>jzC", Mode::Normal, (4, 2), &[(2, 6), (3, 5)]),
+        // To the edge of the fold, which the selection grows to.
+        ("4Glv[z", CHAR, (3, 0), &[]),
+        ("4GlV]z", LINE, (5, 0), &[]),
+        ("4Gl<C-v>2]z", BLOCK, (6, 0), &[]),
+        ("9Gv[z", CHAR, (9, 0), &[]),
         // The cursor goes where the lines, the text or the block begin.
         ("4GllVjzc", Mode::Normal, (4, 0), &[(3, 5)]),
         ("4GllVjzoj", Mode::Normal, (5, 0), &[]),
@@ -81,6 +96,72 @@ fn a_fold_key_in_a_selection_does_what_neovim_does() {
         assert_eq!((line + 1, column), at, "{keys}");
         assert_eq!(closed(&vim), left, "{keys}");
         assert_eq!(vim.text(), TEXT, "{keys}");
+    }
+}
+
+/// The same without a selection.
+#[test]
+fn a_fold_key_in_normal_mode_does_what_neovim_does() {
+    let both = &[(2, 6), (3, 5)];
+    let rows: &[(&str, (usize, usize), Lines)] = &[
+        ("zM4GzO", (4, 0), &[(7, 8)]),
+        ("zM2G3zO", (2, 0), &[(7, 8)]),
+        ("zMzO", (1, 0), ALL),
+        ("3Gzc2GzO", (2, 0), &[(3, 5)]),
+        ("4GzC", (4, 0), both),
+        ("4G2zC", (4, 0), both),
+        ("4GlzM<BS>", (4, 0), &[(7, 8)]),
+        ("4GzCzo", (4, 0), &[(3, 5)]),
+        ("2GzC", (2, 0), &[(2, 6)]),
+        ("4GzC2G.", (2, 0), both),
+        ("4Gl[z", (3, 0), &[]),
+        ("4Gl2[z", (2, 0), &[]),
+        ("4Gl9]z", (6, 0), &[]),
+        ("3Gl[z", (2, 0), &[]),
+        ("5Gl]z", (6, 0), &[]),
+        ("6Gl]z", (6, 1), &[]),
+        ("2Gl[z", (2, 1), &[]),
+        ("7Gl]z", (8, 0), &[]),
+        // The cell j aims at is kept, and the place it came from.
+        ("4Gl[zj", (4, 1), &[]),
+        ("4Gl[z``", (4, 1), &[]),
+        ("4Gl]z<C-o>", (4, 1), &[]),
+        // One that is closed has no lines to go to.
+        ("3Gzc[z", (2, 0), &[(3, 5)]),
+        ("3Gzc]z", (6, 0), &[(3, 5)]),
+        ("zM2G]z", (2, 0), ALL),
+        ("zM4G[z", (4, 0), ALL),
+    ];
+    for &(keys, at, left) in rows {
+        let vim = hosted(TEXT, keys);
+        let (line, column) = vim.position();
+        assert_eq!((line + 1, column), at, "{keys}");
+        assert_eq!(closed(&vim), left, "{keys}");
+        assert_eq!(vim.text(), TEXT, "{keys}");
+    }
+}
+
+/// `[z` and `]z` for an operator: chars, up to the edge's first column.
+#[test]
+fn an_operator_takes_the_text_to_a_folds_edge() {
+    let rows = [
+        ("4Gl2d]z", &[(4, "d"), (5, "f6 }}}")][..]),
+        ("4Gld]z", &[(4, "d"), (5, "e5 }}}")]),
+        ("4Gld[z", &[(2, "b2 {{{"), (3, "4 in")]),
+        ("4Glc]zQ<Esc>", &[(4, "dQ"), (5, "e5 }}}")]),
+        ("4GlgU]z", &[(4, "d4 IN")]),
+        ("4Gl>]z", &[(4, "\td4 in"), (5, "e5 }}}")]),
+        ("2Gd[z", &[(2, "b2 {{{"), (3, "c3 {{{")]),
+        ("9Gd]z", &[(9, "i9 end")]),
+        // A macro ends where there is nowhere to go.
+        ("9Gqa[zrXq4G@a", &[(3, "X3 {{{"), (4, "d4 in")]),
+        ("1GqazOrXq2G@a", &[(1, "X1 x"), (2, "X2 {{{")]),
+    ];
+    for (keys, lines) in rows {
+        let vim = hosted(TEXT, keys);
+        for &(line, text) in lines {
+            assert_eq!(vim.text().lines().nth(line - 1), Some(text), "{keys}");
+        }
     }
 }
 

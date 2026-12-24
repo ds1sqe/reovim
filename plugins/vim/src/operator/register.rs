@@ -41,7 +41,7 @@ impl Vim {
     /// Whether the register a put reads was never written.
     pub(crate) fn is_unfilled(&self) -> bool {
         match self.pending.register {
-            Some('+' | '*') => false,
+            Some('+' | '*' | '_') => false,
             None | Some('"') => self.register.is_none(),
             Some(name) => {
                 !self.registers.contains_key(&name.to_ascii_lowercase())

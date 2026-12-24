@@ -33,6 +33,7 @@ pub fn resolve_reference<'a>(
 enum Reference {
     Link(String),
     Plain(String),
+    Selected(String),
     Jump(String),
     Missing(String),
 }
@@ -101,7 +102,9 @@ impl Editor {
             self.fails("The window that opened this listing has closed");
             return Ok(true);
         }
-        let Some(target) = self.cursor_reference(ctx, file_key, kind)? else {
+        let target = self.cursor_reference(ctx, file_key, kind)?;
+        self.vim.borrow_mut().deselect();
+        let Some(target) = target else {
             return Ok(false);
         };
         self.visit_reference(ctx, origin, window, &target, file_key)
@@ -114,6 +117,9 @@ impl Editor {
         kind: Option<ListingKind>,
     ) -> Result<Option<Reference>, Error> {
         let vim = self.vim.borrow();
+        if file_key && let Some(name) = vim.selected_reference() {
+            return Ok(Some(Reference::Selected(name.into())));
+        }
         if kind == Some(ListingKind::Jumps) {
             let row = vim.text().lines().nth(vim.position().0);
             let name = row.and_then(|row| row.split('\t').nth(1));
@@ -140,7 +146,9 @@ impl Editor {
         file_key: bool,
     ) -> Result<bool, Error> {
         let (target, strict) = match reference {
-            Reference::Link(name) | Reference::Jump(name) => (name, true),
+            Reference::Link(name)
+            | Reference::Selected(name)
+            | Reference::Jump(name) => (name, true),
             Reference::Plain(name) => (name, !file_key),
             Reference::Missing(label) => {
                 self.missing_file(label);

@@ -222,13 +222,10 @@ impl Vim {
                 self.capital(kind, c)
             }
             Key::Char('J') => self.visual_join(true),
-            Key::Char('p') => self.visual_paste(kind, true, n),
-            Key::Char('P') => self.visual_paste(kind, false, n),
-            Key::Char('I' | 'A') if kind == Visual::Block => {
-                let effect = self.block_insert(key == Key::Char('A'));
-                self.count_insert(key, n);
-                effect
+            Key::Char(c @ ('p' | 'P')) => {
+                self.visual_paste(kind, c == 'p', n, false)
             }
+            Key::Char('I' | 'A') => self.visual_insert(kind, key, n),
             Key::Char(c @ ('/' | '?' | ':')) => self.prompt(c, count),
             _ => self.unknown(),
         }
@@ -244,7 +241,7 @@ impl Vim {
         if first == '\u{17}' {
             return self.window_second(key, count);
         }
-        if let Some(effect) = self.view_command(first, key, count) {
+        if let Some(effect) = self.shared_second(first, key, count) {
             return effect;
         }
         let n = count.max(1);
@@ -253,6 +250,9 @@ impl Vim {
             ('"', Key::Char(name)) => return self.named(name, count),
             ('g', Key::Char(c @ ('u' | 'U' | '~' | '?' | 'J' | 'v'))) => {
                 return self.visual_g(kind, c);
+            }
+            ('g', Key::Char(c @ ('p' | 'P'))) => {
+                return self.visual_paste(kind, c == 'p', n, true);
             }
             ('m' | 'q' | '@', Key::Char(name @ ('a'..='z' | 'A'..='Z')))
             | ('@', Key::Char(name @ ('@' | ':'))) => {
@@ -301,7 +301,12 @@ impl Vim {
         if let Some(effect) = self.wanting(motion, n) {
             return effect;
         }
-        self.move_by(motion, n)
+        let effect = self.move_by(motion, n);
+        if matches!(motion, Motion::Back { .. }) && effect != Effect::Nothing {
+            // As nvim, `.` does not type `<BS>` again, as it does `h`.
+            self.repeat.made = Made::Scroll;
+        }
+        effect
     }
 
     /// `iw`, `a(` and the like: the object under the cursor, or beside
@@ -538,12 +543,14 @@ impl Vim {
         changing(self.join(lines.max(2), spaced))
     }
 
-    /// Both keys replace the selection. Only `p` keeps what it removed.
+    /// The keys replace the selection. Only `P` alone does not keep what it
+    /// removed.
     fn visual_paste(
         &mut self,
         kind: Visual,
         lowercase: bool,
         n: usize,
+        past: bool,
     ) -> Effect {
         // As nvim, `.` then puts as in Normal mode.
         if self.repeat.made == Made::Scroll {
@@ -552,22 +559,17 @@ impl Vim {
         }
         // As nvim, a register that was never filled leaves no line.
         if kind == Visual::Line && self.is_unfilled() {
-            self.pending.register = (!lowercase).then_some('_');
+            self.pending.register = (!lowercase && !past).then_some('_');
             return self.visual_operate(kind, Operator::Delete, 1);
         }
+        let over = Some(kind);
+        let mut put = Put { lowercase, count: n, past, over, continuation: 0 };
         let Some(register) = self.fetch() else {
-            let continuation = self.continuing();
-            let over = Some(kind);
-            self.put = Some(Put {
-                lowercase,
-                count: n,
-                past: false,
-                over,
-                continuation,
-            });
-            return Effect::Clipboard(continuation);
+            put.continuation = self.continuing();
+            self.put = Some(put);
+            return Effect::Clipboard(put.continuation);
         };
-        self.paste_over(kind, register, lowercase, n)
+        self.put_over(kind, register, put)
     }
 
     /// Undo returns to the start of this Visual command. A redo does
@@ -611,16 +613,16 @@ impl Vim {
         &mut self,
         kind: Visual,
         register: Register,
-        remember: bool,
-        n: usize,
+        put: Put,
     ) -> Effect {
+        let n = put.count;
         if !self.room(register.size(n, kind), n) {
             self.take_visual();
             return Effect::Moved;
         }
         let register = register.times(n, kind);
         if kind == Visual::Block {
-            return self.paste_over_block(register, remember, n);
+            return self.paste_over_block(register, put);
         }
         let (at, to, extent) = self.selection(kind);
         // Deleting whole lines can take a neighbouring separator. A
@@ -631,7 +633,7 @@ impl Vim {
             (to, Kind::Char)
         };
         self.take_visual();
-        if remember {
+        if put.remembers() {
             let text = self.buffer_state.text[at..end].into();
             self.store(Register { text, kind }, Took::Delete { one: false });
         }

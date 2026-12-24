@@ -159,6 +159,28 @@ fn g_f_opens_what_is_under_the_cursor() {
     assert_eq!(said(&mut tui), "E446: No file name under cursor");
 }
 
+/// In a selection the text selected is the name, as in Neovim, and `gd`
+/// follows what is under the cursor.
+#[test]
+fn a_selection_names_the_file_to_open() {
+    let (rig, mut tui, host) = over("locator-selected");
+    rig.file("a b", &twenty());
+    typed(&mut tui, "ggOa b:3 c<Esc>0");
+    typed(&mut tui, "vllgF");
+    assert_eq!(at(&mut tui), "/a b:3:1", "with the line behind it");
+    assert_eq!(common::cat(&host, "mode"), "normal\n");
+    typed(&mut tui, "<C-o>f3lvlgF");
+    assert_eq!(said(&mut tui), "E447: Can't find file \" c\" in path");
+    assert_eq!(common::cat(&host, "mode"), "normal\n");
+    typed(&mut tui, "VjgF");
+    assert_eq!(common::cat(&host, "mode"), "visual line\n");
+    typed(&mut tui, "<Esc>ggO<Esc>VgF");
+    assert_eq!(said(&mut tui), "E446: No file name under cursor");
+    typed(&mut tui, "ggOother.md:2:1<Esc>0vlgd");
+    assert_eq!(at(&mut tui), "/other.md:2:1");
+    assert_eq!(common::cat(&host, "mode"), "normal\n");
+}
+
 #[test]
 fn the_ask_carries_the_locator() {
     let rig = Rig::new("locator-ask");

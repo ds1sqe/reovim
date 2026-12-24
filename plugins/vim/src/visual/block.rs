@@ -14,7 +14,7 @@ use reovim_sdk::sgr;
 use crate::limit::Before;
 use crate::motion::next_cell;
 use crate::operator::{Operator, Took};
-use crate::{Effect, Kind, Mode, Register, Vim, counted, edited};
+use crate::{Effect, Kind, Mode, Put, Register, Vim, counted, edited};
 
 pub use insert::BlockInsert;
 
@@ -412,9 +412,10 @@ impl Vim {
     pub(super) fn paste_over_block(
         &mut self,
         register: Register,
-        remember: bool,
-        n: usize,
+        put: Put,
     ) -> Effect {
+        let remember = put.remembers();
+        let (lowercase, n) = (put.lowercase, put.count);
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
         let row = self.pos_at(self.window.cursor).line;
@@ -438,7 +439,7 @@ impl Vim {
         let below = first.left.at > first.start
             && first.right.through == self.line_end(first.start);
         let last = match register.kind {
-            Kind::Line if remember => block.last.max(row + put),
+            Kind::Line if lowercase => block.last.max(row + put),
             Kind::Line => {
                 block.last.max(block.first + put - usize::from(!below))
             }
@@ -448,7 +449,7 @@ impl Vim {
         if let Some(put) = &mut self.buffer_state.undone.put {
             put.back = match register.kind {
                 Kind::Block(_) => None,
-                Kind::Line if remember => Some(block.last.max(row + 1)),
+                Kind::Line if lowercase => Some(block.last.max(row + 1)),
                 _ => Some(block.last.max(block.first + 1)),
             };
         }
@@ -468,8 +469,8 @@ impl Vim {
         }
         // As nvim, beside the row itself, also in a closed fold. The folds
         // are still those of the text before the block was taken out.
-        let after = remember || below;
-        let row = if remember { row } else { block.first };
+        let after = lowercase || below;
+        let row = if lowercase { row } else { block.first };
         let at = self.line_at(row).unwrap_or(start);
         let edge = if after { self.line_end(at) } else { at };
         let put = self.put_lines(edge, after, 1, &text);

@@ -59,7 +59,8 @@ replacement marks all its new lines. The TUI composes these Sign records
 with number columns; Chrome 4 extends the pulled-forward Sign slice.
 `signcolumn=yes/auto/no` is implemented; number mode remains later work.
 
-Vim owns `]h`/`[h`, counts and wrapping. Navigation reports `Hunk N of M`
+Vim owns `]h`/`[h`, counts and wrapping. In a selection they move its
+end. Navigation reports `Hunk N of M`
 and marks a wrap in the message. Its normal bindings are Leader ghs to
 stage, Leader ghr to reset, and Leader ghp to preview; the corresponding
 GitNextHunk, GitPreviousHunk, GitStageHunk, GitResetHunk and GitPreviewHunk

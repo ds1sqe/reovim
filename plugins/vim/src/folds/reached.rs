@@ -14,6 +14,7 @@ impl Motion {
     const fn fold_kind(self) -> Option<&'static str> {
         Some(match self {
             Self::Left
+            | Self::Back { .. }
             | Self::Right
             | Self::LineStart
             | Self::FirstNonBlank

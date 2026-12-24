@@ -4,7 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 
-use crate::{Effect, Mode, Register, Vim};
+use crate::{Effect, Mode, Register, Vim, Visual};
 
 impl Vim {
     /// Add the whole addressed lines of the current draft in a Markdown fence.
@@ -91,6 +91,46 @@ impl Vim {
     pub fn plain_reference(&self, seek: bool) -> Option<&str> {
         let (line, col) = self.reference_line();
         plain(line, col, seek)
+    }
+
+    /// The selected text and the `:12` behind it, which `gF` takes for the
+    /// name of a file. `None` when nothing is selected.
+    ///
+    /// ```
+    /// use reovim_client_api::{NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Key, Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"a b:3 c");
+    /// assert_eq!(vim.selected_reference(), None);
+    /// let none = Press { key: 0, when: 0, source: NONE };
+    /// for key in "vll".chars() {
+    ///     vim.key(keyed(Key::Char(key), origin::TYPED, &none));
+    /// }
+    /// assert_eq!(vim.selected_reference(), Some("a b:3"));
+    /// ```
+    #[must_use]
+    pub fn selected_reference(&self) -> Option<&str> {
+        let Mode::Visual(kind) = self.mode else { return None };
+        let (from, mut to, _) = self.selection(kind);
+        if kind == Visual::Line {
+            to = self.line_end(to);
+        }
+        let digits =
+            |tail: &str| tail.bytes().take_while(u8::is_ascii_digit).count();
+        if let Some(tail) = self.text()[to..].strip_prefix(':')
+            && digits(tail) > 0
+        {
+            to += 1 + digits(tail);
+        }
+        let name = self.text()[from..to].trim_end_matches('\n');
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Whether what is selected goes over a line's end.
+    pub(crate) fn selects_lines(&self) -> bool {
+        matches!(self.mode, Mode::Visual(_))
+            && self.line_start(self.window.anchor)
+                != self.line_start(self.window.cursor)
     }
 
     fn reference_line(&self) -> (&str, usize) {

@@ -137,3 +137,17 @@ fn markdown_focus(it: &Windows, tui: &mut Tui) {
     let saved = ops::bytes(&it.host.own(), it.view(right).over).unwrap();
     assert_eq!(saved, b"# Audit\n\nVerify the plan.\n");
 }
+
+/// A selection ends when its tab is left, and only then.
+#[test]
+fn a_selection_changes_the_tab() {
+    let (it, mut tui) = Windows::with_tui("selection-tab");
+    press(&it, &mut tui, "vgt");
+    assert_eq!(mode(&it), b"visual\n");
+    let second = press(&it, &mut tui, "<Esc>:tabnew b<CR>");
+    for keys in ["vgt", "VgT", "<C-v>1gt"] {
+        assert_eq!(press(&it, &mut tui, keys), it.first, "{keys}");
+        assert_eq!(mode(&it), b"normal\n", "{keys}");
+        assert_eq!(press(&it, &mut tui, "gt"), second, "{keys}");
+    }
+}

@@ -34,6 +34,19 @@ impl State {
         self.fault.is_some()
     }
 
+    /// The nearest first or last line, other than `line`, of the open
+    /// folds around it.
+    fn edge(&self, line: u64, end: bool) -> Option<u64> {
+        let edges = self
+            .candidates
+            .iter()
+            .filter(|v| v.boundary(true) <= line && line <= v.boundary(false))
+            .filter(|v| !self.closed.contains(v) && self.visible(&v.range))
+            .map(|v| v.boundary(!end))
+            .filter(|edge| *edge != line);
+        if end { edges.min() } else { edges.max() }
+    }
+
     fn visible(&self, range: &Closed) -> bool {
         !self.closed.iter().any(|v| {
             v.range != *range
@@ -78,16 +91,50 @@ impl Vim {
             return self.fold_reveal();
         }
         // An operator, as in nvim: every line selected, and no count.
-        if let ('o' | 'c', Mode::Visual(kind)) = (key, self.mode) {
+        let every = matches!(key, 'O' | 'C');
+        if let ('o' | 'c' | 'O' | 'C', Mode::Visual(kind)) = (key, self.mode) {
             let lines = self.left_lines(kind);
-            let effect = self.fold_command(lines, key == 'c', 1);
+            let count = (!every).then_some(1);
+            let effect =
+                self.fold_command(lines, matches!(key, 'c' | 'C'), count);
             // The cursor is at the start of a closed fold.
             self.keep_want = !self.in_fold(self.window.cursor);
             return effect;
         }
         let at = self.fold_byte(self.window.cursor);
         let closed = self.window.folds.covering(at).is_some();
-        self.fold_command((at, at), key == 'c' || key == 'a' && !closed, count)
+        let close = matches!(key, 'c' | 'C') || key == 'a' && !closed;
+        self.fold_command((at, at), close, (!every).then_some(count))
+    }
+
+    /// `[z` and `]z`: the first or the last line of the open fold the
+    /// cursor is in, and from there of the one around it.
+    pub(crate) fn seek_fold_edge(&mut self, end: bool, count: usize) -> Effect {
+        if self.buffer_state.raw.is_some() {
+            return self.error(super::NOT_UTF8);
+        }
+        self.keep_want = true;
+        let window = &mut self.window;
+        window.folds.prepare(&self.buffer_state.text, &window.view_options);
+        let state = &self.window.folds;
+        if state.pending() {
+            return self.fold_refused(Error::Busy);
+        }
+        if state.fault.is_some() {
+            return self.fold_refused(Error::NoSpace);
+        }
+        let from = self.pos_at(self.window.cursor).line as u64;
+        let edges = core::iter::successors(state.edge(from, end), |v| {
+            state.edge(*v, end)
+        });
+        let Some(line) = edges.take(count).last() else {
+            return self.declined();
+        };
+        self.set_previous();
+        self.window.cursor =
+            self.byte_at(crate::Pos { line: crate::counted(line), column: 0 });
+        self.window.row_top = None;
+        Effect::Moved
     }
 
     fn fold_all(&mut self, open: bool) -> Effect {
