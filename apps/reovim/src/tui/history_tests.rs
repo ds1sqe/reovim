@@ -243,6 +243,8 @@ fn finish_scalar(complete: bool) {
 
 #[test]
 fn an_idle_editor_receives_a_complete_eight_kib_paste() {
+    // Keys typed in such numbers are the case of
+    // `terminal_backpressure_keeps_fifteen_hundred_keys`.
     if std::env::var_os(CHILD).is_some() {
         paste_child();
         return;
@@ -263,8 +265,11 @@ fn an_idle_editor_receives_a_complete_eight_kib_paste() {
     marker(&mut control, b'B');
     session.run(&["resize-window", "-t", "history", "-x", "100", "-y", "30"]);
     marker(&mut control, b'Z');
-    let payload = format!("i{}\x1b", "p".repeat(8192));
-    session.run(&["send-keys", "-t", "history", "-l", "--", &payload]);
+    session.run(&["send-keys", "-t", "history", "i"]);
+    session.run(&["set-buffer", &"p".repeat(8192)]);
+    // As a person's terminal does it, with marks around the text.
+    session.run(&["paste-buffer", "-p", "-t", "history"]);
+    session.run(&["send-keys", "-t", "history", "Escape"]);
     marker(&mut control, b'D');
     std::fs::remove_file(socket).unwrap();
 }
@@ -273,6 +278,7 @@ fn paste_child() {
     let mut control =
         UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
     term::enter().unwrap();
+    term::capture(true).unwrap();
     let mut app = editor_rig("idle-paste-pty-child");
     assert!(super::terminal_input(true, 0, None).unwrap().is_none());
     control.write_all(b"B").unwrap();
@@ -280,11 +286,19 @@ fn paste_child() {
     control.write_all(b"Z").unwrap();
     let mut admitted = Vec::new();
     let end = Instant::now() + Duration::from_secs(30);
-    while admitted.len() < 8194 {
-        assert!(Instant::now() < end, "paste stalled at {}", admitted.len());
+    let mut pastes = 0;
+    while admitted.last() != Some(&Key::Esc) {
+        assert!(Instant::now() < end, "paste stalled after {admitted:?}");
         let event = super::terminal_input(true, 1, None).unwrap();
-        key(&mut app.tui, &mut admitted, event.as_ref());
+        if let Some(term::Event::Paste(paste)) = &event {
+            pastes += 1;
+            super::paste_step(&mut app.tui, paste, &app.editor)
+                .unwrap_or_else(|error| panic!("{error}"));
+        } else {
+            key(&mut app.tui, &mut admitted, event.as_ref());
+        }
     }
+    assert_eq!((pastes, admitted.len()), (1, 2), "one event for all of it");
     let expected = format!("{}before\n", "p".repeat(8192));
     assert_eq!(source(&app).0, expected.as_bytes());
     term::leave().unwrap();

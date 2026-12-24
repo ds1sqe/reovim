@@ -1,31 +1,58 @@
 //! Idle expiry uses retained looks in the unchanged native event loop.
 
-use super::{Session, cursor_x, exit_code, start};
+use super::{Session, cursor_x, exit_code, quoted, start};
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
 
-fn flash(session: &Session, present: bool) {
+const FLASH: &str = "48;2;252;224;148m";
+
+/// Yank a line and wait for its flash in what the editor writes. The pane
+/// may show it between two looks of a test on a busy machine.
+fn yank(session: &Session, written: &Path) {
+    let output = || std::fs::read(written).unwrap_or_default();
+    let before = output().len();
+    session.keys("yy");
     let end = Instant::now() + Duration::from_secs(5);
-    while session.screen(true).contains("48;2;252;224;148m") != present {
-        assert!(
-            Instant::now() < end,
-            "flash={present}: {}",
-            session.screen(true)
-        );
+    while !String::from_utf8_lossy(&output()[before..]).contains(FLASH) {
+        assert!(Instant::now() < end, "no flash: {}", session.screen(true));
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-fn reads(root: &Path, sample: u64) -> u64 {
+fn expired(session: &Session) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while session.screen(true).contains(FLASH) {
+        assert!(Instant::now() < end, "stays: {}", session.screen(true));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// How long `key` takes to move the cursor to `column`.
+fn latency(session: &Session, key: &str, column: &str) -> Duration {
+    let started = Instant::now();
+    session.keys(key);
+    while cursor_x(session) != column {
+        assert!(started.elapsed() < Duration::from_secs(5), "{key} is lost");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    started.elapsed()
+}
+
+/// How often a looks provider was read, and the longest turn of the editor
+/// since the sample before this one.
+fn sampled(root: &Path, sample: u64) -> (u64, Duration) {
     std::fs::write(root.join("sample"), sample.to_string()).unwrap();
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         let answer =
             std::fs::read_to_string(root.join("sampled")).unwrap_or_default();
-        if let Some(reads) = answer.strip_prefix(&format!("{sample} ")) {
-            return reads.parse().unwrap();
+        if let Some(told) = answer.strip_prefix(&format!("{sample} "))
+            && let Some((reads, longest)) = told.split_once(' ')
+        {
+            let longest = Duration::from_nanos(longest.parse().unwrap());
+            return (reads.parse().unwrap(), longest);
         }
         assert!(Instant::now() < end, "counter sample {sample}: {answer}");
         std::thread::sleep(Duration::from_millis(2));
@@ -41,42 +68,50 @@ fn yank_expires_without_a_key_or_provider_read_then_handles_input() {
     std::fs::write(root.join("note"), source).unwrap();
     let session = start(&root, "yank");
     session.wait("alpha beta");
-    let ready = Instant::now() + Duration::from_secs(5);
+    let ready = Instant::now() + reovim_rig::DISK_WAIT;
     while !root.join("settled").exists() {
         assert!(Instant::now() < ready, "insert resolver did not settle");
         std::thread::sleep(Duration::from_millis(2));
     }
+    let written = root.join("written");
+    let pipe = format!("cat > {}", quoted(&written));
+    session.command(&["pipe-pane", "-t", "signs", "-O", &pipe]);
     let yanked = Instant::now();
-    session.keys("yy");
-    flash(&session, true);
+    yank(&session, &written);
     session.capture("yank-immediate");
-    let first = reads(&root, 1);
+    let (first, _) = sampled(&root, 1);
     assert!(first > 0);
-    std::thread::sleep(
-        (yanked + Duration::from_millis(80))
-            .saturating_duration_since(Instant::now()),
-    );
-    flash(&session, true);
-    session.capture("yank-80ms");
-    flash(&session, false);
+    expired(&session);
+    // A late look makes it longer, never shorter.
+    let stayed = yanked.elapsed();
+    assert!(stayed >= Duration::from_millis(80), "gone after {stayed:?}");
     session.capture("yank-expired");
-    let expired = reads(&root, 2);
-    assert_eq!(expired, first, "expiry queried a looks provider");
-    let started = Instant::now();
-    session.keys("l");
-    let end = started + Duration::from_millis(100);
-    while cursor_x(&session) != "1" {
-        assert!(Instant::now() < end, "next key waited after expiry");
-        std::thread::sleep(Duration::from_millis(2));
+    let (later, _) = sampled(&root, 2);
+    assert_eq!(later, first, "expiry queried a looks provider");
+    // Seen from here, other programs make some keys late.
+    let limit = Duration::from_millis(100);
+    let mut next = latency(&session, "l", "1");
+    for (key, column) in [("h", "0"), ("l", "1")].repeat(5) {
+        if next < limit {
+            break;
+        }
+        yank(&session, &written);
+        expired(&session);
+        next = latency(&session, key, column);
     }
-    let latency = started.elapsed();
+    assert!(next < limit, "next key waited after expiry: {next:?}");
+    // In the editor's own time not even the first one may be.
+    let (_, longest) = sampled(&root, 3);
+    assert!(longest < limit, "a turn after expiry took {longest:?}");
     session.capture("yank-next-key");
     if let Some(path) = std::env::var_os("REOVIM_SIGN_CAPTURE") {
         std::fs::write(
             Path::new(&path).join("yank-counters.txt"),
             format!(
-                "first {first}\nexpired {expired}\nnext_key_ns {}\n",
-                latency.as_nanos(),
+                "first {first}\nexpired {later}\nnext_key_ns {}\n\
+                 longest_turn_ns {}\n",
+                next.as_nanos(),
+                longest.as_nanos(),
             ),
         )
         .unwrap();

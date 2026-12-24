@@ -21,6 +21,7 @@ fn child() {
     let sampled = loaded.host.clone();
     let mut sample = String::new();
     let mut settled = false;
+    let mut turns = Turns::default();
     let file = if fixture == "syntax-folds" { "note.rs" } else { "note" };
     let code = super::super::run(
         loaded,
@@ -35,13 +36,15 @@ fn child() {
         None,
         &mut |admit| {
             if let Some(reads) = &reads {
+                turns.ended();
                 sample_reads(
                     &root,
                     &sampled,
-                    reads.get(),
+                    (reads.get(), &mut turns),
                     &mut sample,
                     &mut settled,
                 );
+                turns.began = Some(reovim_rig::own_time());
             }
             Ok(super::super::terminal_input(admit, 0, None)?)
         },
@@ -49,6 +52,23 @@ fn child() {
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(code, 0);
+}
+
+/// The editor's own time in the longest turn of its loop, idle waits and
+/// all, without what this test does on the disk between two of them: a key
+/// it takes late makes the turn that long.
+#[derive(Default)]
+struct Turns {
+    began: Option<u64>,
+    longest: u64,
+}
+
+impl Turns {
+    fn ended(&mut self) {
+        let now = reovim_rig::own_time();
+        let took = now - self.began.unwrap_or(now);
+        self.longest = self.longest.max(took);
+    }
 }
 
 fn load_signs(host: &reovim_client::Host) {
@@ -98,7 +118,7 @@ fn load_virtuals(host: &reovim_client::Host) {
 fn sample_reads(
     root: &str,
     host: &reovim_client::Host,
-    reads: u64,
+    (reads, turns): (u64, &mut Turns),
     sample: &mut String,
     settled: &mut bool,
 ) {
@@ -115,6 +135,7 @@ fn sample_reads(
         return;
     }
     *sample = request;
-    std::fs::write(format!("{root}/sampled"), format!("{sample} {reads}"))
-        .unwrap();
+    let longest = std::mem::take(&mut turns.longest);
+    let sampled = format!("{sample} {reads} {longest}");
+    std::fs::write(format!("{root}/sampled"), sampled).unwrap();
 }

@@ -62,12 +62,19 @@ impl Scene {
         ops::put(&ctx, keyboard, codes).unwrap();
     }
 
-    /// Frames until nothing waits, and how many.
+    /// Frames until nothing waits, and how many. Those of a running save
+    /// are the disk's to end, however many they are.
     fn ended(&mut self) -> usize {
-        let mut frames = 0;
-        while self.vim.waiting() && frames < 20_000 {
+        let (mut frames, mut working) = (0, 0);
+        let end = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+        while self.vim.waiting()
+            && working < 20_000
+            && std::time::Instant::now() < end
+        {
+            let state = reovim_rig::save_state(&self.host).unwrap();
             self.tui.tick().unwrap();
             frames += 1;
+            working += usize::from(state.phase != "running");
         }
         assert!(!self.vim.waiting(), "never: {}", status(&mut self.tui));
         frames

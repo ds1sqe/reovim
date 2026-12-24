@@ -14,6 +14,8 @@ mod disk;
 #[cfg(feature = "std")]
 mod editor;
 #[cfg(feature = "std")]
+mod own_time;
+#[cfg(feature = "std")]
 mod rig;
 #[cfg(feature = "std")]
 mod save;
@@ -33,6 +35,8 @@ pub use editor::{
     finish_write, finish_write_since, finish_write_within, frame, lines,
     listed, opened, pressed, said, save_state, screen, status, typed,
 };
+#[cfg(feature = "std")]
+pub use own_time::own_time;
 pub use reovim_kernel_runtime::Limits;
 #[cfg(feature = "std")]
 pub use rig::Rig;
