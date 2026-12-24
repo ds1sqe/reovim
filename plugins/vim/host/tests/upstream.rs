@@ -502,3 +502,107 @@ fn windows_that_follow_close_together_without_a_question() {
         assert!(mine.leaves(":qa<CR>"), "{case}");
     }
 }
+
+/// `keep` here, and text of the other Client that is on the disk.
+fn saved_there(name: &str) -> (Rig, Side, Side) {
+    let (rig, mine, mut theirs) = both(name, "keep");
+    theirs.go("ggOPEER<Esc>:w<CR>");
+    (rig, mine, theirs)
+}
+
+const ALL: &str = "\"f\": edits elsewhere replaced, u shows them";
+
+#[test]
+fn a_quit_typed_behind_the_save_of_a_kept_edit_stays_once() {
+    for (at, (save, quit, row)) in [
+        (":w<CR>", ":q<CR>", OVER),
+        (":w<CR>", ":qa<CR>", OVER),
+        (":w<CR>", ":x<CR>", OVER),
+        (":w<CR>", "ZZ", OVER),
+        (":w<CR>", ":wq<CR>", OVER),
+        (":w!<CR>", ":q<CR>", OVER),
+        (":wa<CR>", ":qa<CR>", ALL),
+        (":w<CR>:set nu<CR>", ":q<CR>", OVER),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (rig, mut mine, _theirs) = saved_there(&format!("behind{at}"));
+        let case = format!("{save}{quit}");
+        assert!(!mine.leaves(&format!("oM<Esc>{case}")), "{case}");
+        assert_eq!(mine.editor.text(), MINE, "{case}");
+        let said = cat(&mine.host, "messages");
+        assert!(said.trim_end().ends_with(row), "{case}: {said}");
+        assert_eq!(rig.disk("f"), MINE.as_bytes(), "{case}");
+        mine.go("u");
+        assert_eq!(mine.editor.text(), PEER, "{case}");
+        mine.go("<C-r>");
+        assert!(mine.leaves(quit), "{case}: again");
+    }
+}
+
+#[test]
+fn a_quit_that_drops_everything_leaves_behind_a_kept_edit() {
+    for (at, quit) in [":q!<CR>", ":qa!<CR>", "ZQ"].into_iter().enumerate() {
+        let (_rig, mut mine, _theirs) = saved_there(&format!("forced{at}"));
+        assert!(mine.leaves(&format!("oM<Esc>:w<CR>{quit}")), "{quit}");
+    }
+}
+
+#[test]
+fn a_macro_and_a_mapped_quit_stay_once_too() {
+    let (rig, mut mine, mut theirs) = both("macro", "keep");
+    // The first `:q` closes a split, so the recording goes on.
+    mine.go(":split<CR>qqoM<Esc>:w<CR>:q<CR>qu:w<CR>");
+    theirs.go(":e!<CR>ggOPEER<Esc>:w<CR>");
+    assert!(!mine.leaves("gg@q"));
+    assert_eq!(mine.shows(), pair(MINE, OVER));
+    assert_eq!(rig.disk("f"), MINE.as_bytes());
+    assert!(mine.leaves(":q<CR>"));
+
+    let (_rig, mut mine, _theirs) = saved_there("mapped");
+    mine.go(":bind gw write<CR>:bind gx quit<CR>");
+    assert!(!mine.leaves("oM<Esc>gwgx"));
+    assert_eq!(mine.shows(), pair(MINE, OVER));
+    assert!(mine.leaves("gx"));
+}
+
+#[test]
+fn a_quit_typed_after_the_row_was_painted_leaves_at_once() {
+    let (_rig, mut mine, _theirs) = saved_there("painted");
+    assert!(!mine.editor.row_unpainted());
+    mine.go("oM<Esc>:w<CR>");
+    assert!(mine.editor.row_unpainted());
+    mine.editor.frame_painted(true);
+    assert!(!mine.editor.row_unpainted());
+    assert!(mine.leaves(":q<CR>"));
+
+    // Read before the row was painted, and given to the editor after.
+    let (_rig, mut mine, _theirs) = saved_there("ahead");
+    mine.go("oM<Esc>:w<CR>");
+    mine.editor.frame_painted(false);
+    assert!(!mine.leaves(":q<CR>"));
+
+    // The line of a command hides the row.
+    let (_rig, mut mine, _theirs) = saved_there("hidden");
+    mine.go("oM<Esc>:w<CR>:");
+    mine.editor.frame_painted(true);
+    assert!(!mine.leaves("q<CR>"));
+}
+
+#[test]
+fn a_quit_leaves_once_an_undo_has_shown_their_text() {
+    let (rig, mut mine, _theirs) = saved_there("seen");
+    assert!(mine.leaves("oM<Esc>:w<CR>u:wq<CR>"));
+    assert_eq!(rig.disk("f"), PEER.as_bytes());
+}
+
+#[test]
+fn some_lines_of_a_kept_edit_over_the_file_say_so_too() {
+    let (rig, mut mine, _theirs) = saved_there("lines");
+    mine.go("oM<Esc>:1,2w!<CR>");
+    assert_eq!(mine.shows(), pair(MINE, OVER));
+    assert_eq!(rig.disk("f"), b"one\nM\n");
+    mine.go("u");
+    assert_eq!(mine.editor.text(), PEER);
+}

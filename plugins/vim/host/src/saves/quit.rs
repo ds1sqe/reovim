@@ -141,6 +141,9 @@ impl Editor {
         ctx: &dyn Calls,
         how: Quit,
     ) -> Result<bool, Error> {
+        if !how.forced() && self.stays_to_tell(ctx)? {
+            return Ok(true);
+        }
         let guarded = self.guard_quit(ctx, how).and_then(|asked| {
             Ok(asked || !how.forced() && self.last_to_leave(ctx)?)
         });

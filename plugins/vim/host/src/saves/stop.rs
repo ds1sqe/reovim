@@ -60,6 +60,8 @@ pub struct Unwritten {
     /// By draft, the edit elsewhere that `keep` put the text over. It goes
     /// once `u` shows that edit or a save has said what it wrote over.
     pub kept: BTreeMap<Rd, u64>,
+    /// The row of a save that wrote such text, until a person can have read it.
+    pub over: super::landed::Unread,
     /// The version on the disk that a row told of, by file.
     pub told: BTreeMap<Rd, u64>,
 }

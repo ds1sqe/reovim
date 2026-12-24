@@ -307,6 +307,42 @@ for value in ask follow keep; do
         rm "$DIR/exit-$role"
     done
 done
+# A quit typed right behind the save of a kept edit stays once, as the disk
+# has lost the other text. Typed after the row was shown, it leaves.
+plan="$shares/leave.md"
+for ways in behind after; do
+    printf 'plan\n' > "$plan"
+    for role in agent person; do
+        sized "$role" "$shares" 132 24 \
+            "$BIN tui --socket $DIR/run/shares.sock leave.md"
+        editing "$role" leave.md
+    done
+    keys person ':set upstream=keep' Enter
+    shown person 'upstream: .*keep' bottom
+    keys agent O 'agent line' Escape ':w' Enter
+    shown agent 'written' bottom
+    if [[ $ways == behind ]]; then
+        "${TMUX[@]}" send-keys -t person x ':w' Enter ':q' Enter
+    else
+        keys person x ':w' Enter
+    fi
+    shown person 'written over edits elsewhere: u shows them' bottom
+    [[ $(cat "$plan") == lan ]] || fail "$ways: the save did not land"
+    if [[ $ways == behind ]]; then
+        keys person u
+        shown person '^agent line'
+        keys person ':q!' Enter
+    else
+        keys person ':q' Enter
+    fi
+    keys agent ':qa!' Enter
+    for role in agent person; do
+        ended "$role"
+        [[ "$ENDED" == 0 ]] || fail "$ways: $role did not quit"
+        "${TMUX[@]}" kill-session -t "$role"
+        rm "$DIR/exit-$role"
+    done
+done
 kill -KILL "$SERVER_PID"
 wait "$SERVER_PID" 2>/dev/null || true
 unset SERVER_PID

@@ -191,8 +191,10 @@ impl Editor {
     /// `draft` stands at the edit `head`, back at the text that `keep` had
     /// gone over: a save writes over nothing unseen now.
     pub(super) fn theirs_shown(&self, draft: Rd, head: u64) {
-        let kept = &mut self.unwritten.borrow_mut().kept;
-        kept.retain(|at, theirs| *at != draft || *theirs < head);
+        let left = &mut *self.unwritten.borrow_mut();
+        for edits in [&mut left.kept, &mut left.over.edits] {
+            edits.retain(|at, theirs| *at != draft || *theirs < head);
+        }
     }
 
     /// Under `keep`, put a refused edit over the text that refused it, for

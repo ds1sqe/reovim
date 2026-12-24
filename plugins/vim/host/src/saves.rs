@@ -677,12 +677,11 @@ impl Editor {
             Ok(())
         };
         self.saved_after_all(ctx, &write);
-        let stayed = self.kept_landed(ctx, &mut write);
+        self.kept_landed(&write);
         let row = self.over_row(ctx, &mut write);
         let made = write.made.as_deref().unwrap_or(&directory);
         self.written(row, made, &partial);
-        let told = self.publish_message(ctx);
-        let mut reported = stayed.and(told);
+        let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
             let diagnostic = self.publish_message(ctx);
@@ -855,7 +854,9 @@ impl Editor {
             self.publish_message(ctx)?;
             return Ok(());
         }
-        if how == Quit::Write && self.close_split(ctx, false)? {
+        if how == Quit::Write
+            && (self.stays_to_tell(ctx)? || self.close_split(ctx, false)?)
+        {
             return Ok(());
         }
         if !self.guard_end(ctx, how)? {

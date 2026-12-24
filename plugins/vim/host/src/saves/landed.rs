@@ -1,6 +1,6 @@
 //! What the row says of a write that landed.
 
-use alloc::{format, string::String};
+use alloc::{collections::BTreeMap, format, string::String};
 use core::fmt::Write as _;
 
 use reovim_client_api::one_line;
@@ -20,8 +20,18 @@ pub(super) enum Others {
     Saved,
     /// It takes the place of an edit that this editor never showed.
     Replaced,
-    /// So it does, as `keep` had put the text over that edit.
-    Kept(u64),
+    /// So it does, as `keep` had put the text of this draft over that edit.
+    Kept(Rd, u64),
+}
+
+/// What a row said that a person may not have read yet.
+#[derive(Default)]
+pub struct Unread {
+    pub row: String,
+    /// By draft, the edit elsewhere that the save wrote over.
+    pub edits: BTreeMap<Rd, u64>,
+    /// The row has been painted. Keys typed before that may still come.
+    pub painted: bool,
 }
 
 impl Others {
@@ -44,30 +54,82 @@ impl Editor {
         content: Content,
         target: Option<Rd>,
     ) -> Others {
-        if let (None, Content::Buffer(draft)) = (target, content)
-            && let Some(edit) = self.unwritten.borrow().kept.get(&draft)
-        {
-            return Others::Kept(*edit);
-        }
-        Others::of(ctx, content)
+        let draft = match (target, content) {
+            (None, Content::Buffer(draft)) => Some(draft),
+            // Some lines in place of the whole file.
+            (_, Content::Partial) => self.stay().ok().map(|stay| stay.draft),
+            _ => None,
+        };
+        let kept = &self.unwritten.borrow().kept;
+        let edit = draft.and_then(|draft| Some((draft, *kept.get(&draft)?)));
+        edit.map_or_else(
+            || Others::of(ctx, content),
+            |(draft, edit)| Others::Kept(draft, edit),
+        )
     }
 
-    /// Text that `keep` put over an edit elsewhere is on the disk. A quit
-    /// that came with the save stays this once, so that the row is read
-    /// while `u` can still show that edit.
-    pub(super) fn kept_landed(
-        &self,
-        ctx: &dyn Calls,
-        write: &mut Writing,
-    ) -> Result<(), Error> {
-        let (Others::Kept(edit), Some(draft)) = (write.others, write.draft())
-        else {
-            return Ok(());
-        };
+    /// Text that `keep` put over an edit elsewhere is on the disk. The next
+    /// quit stays unless the row has been painted before it was typed.
+    pub(super) fn kept_landed(&self, write: &Writing) {
+        let Others::Kept(draft, edit) = write.others else { return };
         // A later edit can be over another one by now.
         let said = |at: &Rd, over: &mut u64| (*at, *over) == (draft, edit);
-        self.unwritten.borrow_mut().kept.retain(|at, over| !said(at, over));
-        if write.quit.take().is_some() { self.drop_typed(ctx) } else { Ok(()) }
+        let left = &mut *self.unwritten.borrow_mut();
+        left.kept.retain(|at, over| !said(at, over));
+        left.over.painted = false;
+        left.over.row = OVER.into();
+        left.over.edits.insert(draft, edit);
+    }
+
+    /// Whether a quit stays this once, as nobody can have read yet that a
+    /// save wrote over an edit elsewhere. The disk has lost that text, and
+    /// its undo can go with the editor.
+    pub(super) fn stays_to_tell(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let over = core::mem::take(&mut self.unwritten.borrow_mut().over);
+        if over.edits.is_empty() {
+            return Ok(false);
+        }
+        self.vim.borrow_mut().unpicked();
+        if self.message() != over.row {
+            self.says(&over.row);
+        }
+        self.publish_message(ctx)?;
+        self.drop_typed(ctx)?;
+        Ok(true)
+    }
+
+    /// Whether a row about text of another Client that a save wrote over
+    /// has not been painted yet.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert!(!editor.row_unpainted());
+    /// ```
+    #[must_use]
+    pub fn row_unpainted(&self) -> bool {
+        let over = &self.unwritten.borrow().over;
+        !over.edits.is_empty() && !over.painted
+    }
+
+    /// The terminal has the frame. `run` tells that the editor was given
+    /// each key read before it: a quit typed later leaves at once.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.frame_painted(true);
+    /// ```
+    pub fn frame_painted(&self, run: bool) {
+        if self.unwritten.borrow().over.edits.is_empty() {
+            return;
+        }
+        let idle = self.queue.borrow().is_empty() && self.nothing_waits();
+        let open = self.vim.borrow().line_open();
+        let said = self.message();
+        let over = &mut self.unwritten.borrow_mut().over;
+        over.painted |= !open && said == over.row;
+        if over.painted && run && idle {
+            over.edits.clear();
+        }
     }
 
     /// How the row of a landed write begins. A batch says at its end which
@@ -80,7 +142,7 @@ impl Editor {
         match write.others {
             Others::None => return "written",
             Others::Saved => return "written, with another Client's changes",
-            Others::Replaced | Others::Kept(_) => {}
+            Others::Replaced | Others::Kept(..) => {}
         }
         let name = self.write_name(ctx, write);
         let Some(batch) = write.batch.as_mut() else { return OVER };

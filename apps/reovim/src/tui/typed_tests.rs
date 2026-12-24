@@ -15,8 +15,8 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use super::history_tests::{
     CHILD, EditorRig, SOCKET, Session, accept, editor_rig, launch, marker,
 };
-use super::typed::allowed;
-use super::{Ahead, Editor, Fail, Step, drop_refused, save_stop};
+use super::typed::{allowed, drop_refused};
+use super::{Ahead, Editor, Fail, Step, save_stop};
 
 const TEST: &str =
     "tui::typed_tests::a_burst_behind_a_save_reaches_ctrl_c_or_is_dropped";

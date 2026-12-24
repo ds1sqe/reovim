@@ -39,8 +39,8 @@ mod services;
 use services::Services;
 mod typed;
 use typed::{
-    Ahead, Drawing, Said, command_waits, drop_refused, pending_input,
-    save_stop, terminal_input,
+    Ahead, Drawing, Said, command_waits, pending_input, read_before, save_stop,
+    terminal_input,
 };
 
 /// Poll input before background work. The bare form also serves peers.
@@ -680,8 +680,7 @@ fn draw(
     });
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
-    // Drawing can be what finds the refusal.
-    drop_refused(queued, editor)?;
+    read_before(queued, editor)?;
     let traced =
         traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
@@ -690,6 +689,7 @@ fn draw(
     });
     observed(host, Stage::Handoff, start, result.is_err());
     result?;
+    editor.frame_painted(!queued.iter().any(typed::typed));
     crate::startup::finish();
     host.observe_startup(None);
     if let Some(traced) = traced {

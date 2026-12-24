@@ -197,17 +197,31 @@ pub fn drop_refused(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
     if !editor.take_save_refused() {
         return Ok(());
     }
-    while let Some(event) = term::poll(0)? {
-        ahead.push_back(event);
-    }
-    let typed = |event: &term::Event| {
-        matches!(event, term::Event::Key(_) | term::Event::Paste(_))
-    };
+    read_typed(ahead)?;
     if ahead.iter().any(typed) {
         editor.keys_dropped();
     }
     ahead.retain(|event| *event == term::Event::Resize);
     Ok(())
+}
+
+fn read_typed(ahead: &mut Ahead) -> Result<(), Fail> {
+    while let Some(event) = term::poll(0)? {
+        ahead.push_back(event);
+    }
+    Ok(())
+}
+
+pub const fn typed(event: &term::Event) -> bool {
+    matches!(event, term::Event::Key(_) | term::Event::Paste(_))
+}
+
+/// Read what was typed before a frame, where that counts: behind a refusal,
+/// which drawing can be the one to find, or where a quit in it is to stay
+/// for a row that this frame is the first to show.
+pub fn read_before(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
+    drop_refused(ahead, editor)?;
+    if editor.row_unpainted() { read_typed(ahead) } else { Ok(()) }
 }
 
 #[cfg(test)]

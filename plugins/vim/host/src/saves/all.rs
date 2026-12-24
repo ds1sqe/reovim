@@ -170,8 +170,9 @@ pub(super) fn advance(
         names => Some(format!("{} files", names.len())),
     };
     if let Some(files) = files {
-        editor
-            .says(&format!("{files}: edits elsewhere replaced, u shows them"));
+        let row = format!("{files}: edits elsewhere replaced, u shows them");
+        editor.says(&row);
+        editor.unwritten.borrow_mut().over.row = row;
         editor.publish_message(ctx)?;
     }
     if let Some(error) = batch.failure {
