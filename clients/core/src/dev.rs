@@ -1466,7 +1466,7 @@ fn file_rd(ctx: &dyn Calls, file: &str) -> Result<Option<Rd>, Error> {
     }
 }
 
-/// Clip at cell boundaries; expand tabs and omit terminal controls.
+/// Clip at cell boundaries; expand tabs and show terminal controls.
 fn clipped(text: &str, size: &window::Size) -> String {
     text.lines()
         .take(usize::try_from(size.rows).unwrap_or(usize::MAX))
@@ -1478,7 +1478,7 @@ fn clipped(text: &str, size: &window::Size) -> String {
 fn clipped_line(line: &str, cols: u64) -> String {
     let mut out = String::new();
     let mut col = 0;
-    for c in line.chars().filter(|c| !c.is_control() || *c == '\t') {
+    for c in line.chars() {
         let width = if c == '\t' {
             8 - col % 8
         } else {
@@ -1493,7 +1493,7 @@ fn clipped_line(line: &str, cols: u64) -> String {
                 usize::try_from(width).unwrap_or(0),
             ));
         } else {
-            out.push(c);
+            out.extend(reovim_client_api::visible(c));
         }
         col += width;
     }

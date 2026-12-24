@@ -1,5 +1,6 @@
 //! The indent of a line and the tabs and spaces it is made of.
 
+use crate::motion::next_cell;
 use alloc::string::String;
 
 /// `line` with its indent moved by `step` cells to the right or
@@ -33,10 +34,9 @@ fn shifted_to(
         return (0, line);
     }
     let rest = line.trim_start_matches([' ', '\t']);
-    let columns =
-        line[..line.len() - rest.len()].chars().fold(0usize, |col, c| {
-            if c == '\t' { col / tabstop * tabstop + tabstop } else { col + 1 }
-        });
+    let columns = line[..line.len() - rest.len()]
+        .chars()
+        .fold(0usize, |col, c| next_cell(col, c, tabstop));
     let columns = if right {
         columns.saturating_add(step)
     } else {

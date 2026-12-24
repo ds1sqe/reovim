@@ -535,3 +535,53 @@ fn an_inline_text_of_an_empty_buffer_wraps_without_an_indent() {
         rows.iter().map(|row| (row.indent, row.glyphs().count())).collect();
     assert_eq!(seen, [(0, 4), (0, 2)]);
 }
+
+/// Neovim 0.13 with `:set wrap` in 10 and 9 columns: the form of a control
+/// character is cut at the edge as any text is.
+#[test]
+fn a_control_character_is_shown_and_cut_as_in_neovim() {
+    let text = "abcdefgh\u{1b}i\u{1}jk\u{9b}lm\u{7f}n\ro\nx\ty\u{85}z\n";
+    let mark = String::new();
+    let options =
+        Values { wrap: true, continuation_mark: mark, ..Values::default() };
+    let seen = |width, options: &Values| {
+        let all = (0, text.len());
+        build(text, width, options, &[], 0, all, (&[], &[]))
+            .iter()
+            .map(|row| row.glyphs().map(|g| g.c).collect())
+            .collect::<Vec<String>>()
+    };
+    let ten = ["abcdefgh^[", "i^Ajk<9b>l", "m^?n^Mo", "x       y<", "85>z"];
+    assert_eq!(seen(10, &options)[..5], ten);
+    let nine = ["abcdefgh^", "[i^Ajk<9b", ">lm^?n^Mo", "x       y", "<85>z"];
+    assert_eq!(seen(9, &options)[..5], nine);
+
+    let one = seen(80, &Values::default());
+    assert_eq!(one[0], "abcdefgh^[i^Ajk<9b>lm^?n^Mo");
+    let rows = build(
+        text,
+        80,
+        &Values::default(),
+        &[],
+        0,
+        (0, text.len()),
+        (&[], &[]),
+    );
+    for (at, cell) in [(8, 8), (9, 10), (10, 11), (11, 13), (13, 15), (15, 19)]
+    {
+        assert_eq!(column(&rows[0], at, false), cell, "{at}");
+        assert_eq!(position(&rows[0], cell), at, "{cell}");
+    }
+    assert_eq!(position(&rows[0], 9), 8, "the second cell of ^[");
+    assert_eq!(position(&rows[0], 18), 13, "the last cell of <9b>");
+}
+
+#[test]
+fn the_return_of_a_line_end_stays_blank() {
+    let text = "ab\r\nc\n";
+    let all = (0, text.len());
+    let options = Values::default();
+    let rows = build(text, 80, &options, &[], 0, all, (&[], &[]));
+    let seen: String = rows[0].glyphs().map(|g| g.c).collect();
+    assert_eq!(seen, "ab  ");
+}

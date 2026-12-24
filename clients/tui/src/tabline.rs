@@ -208,7 +208,8 @@ fn append_label(
     let start = text.len() as u64;
     text.push_str(&label.prefix);
     let room = maximum.saturating_sub(label.prefix.len() + 1);
-    text.push_str(suffix(&label.name, room));
+    let name = reovim_client_api::one_line(&label.name);
+    text.push_str(suffix(&name, room));
     text.push(' ');
     if label.active {
         runs.push(display::Run {

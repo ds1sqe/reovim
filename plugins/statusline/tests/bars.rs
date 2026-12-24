@@ -13,8 +13,16 @@ use reovim_rig::{Rig, frame, typed};
 use reovim_sdk::{cell, decode, encode, ops, walk::ROOT};
 
 fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
+    over(name, "one", text)
+}
+
+fn over(
+    name: &str,
+    file: &str,
+    text: &[u8],
+) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     let rig = Rig::new(name);
-    rig.file("one", text);
+    rig.file(file, text);
     rig.file("two", b"second\n");
     let host = rig.searching(None);
     let editor = Editor::new();
@@ -23,7 +31,7 @@ fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
         Want::Named("cli") => Some(("cli".into(), reovim_plugin_cli::boot())),
         _ => Some(("vim".into(), one.booted())),
     });
-    let dev = dev::boot(&host, table, Clip::none(), "", Some("one"), None, "")
+    let dev = dev::boot(&host, table, Clip::none(), "", Some(file), None, "")
         .unwrap();
     for (name, plugin) in [
         ("minibuffer", reovim_plugin_minibuffer::boot()),
@@ -375,4 +383,40 @@ fn ruler_counts_source_lines_above_and_below_the_painted_window() {
     typed(&mut tui, "gg:set wrap<CR>");
     let f = tui.frame(20, 10).unwrap();
     assert!(f.status.contains("Top"), "{:?}", f.status);
+}
+
+/// Every control character a text and a name can hold, in the text, the
+/// tab lines and the status row, and none of them in the frame.
+#[test]
+fn control_characters_are_shown_wherever_they_are_drawn() {
+    let all = || ('\u{1}'..='\u{9f}').filter(|c| c.is_control());
+    let named = all().fold(String::from("\x1b]2;T\x07"), |name, c| {
+        name + c.encode_utf8(&mut [0; 4])
+    });
+    let line = all().filter(|c| *c != '\n').collect::<String>();
+    let text = format!("\0{line}|\n");
+    let (_rig, _host, _editor, mut tui) =
+        over("chrome-controls", &named, text.as_bytes());
+    let shown = reovim_client_api::one_line(&named);
+    let first = plain(&mut tui);
+    assert!(first.lines[0].contains(&*shown), "{:?}", first.lines[0]);
+    assert!(first.status.contains(&*shown), "{:?}", first.status);
+    let row = first.lines[1].trim_end();
+    assert!(row.starts_with("^@^A^B^C^D^E^F^G^H      ^K^L"), "{row:?}");
+    assert!(row.contains("^[^\\^]^^^_^?<80><81>"), "{row:?}");
+    assert!(row.ends_with("<9e><9f>|"), "{row:?}");
+    typed(&mut tui, "$");
+    assert_eq!(usize::from(plain(&mut tui).cursor.1), row.len() - 1);
+    // The line of the tabs has the name too.
+    typed(&mut tui, ":tabnew<CR>");
+    plain(&mut tui);
+}
+
+/// The next frame, which holds no control character.
+fn plain(tui: &mut Tui) -> reovim_client_tui::Frame {
+    let frame = tui.frame(320, 10).unwrap();
+    for row in frame.lines.iter().chain([&frame.status]) {
+        assert!(!row.contains(char::is_control), "{row:?}");
+    }
+    frame
 }

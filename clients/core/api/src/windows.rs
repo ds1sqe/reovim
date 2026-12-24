@@ -377,10 +377,11 @@ declare! {
     /// Per-window `decoration`: floating border and title presentation.
     ///
     /// Border is empty or eight single-cell glyphs clockwise from NW.
-    /// Title has no controls and requires a border. Look carries resolved
-    /// style bits. Float dimensions describe content; borders are outside.
-    /// Configure on a tiled window is Invalid. Accepted writes announce
-    /// decoration/window Modify; only border presence changes layout revision.
+    /// Title requires a border; its controls are shown (`^[`). Look has
+    /// resolved style bits. Float dimensions describe content; borders are
+    /// outside. Configure on a tiled window is Invalid. Accepted writes
+    /// announce decoration/window Modify; only border presence changes
+    /// layout revision.
     ///
     /// ```ignore
     /// use client.window_looks

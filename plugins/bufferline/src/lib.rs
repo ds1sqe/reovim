@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write as _;
 
-use reovim_client_api::{BLOCK, open, window};
+use reovim_client_api::{BLOCK, one_line, open, window};
 use reovim_client_region::{Region, Surface, bufferlist, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Handle, Kind, Module, Rd,
@@ -226,7 +226,7 @@ fn row(
         }
         let from = labels.len() as u64;
         labels.push_str(mark);
-        labels.push_str(&name);
+        labels.push_str(&one_line(&name));
         if active {
             spans.push(window::Span {
                 from,

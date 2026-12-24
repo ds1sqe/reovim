@@ -33,6 +33,7 @@ use reovim_host::term;
 use reovim_sdk::look;
 
 use crate::Fail;
+use crate::plain;
 use crate::tui::{out, tupled};
 
 /// Between one poll of the terminal and the next check of what changed
@@ -160,6 +161,7 @@ fn painted(
             let len = u64::try_from(screen.status.len()).unwrap_or(u64::MAX);
             (screen.status.clone(), vec![(0, len, look::INVERSE)])
         };
+        let (text, runs) = plain::row(&text, runs);
         rows.push(row(&text, &runs, usable, cols_cut, fill, color));
     }
     if rows_cut {
@@ -328,6 +330,17 @@ mod tests {
         let (rows, cursor) = painted(&src, 5, (5, 1), false);
         assert_eq!(rows, ["abc  "]);
         assert_eq!(cursor, Some((0, 1)));
+    }
+
+    #[test]
+    fn a_screen_of_another_client_gives_the_terminal_no_order() {
+        let painted = |text: &str| {
+            let end = text.len() as u64;
+            let runs = vec![run(0, end, look::INVERSE)];
+            let src = screen(2, 0, 0, vec![line(text, runs)], text);
+            [false, true].map(|color| painted(&src, 8, (8, 2), color).0)
+        };
+        assert_eq!(painted("\x1b]2;T\x07"), painted("\u{fffd}]2;T\u{fffd}"));
     }
 
     #[test]

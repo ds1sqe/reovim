@@ -14,6 +14,7 @@ mod jobs;
 mod local;
 mod log;
 mod own;
+mod plain;
 mod remote;
 mod server;
 mod startup;

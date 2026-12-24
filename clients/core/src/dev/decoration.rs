@@ -62,9 +62,7 @@ fn validate(value: &window_looks::Decoration) -> Result<(), Error> {
     if !value.border.is_empty() && value.border.len() != 8 {
         return Err(Error::Invalid);
     }
-    if value.title.chars().any(char::is_control)
-        || value.border.iter().any(|glyph| !single_cell(glyph))
-    {
+    if value.border.iter().any(|glyph| !single_cell(glyph)) {
         return Err(Error::Invalid);
     }
     Ok(())

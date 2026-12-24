@@ -1,5 +1,5 @@
 apps/reovim/smoke.sh 2827
-apps/reovim/src/tui.rs 1204
+apps/reovim/src/tui.rs 1244
 clients/core/api/src/lib.rs 1083
 clients/core/src/buffers.rs 1333
 clients/core/src/dev.rs 1566
@@ -7,7 +7,7 @@ clients/core/src/dev/windows.rs 1125
 clients/core/src/host.rs 1607
 clients/core/tests/buffers.rs 1776
 clients/core/tests/dev.rs 1614
-clients/tui/src/lib.rs 1439
+clients/tui/src/lib.rs 1441
 clients/tui/tests/tui.rs 1821
 kernel/runtime/src/kernel.rs 1278
 kernel/runtime/tests/kernel.rs 1049

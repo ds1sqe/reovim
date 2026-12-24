@@ -1339,13 +1339,13 @@ fn editing_a_file_reuses_the_unfocused_directory_until_it_changes() {
         c.refresh(windows::Refresh {
             window: tool,
             origin: it.first,
-            title: "new title".into(),
+            title: "new title\x1b".into(),
             content_lines: 2,
         })
     })
     .unwrap();
     let frame = tui.frame(100, 24).unwrap();
-    assert!(frame.lines.iter().any(|row| row.starts_with("new title")));
+    assert!(frame.lines.iter().any(|row| row.starts_with("new title^[")));
     assert!(reads.get() > before);
     let before = reads.get();
     common::completed(&it.host, &mut tui, "<Esc>:colorscheme alternate<CR>");

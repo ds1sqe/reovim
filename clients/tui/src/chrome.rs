@@ -38,7 +38,7 @@ impl super::Tui {
         };
         alloc::format!(
             "{}  {line}:{}  {revision}   {word}",
-            self.pane.name,
+            reovim_client_api::one_line(&self.pane.name),
             column + 1
         )
     }

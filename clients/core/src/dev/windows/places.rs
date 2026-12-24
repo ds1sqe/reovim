@@ -60,9 +60,7 @@ impl Dev {
         mut request: windows::Place,
     ) -> Result<Rd, Error> {
         request.origin = self.window_id(request.origin)?;
-        if !matches!(request.place.as_str(), "side" | "bottom" | "float")
-            || request.ask.name.chars().any(char::is_control)
-        {
+        if !matches!(request.place.as_str(), "side" | "bottom" | "float") {
             return Err(Error::Invalid);
         }
         let s = self.state.borrow();
@@ -108,9 +106,6 @@ impl Dev {
         ctx: &dyn Calls,
         req: windows::Refresh,
     ) -> Result<(), Error> {
-        if req.title.chars().any(char::is_control) {
-            return Err(Error::Invalid);
-        }
         let mut state = self.state.borrow_mut();
         let pane = state.pane(req.window)?;
         let origin = (req.origin != NONE).then_some(req.origin);

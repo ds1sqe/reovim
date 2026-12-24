@@ -201,14 +201,15 @@ Tab switches hide its floats. Placement is a READ snapshot of revision and
 Float request; tiled targets are Invalid. No native external windows are needed.
 
 Each window's `decoration` offers window_looks v1: border is empty or eight
-single-cell, non-control glyphs clockwise from NW; title has no controls and
-requires a border. Look is resolved style bits. Configure requires a float and
-validates before mutation. Accepted configure emits Modify on decoration and
-window; only changing border presence advances the layout revision. Title is
-left aligned and clipped inside the upper border. Float sizes describe content;
-a border occupies outer cells and disappears when fewer than three rows or
-columns fit. Tiling stops painting decoration. TUI clips floats to the screen
-and paints them over chrome in z order. Geometry v2 uses editing-area cells.
+single-cell, non-control glyphs clockwise from NW; title requires a border, and
+its controls are shown as `^[`. Look is resolved style bits. Configure requires
+a float and validates before mutation. Accepted configure emits Modify on
+decoration and window; only changing border presence advances the layout
+revision. Title is left aligned and clipped inside the upper border. Float
+sizes describe content; a border occupies outer cells and disappears when fewer
+than three rows or columns fit. Tiling stops painting decoration. TUI clips
+floats to the screen and paints them over chrome in z order. Geometry v2 uses
+editing-area cells.
 
 Picker and which-key keep [regions v3](chrome.md#region-attachment), input and
 deadlines. Each attachment owns a real float, exposed by a READ encoded-Rd

@@ -54,7 +54,7 @@ use reovim_text_api::{history, pages};
 
 /// The cells a char takes: the declarations', drawn on here and by the
 /// app above.
-pub use reovim_client_api::width;
+pub use reovim_client_api::{visible, width};
 
 /// Bytes asked for per read of a cell of `dev`, which holds a record or
 /// a short line of text.
@@ -1324,17 +1324,19 @@ fn byte_at_cell(line: &str, cell: u16) -> usize {
 }
 
 /// `line` as the terminal shows it in `width` cells: a tab as the
-/// spaces to its stop, a wide char kept whole or left out at the edge.
+/// spaces to its stop, a control character by its visible form, a wide
+/// char kept whole or left out at the edge. A line end ends it.
 fn shown(line: &str, width: usize) -> String {
     let mut out = String::new();
     let mut cell = 0;
     for c in line.chars() {
         let next = next_cell(cell, c, 8);
-        if next > width {
+        if next > width || c == '\n' {
             break;
         }
         match c {
             '\t' => out.extend(core::iter::repeat_n(' ', next - cell)),
+            c if c.is_control() => out.extend(visible(c)),
             c => out.push(c),
         }
         cell = next;

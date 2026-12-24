@@ -24,7 +24,7 @@ use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
 use crate::server::{EDITOR_PREFIX, Links};
-use crate::{Fail, cli::map, local::Local, log::Sink, remote::Remote};
+use crate::{Fail, cli::map, local::Local, log::Sink, plain, remote::Remote};
 
 mod attached;
 pub use attached::remote;
@@ -706,6 +706,20 @@ fn handoff(
     fault: Option<&Fault>,
     terminal_rows: u16,
 ) -> Result<(), Fail> {
+    let screen = drawn(frame, rows, cols, shape, fault, terminal_rows);
+    Ok(out(screen.as_bytes())?)
+}
+
+/// What the terminal gets for `frame`: of control characters those written
+/// here, and none that a text, a name or a message holds.
+fn drawn(
+    frame: &Frame,
+    rows: u16,
+    cols: u16,
+    shape: &mut Option<u64>,
+    fault: Option<&Fault>,
+    terminal_rows: u16,
+) -> String {
     let Frame { lines, cursor, shape: wanted, status, runs } = frame;
     let wanted = *wanted;
     let full = lines.len() >= usize::from(rows);
@@ -718,12 +732,14 @@ fn handoff(
     let none = Vec::new();
     for (row, line) in lines.iter().chain(rest).take(text_rows).enumerate() {
         let tuples = tupled(runs.get(row).unwrap_or(&none));
-        let shown = look::painted(line, &tuples);
+        let (line, tuples) = plain::row(line, tuples);
+        let shown = look::painted(&line, &tuples);
         let _ = write!(screen, "\x1b[2K{shown}");
         if row + 1 < usize::from(rows) {
             screen.push_str("\r\n");
         }
     }
+    let (status, _) = plain::row(status, Vec::new());
     let status: String = status.chars().take(usize::from(cols)).collect();
     if rows > 1 && !full {
         let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
@@ -744,7 +760,7 @@ fn handoff(
         *shape = Some(wanted);
     }
     screen.push_str("\x1b[?25h");
-    Ok(out(screen.as_bytes())?)
+    screen
 }
 
 fn fault_text(fault: &Fault) -> String {
@@ -958,6 +974,30 @@ mod tests {
         assert_eq!(drawn, "\x1b[1;34mbin\x1b[0m  \x1b[32mls\x1b[0m");
     }
 
+    /// The orders of the Client itself taken out, no control character is
+    /// left, whichever place forgot to show one.
+    #[test]
+    fn no_control_character_of_a_frame_reaches_the_terminal() {
+        for c in ('\0'..='\u{9f}').filter(|c| c.is_control()) {
+            let line = format!("a{c}]2;T{c}b");
+            let runs = vec![run(1, 2 + c.len_utf8() as u64, sgr::BLUE)];
+            let frame = Frame {
+                lines: vec![line.clone(), line.clone()],
+                runs: vec![runs, Vec::new()],
+                status: line,
+                ..Frame::default()
+            };
+            let plain = Frame {
+                lines: vec!["a\u{fffd}]2;T\u{fffd}b".into(); 2],
+                runs: vec![vec![run(1, 5, sgr::BLUE)], Vec::new()],
+                status: "a\u{fffd}]2;T\u{fffd}b".into(),
+                ..Frame::default()
+            };
+            let sent = |frame| drawn(frame, 3, 80, &mut None, None, 3);
+            assert_eq!(sent(&frame), sent(&plain), "{c:?}");
+        }
+    }
+
     #[test]
     fn a_run_past_the_text_shows_that_byte_as_a_space() {
         let runs = vec![run(0, 4, sgr::SELECTION)];
@@ -974,7 +1014,7 @@ mod tests {
     use reovim_sdk::walk::ROOT;
     use reovim_sdk::{cell, ops};
 
-    use super::{clip, drafts, located, table};
+    use super::{Frame, clip, drafts, drawn, located, table};
     use crate::client;
     use crate::local::Local;
     use crate::server;

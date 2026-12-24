@@ -54,7 +54,14 @@ pub(super) struct Place {
 /// The cells of one character of the source.
 enum Group<'a> {
     Letter(char, usize),
-    Blanks { blank: &'a Blank, count: usize, tab: bool, ending: bool },
+    /// A control character by its visible form, in so many cells.
+    Control(char, usize),
+    Blanks {
+        blank: &'a Blank,
+        count: usize,
+        tab: bool,
+        ending: bool,
+    },
 }
 
 impl Line {
@@ -161,12 +168,13 @@ impl Line {
                 tab: c == '\t',
                 ending: last,
             },
-            None if c == '\t' || c == '\r' => Group::Blanks {
+            None if c == '\t' || last => Group::Blanks {
                 blank: &PLAIN,
                 count: cells,
                 tab: true,
                 ending: false,
             },
+            None if c.is_control() => Group::Control(c, cells),
             None => Group::Letter(c, cells),
         };
         Some((group, cells))
@@ -196,7 +204,7 @@ impl Group<'_> {
     const fn count(&self) -> usize {
         match self {
             Self::Letter(..) => 1,
-            Self::Blanks { count, .. } => *count,
+            Self::Control(_, count) | Self::Blanks { count, .. } => *count,
         }
     }
 
@@ -217,6 +225,10 @@ impl Group<'_> {
         let (blank, count, tab, ending) = match *self {
             Self::Letter(c, width) => {
                 return Glyph { c, width, blank: c.is_whitespace(), ..plain };
+            }
+            Self::Control(c, _) => {
+                let c = crate::visible(c).nth(i).unwrap_or(' ');
+                return Glyph { c, blank: false, column: column + i, ..plain };
             }
             Self::Blanks { blank, count, tab, ending } => {
                 (blank, count, tab, ending)
@@ -410,8 +422,8 @@ impl Walk<'_> {
         run.count += count;
         run.width += count;
         let next = line.text[place.byte..line.to].chars().next();
-        let Some(c) = next.filter(|c| place.byte < stop && !c.is_whitespace())
-        else {
+        let single = |c: &char| !c.is_whitespace() && !c.is_control();
+        let Some(c) = next.filter(|c| place.byte < stop && single(c)) else {
             return false;
         };
         let width = crate::width(c);

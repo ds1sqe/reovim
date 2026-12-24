@@ -191,6 +191,12 @@ fn tui_layers_a_bordered_float_over_splits_and_reflows_on_resize() {
     assert!(frame.lines[2].contains("┌Title"), "{:?}", frame.lines);
     assert!(frame.lines[3].contains("│other"));
     assert_eq!(frame.cursor, (3, 4));
+    let mut named = border();
+    named.title = "a\x1b\nb".into();
+    decoration(&it, added, Some(named)).unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines[2].contains("┌a^[^Jb"), "{:?}", frame.lines);
+    decoration(&it, added, Some(border())).unwrap();
     let small = tui.frame(10, 6).unwrap();
     assert!(small.lines.iter().any(|line| line.contains("┌Title")));
     assert!(small.lines.iter().all(|line| {

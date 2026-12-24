@@ -219,6 +219,8 @@ fn row(
         surface.watch(ctx, view.over)?;
     }
     let name = name(ctx, view.over, ask)?;
+    // A line end in a name would hide what stands behind it.
+    let name = reovim_client_api::one_line(&name);
     let apis = if view.over == NONE {
         Vec::new()
     } else {

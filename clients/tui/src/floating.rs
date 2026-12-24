@@ -4,8 +4,8 @@ use crate::{Frame, as64, coalesced, look, width};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use reovim_client_api::display;
 use reovim_client_api::windows::{geometry::Rect, window_looks::Decoration};
+use reovim_client_api::{display, one_line};
 use reovim_client_api::{window, windows::window_looks};
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_sdk::{cell, decode, ops};
@@ -67,7 +67,7 @@ fn horizontal(
     );
     let mut line = styled(text, look);
     if top && !value.title.is_empty() {
-        let title = crate::shown(&value.title, cols);
+        let title = crate::shown(&one_line(&value.title), cols);
         overlay(&mut line, &styled(title, look), 1);
     }
     line
@@ -314,7 +314,7 @@ impl crate::Tui {
                 theme.look(crate::sgr::PANEL_BACKGROUND),
             );
             let title = styled(
-                crate::shown(&title, crate::at_of(area.cols)),
+                crate::shown(&one_line(&title), crate::at_of(area.cols)),
                 look::over(base, theme.look(crate::sgr::PANEL_TITLE)),
             );
             let mut source = source;
