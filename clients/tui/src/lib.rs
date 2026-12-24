@@ -795,13 +795,13 @@ impl Tui {
 
     fn refresh_looks(&mut self, rd: Rd) -> Result<(), Error> {
         let (found, waits) = looks_of(&self.ctx(), rd)?;
-        if waits {
-            self.dirty.insert(rd);
-        }
+        self.dirty.extend(waits.then_some(rd));
         let Some(laid) = &mut self.laid else { return Ok(()) };
         let before = core::mem::replace(&mut laid.looks, found);
         let same = before.iter().map(|&(rd, _)| rd);
-        self.moved |= !same.eq(laid.looks.iter().map(|&(rd, _)| rd));
+        // Nothing else asks for a frame when the looks change in a window
+        // without the focus. Only asking again for late ones needs none.
+        self.moved |= !waits || !same.eq(laid.looks.iter().map(|l| l.0));
         let held: Vec<Handle> = before.into_iter().map(|(_, h)| h).collect();
         ops::shut(&self.ctx(), &held);
         Ok(())

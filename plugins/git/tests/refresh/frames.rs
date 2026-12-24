@@ -91,6 +91,40 @@ fn only_the_finished_sign_change_wakes_the_screen() {
     changed(&mut scene, "~new");
 }
 
+/// The other window has the focus, and no key asks for a frame.
+#[test]
+fn marks_of_a_window_without_the_focus_leave_the_screen() {
+    let mut scene = scene::plans("git-other-window", 2);
+    let first = scene.tui.over().unwrap();
+    scene.settle();
+    scene.command("split p1");
+    scene.command("set nofocuscolumns");
+    scene.settle();
+    let marked = |frame: &Frame, row: &str| {
+        frame.lines.iter().any(|line| line.trim() == row)
+    };
+    let mut screen = shown(&mut scene);
+    assert!(
+        marked(&screen, "~plan 0") && marked(&screen, "~plan 1"),
+        "{:?}",
+        screen.lines
+    );
+    git(&scene.rig, &["add", "p0"]);
+    scene.now += 2_000_000_000;
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
+    while !scene.signs_for(first).is_empty() {
+        assert!(Instant::now() < until, "Git did not publish");
+        let ctx = scene.host.calls(scene.module);
+        scene.service.tick(&ctx, scene.now).unwrap();
+        if scene.tui.tick() == Ok(Step::Changed) {
+            screen = frame(&mut scene.tui);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(marked(&screen, "plan 0"), "{:?}", screen.lines);
+    assert!(marked(&screen, "~plan 1"), "{:?}", screen.lines);
+}
+
 #[test]
 fn an_outside_edit_moving_a_sign_refreshes_its_new_row() {
     let mut scene = Scene::new("git-moved-sign", b"old\nb\n", b"a\nb\n");
