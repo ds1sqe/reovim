@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use std::time::{Duration, Instant};
 
-use super::{Decoder, ESC_WAIT, LATE_WAIT, REST_WAIT};
+use super::{Decoder, ESC_WAIT, LATE_WAIT, OPEN_WAIT, REST_WAIT};
 use crate::Error;
 use crate::term::{Event, Key, Pointer};
 
@@ -215,16 +215,22 @@ fn malformed_mouse_coordinates_do_not_become_pointer_events() {
 fn events(parts: &[(&[u8], Duration)], mut at: Instant) -> Vec<Event> {
     let mut decoder = Decoder::new();
     let mut events = Vec::new();
+    for (bytes, gap) in parts {
+        at += *gap;
+        events.extend(read(&mut decoder, bytes, at));
+    }
+    events.extend(read(&mut decoder, b"", at + REST_WAIT));
+    events
+}
+
+/// The events of one read.
+fn read(decoder: &mut Decoder, bytes: &[u8], at: Instant) -> Vec<Event> {
+    let mut events = Vec::new();
     let mut emit = |event, _| {
         events.push(event);
         Ok(())
     };
-    for (bytes, gap) in parts {
-        at += *gap;
-        decoder.expire(at, &mut emit).unwrap();
-        decoder.feed(bytes, at, &mut emit).unwrap();
-    }
-    decoder.expire(at + REST_WAIT, &mut emit).unwrap();
+    decoder.feed(bytes, at, &mut emit).unwrap();
     events
 }
 
@@ -263,6 +269,15 @@ const KNOWN: [(&[u8], usize); 27] = [
     ("\x1b한".as_bytes(), 1),
 ];
 
+/// An Escape by itself is the key, and so is Alt and `O`.
+fn alone(half: &[u8], gap: Duration) -> bool {
+    match half {
+        b"\x1b" => gap >= ESC_WAIT,
+        b"\x1bO" => gap >= OPEN_WAIT,
+        _ => false,
+    }
+}
+
 #[test]
 fn a_sequence_in_pieces_is_the_sequence_and_never_an_error() {
     let at = Instant::now();
@@ -271,17 +286,14 @@ fn a_sequence_in_pieces_is_the_sequence_and_never_an_error() {
         let mut want = whole(bytes, at);
         assert_eq!(want.len(), count, "{}", bytes.escape_ascii());
         want.push(Event::Key(Key::Char('x')));
-        for gap in gaps {
-            for cut in 1..bytes.len() {
-                if bytes[..cut] == [27] && gap >= ESC_WAIT {
-                    // An Escape by itself is the key.
-                    continue;
-                }
-                let (first, rest) = bytes.split_at(cut);
-                let parts = [(first, gap), (rest, gap), (&b"x"[..], gap)];
-                let text = bytes.escape_ascii();
-                assert_eq!(events(&parts, at), want, "{text} {cut} {gap:?}");
-            }
+        let cuts = (1..bytes.len())
+            .flat_map(|cut| gaps.map(|gap| (cut, gap)))
+            .filter(|(cut, gap)| !alone(&bytes[..*cut], *gap));
+        for (cut, gap) in cuts {
+            let (first, rest) = bytes.split_at(cut);
+            let parts = [(first, gap), (rest, gap), (&b"x"[..], gap)];
+            let text = bytes.escape_ascii();
+            assert_eq!(events(&parts, at), want, "{text} {cut} {gap:?}");
         }
     }
 }
@@ -394,6 +406,45 @@ fn alt_and_a_letter_that_begins_a_sequence_is_a_key_in_the_end() {
     }
 }
 
+/// Alt and `O` opens a line: what is typed behind it is soon typed text.
+#[test]
+fn alt_and_o_waits_shorter_for_the_rest_than_alt_and_a_bracket() {
+    let at = Instant::now();
+    let before = OPEN_WAIT.checked_sub(Duration::from_nanos(1)).unwrap();
+    let [alt, new] = [Key::Alt('O'), Key::Char('B')].map(Event::Key);
+    for (gap, want) in [
+        (before, &[Event::Key(Key::Down)][..]),
+        (Duration::from_millis(500), &[alt, new]),
+    ] {
+        assert_eq!(events(&[(b"\x1bO", gap), (b"B", gap)], at), want);
+    }
+    let bracket = [(&b"\x1b["[..], ESC_WAIT), (b"B", OPEN_WAIT)];
+    assert_eq!(events(&bracket, at), [Event::Key(Key::Down)]);
+}
+
+/// The time runs only while nothing waits to be read.
+#[test]
+fn what_waits_to_be_read_is_not_late() {
+    let at = Instant::now();
+    let late = at + REST_WAIT;
+    for (half, rest, key) in
+        [("\x1b", "[B", Key::Down), ("\x1bO", "B", Key::Down)]
+    {
+        let mut decoder = Decoder::new();
+        assert_eq!(read(&mut decoder, half.as_bytes(), at), []);
+        decoder.more();
+        assert_eq!(decoder.deadline(), None);
+        assert_eq!(
+            read(&mut decoder, rest.as_bytes(), late),
+            [Event::Key(key)]
+        );
+        // Behind the next read it runs again.
+        assert_eq!(read(&mut decoder, b"\x1b", late), []);
+        let ended = read(&mut decoder, b"", late + ESC_WAIT);
+        assert_eq!(ended, [Event::Key(Key::Esc)]);
+    }
+}
+
 #[test]
 fn random_bytes_are_no_error_and_a_key_behind_them_arrives() {
     const PIECES: &[u8] =
@@ -418,12 +469,7 @@ fn random_bytes_are_no_error_and_a_key_behind_them_arrives() {
         let mut last = Vec::new();
         for (bytes, wait) in [(&bytes[..], 0), (b"\x1b", 0), (b"j", 10)] {
             at += Duration::from_millis(wait);
-            last.clear();
-            let mut emit = |event, _| {
-                last.push(event);
-                Ok(())
-            };
-            decoder.feed(bytes, at, &mut emit).unwrap();
+            last = read(&mut decoder, bytes, at);
         }
         assert_eq!(last, [Key::Esc, Key::Char('j')].map(Event::Key));
     }

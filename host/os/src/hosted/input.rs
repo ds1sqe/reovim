@@ -162,7 +162,17 @@ fn read_step(
 ) -> Result<bool, Error> {
     match ready {
         tty::Ready::Wake => control.received().map(|()| true),
-        tty::Ready::Input => read_bytes(file, bytes, decoder, emit),
+        tty::Ready::Input => {
+            let open = read_bytes(file, bytes, decoder, emit)?;
+            // The app may have kept `emit` waiting: what came meanwhile
+            // is not late.
+            if decoder.deadline().is_some()
+                && tty::ready(file.as_raw_fd(), 0, None) == tty::Ready::Input
+            {
+                decoder.more();
+            }
+            Ok(open)
+        }
         tty::Ready::Gone => Ok(false),
         tty::Ready::Failed => Err(Error::Io),
         tty::Ready::Idle => Ok(true),

@@ -14,6 +14,9 @@ pub(super) const ESC_WAIT: Duration = Duration::from_millis(10);
 /// `ESC [` and `ESC O` begin a sequence, and are Alt and a letter too. A
 /// slow link has this long to bring the rest.
 const REST_WAIT: Duration = Duration::from_secs(3);
+/// Shorter for `ESC O`: Alt and `O` is typed to open a line, and the
+/// arrows of `ESC O` are not asked for.
+const OPEN_WAIT: Duration = Duration::from_millis(500);
 /// This long behind an Escape that was given as a key, the rest of a
 /// sequence is still known by its form.
 const LATE_WAIT: Duration = Duration::from_millis(100);
@@ -25,6 +28,8 @@ pub(super) struct Decoder {
     used: usize,
     started: Option<Instant>,
     explicit_alt: bool,
+    /// When the last read was, unless more waited to be read behind it.
+    quiet: Option<Instant>,
     /// When the Escape came that was the last key, if it stood alone.
     escaped: Option<Instant>,
 }
@@ -49,6 +54,7 @@ impl Decoder {
             used: 0,
             started: None,
             explicit_alt: false,
+            quiet: None,
             escaped: None,
         }
     }
@@ -59,10 +65,16 @@ impl Decoder {
     pub(super) fn deadline(&self) -> Option<Instant> {
         let wait = match self.bytes[..self.used] {
             [27] => ESC_WAIT,
-            [27, b'[' | b'O'] => REST_WAIT,
+            [27, b'['] => REST_WAIT,
+            [27, b'O'] => OPEN_WAIT,
             _ => return None,
         };
-        self.started.map(|at| at + wait)
+        self.quiet.map(|at| at + wait)
+    }
+
+    /// More waits to be read: no time runs out before it is.
+    pub(super) const fn more(&mut self) {
+        self.quiet = None;
     }
 
     pub(super) fn expire(
@@ -84,6 +96,7 @@ impl Decoder {
         if escaped.is_some_and(|esc| at < esc + LATE_WAIT) && late(bytes) {
             put(self, 27, at);
         }
+        self.quiet = Some(at);
         bytes.iter().try_for_each(|byte| push(self, *byte, at, emit))
     }
 }

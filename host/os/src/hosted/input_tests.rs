@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use super::{EVENTS, Reader, received, shutdown, spawn};
+use super::{EVENTS, READ, Reader, received, shutdown, spawn};
 use crate::Error;
 use crate::term::{Event, Key, Pointer};
 
@@ -69,15 +69,22 @@ fn stalled_consumer_keeps_decoded_escape_and_later_text_in_order() {
     shutdown(reader).unwrap();
 }
 
+fn letters(count: usize) -> Vec<u8> {
+    (0..count).map(|at| b'a' + u8::try_from(at % 26).unwrap()).collect()
+}
+
 fn full_fifo() -> (Reader, Vec<u8>, std::io::PipeWriter) {
+    let bytes = letters(EVENTS + 512);
+    let (reader, writer) = full_fifo_of(&bytes);
+    (reader, bytes, writer)
+}
+
+fn full_fifo_of(bytes: &[u8]) -> (Reader, std::io::PipeWriter) {
     // Some kernels count consumed bytes in Unix socket FIONREAD.
     let (input, mut writer) = std::io::pipe().unwrap();
     let fd: OwnedFd = input.try_clone().unwrap().into();
     let reader = spawn(File::from(fd), (80, 24)).unwrap();
-    let bytes: Vec<_> = (0..EVENTS + 512)
-        .map(|at| b'a' + u8::try_from(at % 26).unwrap())
-        .collect();
-    writer.write_all(&bytes).unwrap();
+    writer.write_all(bytes).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let pending =
@@ -86,7 +93,7 @@ fn full_fifo() -> (Reader, Vec<u8>, std::io::PipeWriter) {
         if bytes.len() - pending > EVENTS {
             assert!(pending > 0, "reader stops before draining the burst");
             assert!(!reader.thread.is_finished());
-            return (reader, bytes, writer);
+            return (reader, writer);
         }
         assert!(Instant::now() < deadline, "reader never reached full FIFO");
         std::thread::yield_now();
@@ -109,6 +116,31 @@ fn full_fifo_retains_burst_order_until_consumer_credit() {
         .collect();
     assert_eq!(actual, expected);
     assert!(!reader.shared.failed.load(Ordering::Acquire));
+    shutdown(reader).unwrap();
+}
+
+/// A read ends on an Escape, and the app takes no event for longer than an
+/// Escape alone waits: the rest is there all the while.
+#[test]
+fn an_escape_is_not_alone_while_the_rest_waits_to_be_read() {
+    let mut bytes = letters(EVENTS + READ - 1);
+    let count = bytes.len();
+    bytes.extend_from_slice(b"\x1b[B");
+    let (reader, _writer) = full_fifo_of(&bytes);
+    let full = Instant::now();
+    while full.elapsed() <= super::decoder::ESC_WAIT * 2 {
+        std::thread::yield_now();
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut last = None;
+    let mut taken = 0;
+    while taken <= count && Instant::now() < deadline {
+        if let Some(event) = received(&reader.shared).unwrap() {
+            taken += 1;
+            last = Some(event);
+        }
+    }
+    assert_eq!((taken, last), (count + 1, Some(Event::Key(Key::Down))));
     shutdown(reader).unwrap();
 }
 
