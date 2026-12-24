@@ -515,12 +515,10 @@ impl Vim {
         motion: Motion,
         n: usize,
     ) -> Option<Effect> {
-        let forward = match motion {
-            Motion::Search { forward } => forward,
-            Motion::SearchAgain { reversed } => self.again(reversed),
-            Motion::Star { forward } => {
-                self.starred(forward).then_some(forward)?
-            }
+        let (forward, own) = match motion {
+            Motion::Search { forward } => (forward, 0),
+            Motion::SearchAgain { reversed } => (self.again(reversed), 0),
+            Motion::Star { forward } => (forward, self.starred(forward)?),
             _ => return None,
         };
         if self.buffer_state.raw.is_some() || self.search.pattern.is_empty() {
@@ -530,7 +528,7 @@ impl Vim {
         if self.found.key.as_ref() != Some(&key) {
             self.begun(key, self.window.cursor);
         }
-        let looked = self.looked(forward, n);
+        let looked = self.looked(forward, n.saturating_add(own));
         let answered = !matches!(looked, Looked::Unknown);
         if answered || self.found.filled != Filled::More {
             return None;
@@ -818,26 +816,31 @@ impl Vim {
     }
 
     /// `*` and `#`: the keyword under or after the cursor as the
-    /// pattern, whole words only. False where there is none, which
-    /// `star` says.
-    fn starred(&mut self, forward: bool) -> bool {
-        let Some(word) = self.keyword_at_cursor() else { return false };
+    /// pattern, whole words only. As nvim, which searches from the word's
+    /// start, that word itself is no match: how many of it, none or one,
+    /// are on the way from the cursor. None where there is no keyword,
+    /// which `star` says.
+    fn starred(&mut self, forward: bool) -> Option<usize> {
+        let (start, word) = self.keyword_at_cursor()?;
         self.search.pattern = alloc::format!("\\<{word}\\>");
         self.search.forward = forward;
-        true
+        // Where the search begins: a closed fold is passed whole.
+        let from = self.fold_edge(self.window.cursor, forward);
+        let passed = if forward { from < start } else { start < from };
+        Some(usize::from(passed))
     }
 
     /// `*` and `#` once the door has passed them: the pattern is set,
     /// and the search is a search.
     pub(crate) fn star(&mut self, forward: bool, n: usize) -> Effect {
-        if !self.starred(forward) {
+        let Some(own) = self.starred(forward) else {
             self.error("E348: No string under cursor");
             return Effect::Nothing;
-        }
-        self.search(forward, n)
+        };
+        self.search(forward, n.saturating_add(own))
     }
 
-    fn keyword_at_cursor(&self) -> Option<String> {
+    fn keyword_at_cursor(&self) -> Option<(usize, String)> {
         let held = |c: char| c.is_alphanumeric() || c == '_';
         let start = self.line_start(self.window.cursor);
         let line =
@@ -848,7 +851,7 @@ impl Vim {
         let stop = line[from..]
             .find(|c: char| !held(c))
             .map_or(line.len(), |i| from + i);
-        Some(line[first..stop].into())
+        Some((start + first, line[first..stop].into()))
     }
 
     /// `hlsearch`'s byte spans on the lines shown, read off the runs:

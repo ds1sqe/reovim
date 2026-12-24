@@ -120,7 +120,8 @@ impl Vim {
         }
         self.search.pattern = literal(&text);
         self.search.forward = forward;
-        self.motion(Motion::SearchAgain { reversed: false }, n + own)
+        let n = n.saturating_add(own);
+        self.motion(Motion::SearchAgain { reversed: false }, n)
     }
 
     /// `q`: a recording ends, or waits for its name.
