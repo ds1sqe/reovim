@@ -1,15 +1,15 @@
 //! Save capture precedes later draft writes; every remote step is owned.
 
 use super::{
-    Box, Buffers, Calls, Error, Flags, Handle, Kind, Node, Rd, Rights, Save,
-    String, decode, encode, publish,
+    Box, Buffers, Calls, Check, Error, Flags, Handle, Kind, Node, Rd, Rights,
+    Save, String, Vec, decode, encode, publish,
 };
 use crate::buffers::syntax::Discovery;
 use crate::host::refused;
 use crate::{Completion, Host, RequestId};
 use core::ops::Bound::{Excluded, Unbounded};
 use reovim_kernel_interface::{Op, Out};
-use reovim_text_api::SAVE_RETRY;
+use reovim_text_api::{SAVE_RETRY, write_guard};
 
 /// Nanoseconds between two looks at a running job: one frame.
 const LOOK: u64 = 16_000_000;
@@ -30,7 +30,7 @@ enum Stage {
 
 pub(super) struct Turn {
     generation: u64,
-    checked: bool,
+    check: Check,
     revision: u64,
     stage: Stage,
     /// Cancelled while the server had the request to capture.
@@ -46,6 +46,17 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// The method of `write_guard` for this save, and its input.
+    fn guard(&self) -> (u16, Vec<u8>) {
+        let expected = self.revision;
+        match self.check {
+            Check::Told(told) => {
+                (2, encode(&write_guard::Over { expected, told }))
+            }
+            _ => (0, encode(&expected)),
+        }
+    }
+
     // Before capture the write is ours to stop. The flush belongs to
     // the draft and still has to deliver its edit.
     pub(super) fn cancel(&mut self) -> Result<Option<Rd>, Error> {
@@ -91,10 +102,10 @@ impl Turn {
         Ok(())
     }
 
-    const fn new(generation: u64, checked: bool) -> Self {
+    const fn new(generation: u64, check: Check) -> Self {
         Self {
             generation,
-            checked,
+            check,
             revision: 0,
             stage: Stage::Flush,
             stopped: false,
@@ -135,7 +146,7 @@ impl Buffers {
         let mut state = self.state.borrow_mut();
         let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else { return };
         let Some((remote, h)) = save.held.take() else { return };
-        let mut turn = Turn::new(0, false);
+        let mut turn = Turn::new(0, Check::No);
         turn.revision = save.status.revision;
         turn.remote = Some(remote);
         turn.h = Some(h);
@@ -151,7 +162,7 @@ impl Buffers {
         revision: u64,
         remote: Rd,
     ) {
-        let mut turn = Turn::new(0, false);
+        let mut turn = Turn::new(0, Check::No);
         turn.revision = revision;
         turn.remote = Some(remote);
         turn.stage = Stage::Open;
@@ -174,7 +185,7 @@ impl Buffers {
         ctx: &dyn Calls,
         draft: Rd,
         target: Option<Rd>,
-        checked: bool,
+        check: Check,
     ) -> Result<Rd, Error> {
         self.freeze_owned(ctx, draft)?;
         let generation = self.on(draft, |draft| draft.generation)?;
@@ -191,7 +202,7 @@ impl Buffers {
                 target,
                 held: None,
                 status,
-                turn: Some(Box::new(Turn::new(generation, checked))),
+                turn: Some(Box::new(Turn::new(generation, check))),
                 closed: false,
             }),
         );
@@ -328,12 +339,15 @@ impl Buffers {
         turn: &Turn,
     ) -> Result<Op, Error> {
         match turn.stage {
-            Stage::Capture if turn.checked && target.is_none() => {
+            Stage::Capture
+                if target.is_none() && !matches!(turn.check, Check::No) =>
+            {
+                let (method, input) = turn.guard();
                 Ok(Op::Call {
                     h: self.handle(draft)?,
-                    api: reovim_text_api::write_guard::hash(),
-                    method: 0,
-                    input: encode(&turn.revision),
+                    api: write_guard::hash(),
+                    method,
+                    input,
                 })
             }
             Stage::Capture => Ok(Op::Call {
@@ -346,7 +360,7 @@ impl Buffers {
                         encode(&publish::SaveAs {
                             expected: turn.revision,
                             target,
-                            guarded: turn.checked,
+                            guarded: matches!(turn.check, Check::Source),
                         })
                     },
                 ),

@@ -212,8 +212,7 @@ fn an_older_publish_caller_is_refused_before_starting_a_save() {
     let h = rig.open(buffer, Rights::READ | Rights::WRITE);
     assert_eq!(rig.replace(h, 0, 3, "new"), DONE);
     let mut previous = publish::decl();
-    previous.ver = 3;
-    previous.methods.retain(|method| method.number < 4);
+    previous.ver = 5;
     let call =
         Op::Call { h, api: previous.hash(), method: 2, input: encode(&2_u64) };
     assert_eq!(rig.submit(call), Reply::err(Error::Unsupported));
@@ -260,4 +259,47 @@ fn a_guarded_save_behind_a_save_that_has_just_ended_is_no_outside_edit() {
     assert_eq!(rig.finish_save(job).error, "");
     assert_eq!(rig.disk("note"), b"newer\n");
     assert_eq!(rig.finish_save(reader).error, "");
+}
+
+/// A forced save goes over the version it was told of and over no other,
+/// also where the file changes once the save has begun.
+#[test]
+fn a_forced_save_goes_over_no_change_but_the_one_told() {
+    use reovim_sdk::store::version;
+    use reovim_text_api::write_guard;
+    let rig = Rig::new("told-save");
+    let source = rig.file("f", b"old\n");
+    let h = rig.open(rig.buffer(source), Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(h, 0, 3, "new"), DONE);
+    let file = rig.open(source, Rights::READ);
+    let version = || -> u64 {
+        let (api, input) = (version::hash(), encode(&()));
+        let ask = Op::Call { h: file, api, method: 0, input };
+        let Out::Bytes(bytes) = rig.ok(ask) else { panic!("no version") };
+        decode(&bytes).unwrap()
+    };
+    let over = |told| {
+        let input = encode(&write_guard::Over { expected: 0, told });
+        let api = write_guard::hash();
+        let Out::Bytes(job) = rig.ok(Op::Call { h, api, method: 2, input })
+        else {
+            panic!("no job")
+        };
+        decode::<Rd>(&job).unwrap()
+    };
+    let theirs = |bytes: &[u8]| rig.file("f", bytes);
+    theirs(b"theirs\n");
+    assert_eq!(over(0), Rd::NONE, "nobody was told");
+    let told = version();
+    theirs(b"theirs too\n");
+    assert_eq!(over(told), Rd::NONE, "another change came");
+    assert_eq!(rig.disk("f"), b"theirs too\n");
+    let job = rig.open(over(version()), Rights::READ);
+    assert_eq!(rig.finish_save(job).error, "");
+    assert_eq!(rig.disk("f"), b"new\n");
+    // Nothing has changed since, so nothing has to be told of.
+    assert_eq!(rig.replace(h, 0, 3, "own"), DONE);
+    let job = rig.open(over(0), Rights::READ);
+    assert_eq!(rig.finish_save(job).error, "");
+    assert_eq!(rig.disk("f"), b"own\n");
 }

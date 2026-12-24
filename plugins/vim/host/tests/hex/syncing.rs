@@ -104,16 +104,21 @@ fn a_write_gives_back_a_file_put_there_after_its_last_look() {
     }
 }
 
+/// No row told of that change. It tells now, and the next `!` goes over it.
 #[test]
-fn a_forced_write_goes_over_a_change_made_while_its_copy_syncs() {
+fn a_forced_write_refuses_a_change_made_while_its_copy_syncs() {
     for view in VIEWS {
         let mut scene = view.open();
         let (edit, mine) = view.edit();
         scene.go(edit);
+        let mut theirs = 0;
         let told = during(&mut scene, (":w!<CR>", "f"), |scene| {
-            Change::Renamed.make(scene);
+            theirs = Change::Renamed.make(scene);
         });
-        assert_eq!((told.as_str(), first(&scene)), ("written", mine));
+        assert_eq!((told.as_str(), first(&scene)), (REFUSED, theirs));
+        scene.go(":w!<CR>");
+        assert_eq!(scene.editor.message(), "written", "{view:?}");
+        assert_eq!(first(&scene), mine, "{view:?}");
     }
 }
 
@@ -144,7 +149,7 @@ fn made_again(view: View, write: &str, expected: (&str, u8)) {
 fn a_removed_file_made_again_while_the_copy_syncs_is_kept() {
     for view in [View::Text, View::Hex] {
         made_again(view, ":w<CR>", (REFUSED, b'N'));
-        made_again(view, ":w!<CR>", ("written", view.edit().1));
+        made_again(view, ":w!<CR>", (REFUSED, b'N'));
     }
 }
 

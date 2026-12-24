@@ -249,7 +249,7 @@ impl Hex {
             publish::decl()
         } else if api == seen::hash() {
             seen::decl()
-        } else if api == write_guard::hash() && number == 0 {
+        } else if api == write_guard::hash() && number != 1 {
             // Rows of the view are no part of the file, so only a whole
             // save is passed on and never a partial write.
             write_guard::decl()

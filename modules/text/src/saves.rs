@@ -160,12 +160,12 @@ impl Text {
         ctx: &dyn Calls,
         rd: Rd,
         expected: u64,
-        (target, guarded): (Option<Rd>, bool),
+        // The one version of the target that may be written over, if any
+        // other is to be refused.
+        (target, version): (Option<Rd>, Option<u64>),
         partial: Option<Vec<u8>>,
     ) -> Result<Rd, Error> {
         self.saving_idle(ctx, rd)?;
-        let version =
-            if guarded { self.expected(ctx, rd, target)? } else { None };
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::Busy);
         }

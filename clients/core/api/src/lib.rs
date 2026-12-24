@@ -1059,25 +1059,25 @@ declare! {
 declare! {
     /// A file draft checks the source version used for guarded writes.
     /// discard returns a draft.Refresh job fenced by generation. overwrite
-    /// stages a stale file for a forced save, and can_overwrite only checks.
-    /// finish_line adds a missing LF. See refresh.md for known and take.
+    /// stages a stale file for a forced save, Stale past `head`: refresh.md.
     ///
     /// ```
     /// use reovim_client_api::outside;
     /// assert_eq!(outside::decl().method(0).unwrap().name, "changed");
     /// ```
-    api outside ver 4 {
+    api outside ver 5 {
         0 changed() -> bool: READ;
         1 discard(expected: u64) -> Rd: WRITE;
         2 abandon() -> (): WRITE;
         3 abandon_view(mount: Mount) -> (): WRITE;
-        4 overwrite(fix_eol: bool) -> bool: WRITE;
+        4 overwrite(over: Over) -> bool: WRITE;
         5 can_overwrite() -> bool: READ;
         6 finish_line(at: u64) -> (): WRITE;
         7 known(seen: Seen) -> Known: READ;
         8 take(draft: Rd) -> (): WRITE;
     }
     record Mount { buffer: Rd, source: Rd, view: Rd, draft: Rd }
+    record Over { head: u64, fix_eol: bool }
     record Seen { draft: Rd, head: u64 }
     record Known { head: u64, published: u64, base: u64, edited: bool }
 }

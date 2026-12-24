@@ -900,27 +900,6 @@ impl Buffers {
     }
 }
 
-impl reovim_text_api::write_guard::Api for Buffers {
-    fn start(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        expected: u64,
-    ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, None, true)
-    }
-
-    fn write_partial(
-        &self,
-        mut ctx: &dyn Calls,
-        rd: Rd,
-        bytes: Vec<u8>,
-    ) -> Result<Rd, Error> {
-        reovim_text_api::write_guard::Call(&mut ctx, self.handle(rd)?)
-            .write_partial(bytes)
-    }
-}
-
 impl buffers::Api for Buffers {
     fn open(&self, ctx: &dyn Calls, _: Rd, source: Rd) -> Result<Rd, Error> {
         let over = buffer(ctx, Some(source))?;

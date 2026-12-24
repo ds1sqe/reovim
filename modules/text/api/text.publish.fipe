@@ -28,12 +28,15 @@
 ##! `start_save` and `start_save_as` on a Buffer answer `Busy` while
 ##! another save or a refresh of it runs, or the store has no writer
 ##! free. A Client's draft answers with a job that waits for it.
+##! These two check nothing, so a file is saved by them only where it
+##! has no `write_guard`. Another version of that api comes with another
+##! one of this, or an older Client would save without any check.
 ##!
 ##! ```
 ##! use reovim_text_api::publish;
 ##! assert_eq!(publish::decl().method(4).unwrap().name, "cancel");
 ##! ```
-##! publish api, version 5.
+##! publish api, version 6.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.publish>
 ## The SaveAs type.

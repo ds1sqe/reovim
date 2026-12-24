@@ -22,7 +22,7 @@ use landed::Others;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
-use starting::{Begun, Later};
+use starting::{Begun, Later, start_source};
 pub use stop::{SILENT, Unwritten};
 
 use super::{
@@ -34,14 +34,14 @@ fn start_draft(
     mut ctx: &dyn Calls,
     h: Handle,
     rd: Rd,
-    bang: bool,
+    (bang, told): (bool, u64),
     target: Option<Rd>,
 ) -> Result<Rd, Error> {
     let apis = ops::info(ctx, rd)?.apis;
     if apis.contains(&reovim_text_api::pages::hash())
         || !apis.contains(&text::hash())
     {
-        return start_source(ctx, h, &apis, bang);
+        return start_source(ctx, h, &apis, (bang, told));
     }
     let bytes = ops::whole(ctx, h)?;
     if needs_eol(&bytes) {
@@ -64,7 +64,7 @@ fn start_draft(
             guarded,
         });
     }
-    start_source(ctx, h, &apis, bang)
+    start_source(ctx, h, &apis, (bang, told))
 }
 
 /// Nanoseconds a message stands on the row.
@@ -79,18 +79,6 @@ const CHANGED: &str = concat!(
     "WARNING: The file has been changed since reading it!!! ",
     "(add ! to override)"
 );
-
-pub fn start_source(
-    mut ctx: &dyn Calls,
-    h: Handle,
-    apis: &[super::Hash],
-    bang: bool,
-) -> Result<Rd, Error> {
-    if !bang && apis.contains(&write_guard::hash()) {
-        return write_guard::Call(&mut ctx, h).start(0);
-    }
-    publish::Call(&mut ctx, h).start_save(0)
-}
 
 #[derive(Clone, Copy)]
 pub enum Content {
@@ -167,13 +155,18 @@ impl Editor {
         if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
             return Ok(Overwrite::Ordinary);
         }
+        // Asked first: an edit that comes later has another head.
+        let (head, behind) = self.shared(ctx, rd)?;
         if self.tells_behind(ctx, rd)? {
             return Ok(Overwrite::Refused);
         }
-        let over = self.others_edited(ctx, rd)?;
-        let message = match outside::Call(&mut ctx, h).overwrite(true) {
+        let over = outside::Over { head, fix_eol: true };
+        let message = match outside::Call(&mut ctx, h).overwrite(over) {
             Ok(false) => return Ok(Overwrite::Ordinary),
-            Ok(true) => return Ok(Overwrite::Staged(over)),
+            Ok(true) => return Ok(Overwrite::Staged(behind)),
+            Err(Error::Stale) if self.tells_behind(ctx, rd)? => {
+                return Ok(Overwrite::Refused);
+            }
             Err(Error::Invalid) => "Cannot overwrite: text is not valid UTF-8",
             Err(Error::Busy) => "Cannot overwrite while a change is pending",
             Err(Error::NoSpace) => "Draft too large to overwrite in one change",
@@ -363,7 +356,7 @@ impl Editor {
                     ctx,
                     stay.h,
                     &ops::info(ctx, stay.draft)?.apis,
-                    bang,
+                    (bang, self.told_version(ctx, stay.draft)),
                 ),
                 Some(target) => publish::Call(&mut ctx, stay.h).start_save_as(
                     publish::SaveAs { expected: 0, target, guarded: !bang },
@@ -400,7 +393,8 @@ impl Editor {
         if own
             && ops::info(ctx, stay.draft)?.apis.contains(&write_guard::hash())
         {
-            let start = starting::partial(stay.h, bytes);
+            let told = self.told_version(ctx, stay.draft);
+            let start = starting::partial(stay.h, told, bytes);
             return self.begin(
                 ctx,
                 start,
@@ -447,7 +441,8 @@ impl Editor {
             ops::close(ctx, h)?;
             return Ok(false);
         }
-        let started = start_draft(ctx, h, draft, bang, target);
+        let over = (bang, self.told_version(ctx, draft));
+        let started = start_draft(ctx, h, draft, over, target);
         let _ = ops::close(ctx, h);
         let content = Content::Buffer(draft);
         let watched = self.watch_job(ctx, started, target, content, made)?;

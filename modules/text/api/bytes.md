@@ -86,7 +86,8 @@ retains that chunk for an offset-checked retry. New Buffer edits can proceed
 while the job writes its captured revision. Plain paged Vim writes also
 permit navigation and edits; commands retain their durable ordering.
 A save started through `write_guard` checks the source version again before
-the seal and reports `SourceChanged` instead of replacing a newer file.
+the seal and reports `SourceChanged` instead of replacing a newer file. A
+forced one names the change it may go over by version.
 
 The FS worker retains a bounded queue, writes a sibling temporary, syncs
 file content and permissions, atomically replaces the target and syncs its

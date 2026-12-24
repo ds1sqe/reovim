@@ -31,7 +31,7 @@ impl Stamp {
     }
 }
 
-fn version(mut ctx: &dyn Calls, source: Rd) -> Result<Option<u64>, Error> {
+pub fn version(mut ctx: &dyn Calls, source: Rd) -> Result<Option<u64>, Error> {
     if !ops::info(ctx, source)?.apis.contains(&version::hash()) {
         return Ok(None);
     }
@@ -67,19 +67,34 @@ impl Text {
         }
     }
 
-    /// The version a guarded save may write over: the one that supplied
-    /// the Buffer, or what another `target` holds now.
-    pub(super) fn expected(
+    /// The version of the file that supplied the Buffer.
+    fn supplied(&self, rd: Rd) -> Option<u64> {
+        let state = self.state.borrow();
+        state.versions.get(&rd).and_then(|(_, stamp)| stamp.version)
+    }
+
+    /// A forced write, over the version that supplied the Buffer or the one
+    /// `told` of. The store compares it again right before it installs.
+    fn write_over(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        target: Option<Rd>,
-    ) -> Result<Option<u64>, Error> {
-        if let Some(target) = target {
-            return version(ctx, target);
+        (expected, told): (u64, u64),
+        partial: Option<alloc::vec::Vec<u8>>,
+    ) -> Result<Rd, Error> {
+        self.saving_idle(ctx, rd)?;
+        let check = self.admission(ctx, rd)?;
+        let changed = check.is_some_and(|check| check.changed);
+        let over = if changed {
+            let source = self.state.borrow().versions[&rd].0;
+            version(ctx, source)?.filter(|now| *now == told)
+        } else {
+            self.supplied(rd)
+        };
+        if changed && over.is_none() {
+            return Ok(Rd::NONE);
         }
-        let state = self.state.borrow();
-        Ok(state.versions.get(&rd).and_then(|(_, stamp)| stamp.version))
+        self.start_saving(ctx, rd, expected, (None, over), partial)
     }
 
     pub(super) fn admission(
@@ -125,7 +140,10 @@ impl write_guard::Api for Text {
                 self.read_only_job(ctx, rd, expected)
             }
             Some(check) if check.changed => Ok(Rd::NONE),
-            _ => self.start_saving(ctx, rd, expected, (None, true), None),
+            _ => {
+                let to = (None, self.supplied(rd));
+                self.start_saving(ctx, rd, expected, to, None)
+            }
         }
     }
 
@@ -133,8 +151,17 @@ impl write_guard::Api for Text {
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        bytes: alloc::vec::Vec<u8>,
+        request: write_guard::Partial,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, 0, (None, false), Some(bytes))
+        self.write_over(ctx, rd, (0, request.told), Some(request.bytes))
+    }
+
+    fn start_over(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: write_guard::Over,
+    ) -> Result<Rd, Error> {
+        self.write_over(ctx, rd, (request.expected, request.told), None)
     }
 }

@@ -69,14 +69,15 @@ captured at mount. The mounted draft supplies the acknowledged head,
 publication and inherited revision. Text checks these against the live
 Buffer before restoring the source through history.
 
-`outside.overwrite(fix_eol)` prepares an explicit forced save of a stale eager
+`outside.overwrite(over)` prepares an explicit forced save of a stale eager
 file draft. It returns false for an ordinary draft. It rejects an unsettled
 command, delivery or save with Busy and unsupported views with Unsupported.
 The Client checks the source and captures the live History and image before
 replacing the failed edit log with one replacement against that head.
 With `fix_eol`, a nonempty draft missing its final LF gains that byte in
 the same replacement. The caller still starts a normal save.
-A further head change can refuse the replacement.
+A shared text past `head`, the one the caller knows of, is Stale, and a
+further head change can refuse the replacement too.
 
 `outside.finish_line(at)` appends a missing LF at the end of nonempty
 text for an ordinary write. If the flush returns Stale and this LF was

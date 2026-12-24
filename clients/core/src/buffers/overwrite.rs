@@ -86,7 +86,7 @@ impl Buffers {
         &self,
         mut ctx: &dyn Calls,
         rd: Rd,
-        fix_eol: bool,
+        asked: &reovim_client_api::outside::Over,
     ) -> Result<bool, Error> {
         let Some((over, source, generation)) = self.overwrites(ctx, rd)? else {
             return Ok(false);
@@ -94,6 +94,9 @@ impl Buffers {
         self.saving_idle(ctx, rd)?;
         let h = self.handle(rd)?;
         let tree = history::Call(&mut ctx, h).tree()?;
+        if tree.head != asked.head {
+            return Err(Error::Stale);
+        }
         let bytes = live_text(ctx, h)?;
         let pointer = ops::lookup(ctx, over, "source")?;
         if decode::<Rd>(&ops::bytes(ctx, pointer)?)? != source
@@ -105,7 +108,8 @@ impl Buffers {
         let mut target = self.on(rd, |d| d.bytes.clone())?;
         // A later edit at the pending limit would flush the replacement
         // first and leave the newline in its own undo step.
-        let append = fix_eol && !target.is_empty() && !target.ends_with(b"\n");
+        let append =
+            asked.fix_eol && !target.is_empty() && !target.ends_with(b"\n");
         let next =
             generation.checked_add(u64::from(append)).ok_or(Error::NoSpace)?;
         if append {

@@ -374,7 +374,10 @@ fn a_view_passes_the_guard_of_its_source_but_never_a_partial_write() {
     std::fs::rename(rig.dir().join("other"), rig.dir().join("f")).unwrap();
     let mut guard = write_guard::Call(&mut ctx, h);
     assert_eq!(guard.start(0), Ok(Rd::NONE));
-    assert_eq!(guard.write_partial(b"rows".into()), Err(Error::Unsupported));
+    let over = write_guard::Over { expected: 0, told: 0 };
+    assert_eq!(guard.start_over(over), Ok(Rd::NONE));
+    let rows = write_guard::Partial { told: 0, bytes: b"rows".into() };
+    assert_eq!(guard.write_partial(rows), Err(Error::Unsupported));
     assert_eq!(rig.disk("f"), b"their bytes");
 }
 

@@ -11,11 +11,18 @@ use super::{Content, Overwrite, file_error, landed::Others};
 use crate::reload::Place;
 use crate::{Editor, Handle, Stay, changes, draft_source, peers::over, theirs};
 
-/// Where `draft` is, and the edit elsewhere it is behind and never had.
-fn unseen(ctx: &dyn Calls, draft: Rd) -> Result<Option<(u64, u64)>, Error> {
+/// Where `draft` is, where the shared text is, and whether `draft` never
+/// had that.
+fn places(ctx: &dyn Calls, draft: Rd) -> Result<(u64, u64, bool), Error> {
     let shared = changes(ctx, over(ctx, draft)?)?.head;
     let known = theirs::known(ctx, draft, draft, shared)?;
-    Ok((known.base != shared).then_some((known.head, shared)))
+    Ok((known.head, shared, known.base != shared))
+}
+
+/// Where `draft` is, and the edit elsewhere it is behind and never had.
+fn unseen(ctx: &dyn Calls, draft: Rd) -> Result<Option<(u64, u64)>, Error> {
+    let (here, shared, behind) = places(ctx, draft)?;
+    Ok(behind.then_some((here, shared)))
 }
 
 /// The version of the file, where another program has changed it since the
@@ -63,13 +70,15 @@ impl Editor {
         Ok(found.ok().flatten())
     }
 
-    /// Whether another Client made an edit that `draft` never had.
-    pub(super) fn others_edited(
+    /// The head of the shared text, 0 where it cannot be read, and whether
+    /// another Client made an edit that `draft` never had.
+    pub(super) fn shared(
         &self,
         ctx: &dyn Calls,
         draft: Rd,
-    ) -> Result<bool, Error> {
-        Ok(self.found(ctx, || unseen(ctx, draft))?.is_some())
+    ) -> Result<(u64, bool), Error> {
+        let found = self.found(ctx, || places(ctx, draft).map(Some))?;
+        Ok(found.map_or((0, false), |(_, shared, behind)| (shared, behind)))
     }
 
     /// The row says W12 of `draft`. An edit that came later is not told by
@@ -229,13 +238,30 @@ impl Editor {
         ctx: &dyn Calls,
         draft: Rd,
     ) -> Result<Option<(Rd, u64)>, Error> {
-        let (draft, source) = match self.mounted_file(draft) {
-            Some((original, view)) => (original, Some(view.source)),
-            None => (draft, draft_source(ctx, draft)?),
-        };
+        let (draft, source) = self.file_of(ctx, draft)?;
         let Some(source) = source else { return Ok(None) };
         let version = changed(ctx, draft, source)?;
         Ok(version.map(|version| (source, version)))
+    }
+
+    /// The draft and the file that a save of `draft` writes.
+    fn file_of(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(Rd, Option<Rd>), Error> {
+        Ok(match self.mounted_file(draft) {
+            Some((original, view)) => (original, Some(view.source)),
+            None => (draft, draft_source(ctx, draft)?),
+        })
+    }
+
+    /// The version of the file under `draft` that a row told of last, or 0.
+    /// The server lands a forced write over no other change.
+    pub(super) fn told_version(&self, ctx: &dyn Calls, draft: Rd) -> u64 {
+        let source = self.file_of(ctx, draft).ok().and_then(|(_, rd)| rd);
+        let told = &self.unwritten.borrow().told;
+        source.and_then(|rd| told.get(&rd).copied()).unwrap_or(0)
     }
 
     /// A write of `content` was refused for `cause`, which the row says.

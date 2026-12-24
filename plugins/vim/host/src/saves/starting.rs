@@ -3,11 +3,12 @@
 use super::copies::CopyJob;
 use super::{
     Calls, Content, E212, Editor, Error, Handle, Rd, Rights, String, Vec,
-    format, ops, store, write_guard,
+    file_error, format, ops, store, write_guard,
 };
 use crate::clock_now;
 use alloc::boxed::Box;
-use reovim_text_api::SAVE_RETRY;
+use reovim_kernel_interface::Hash;
+use reovim_text_api::{SAVE_RETRY, publish};
 
 /// Asks for the job once. `Busy` means that nothing started.
 pub(super) type Start = Box<dyn Fn(&dyn Calls) -> Result<Begun, Error>>;
@@ -40,11 +41,33 @@ fn watched(ctx: &dyn Calls, job: Rd) -> Result<Begun, Error> {
     Ok(Begun { job, held: ops::watch(ctx, job)?, copy: None })
 }
 
-/// Lines that replace the file of the Buffer behind `h`.
-pub(super) fn partial(h: Handle, bytes: Vec<u8>) -> Start {
+/// With `!` a change on the disk is written over at the version `told`.
+pub(super) fn start_source(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    apis: &[Hash],
+    (bang, told): (bool, u64),
+) -> Result<Rd, Error> {
+    if !apis.contains(&write_guard::hash()) {
+        return publish::Call(&mut ctx, h).start_save(0);
+    }
+    let mut guard = write_guard::Call(&mut ctx, h);
+    if bang {
+        guard.start_over(write_guard::Over { expected: 0, told })
+    } else {
+        guard.start(0)
+    }
+}
+
+/// Lines that replace the file of the Buffer behind `h`, which is `Stale`
+/// where the file has changed past the version `told`.
+pub(super) fn partial(h: Handle, told: u64, bytes: Vec<u8>) -> Start {
     Box::new(move |mut ctx| {
-        let call = write_guard::Call(&mut ctx, h).write_partial(bytes.clone());
-        watched(ctx, call?)
+        let request = write_guard::Partial { told, bytes: bytes.clone() };
+        match write_guard::Call(&mut ctx, h).write_partial(request)? {
+            Rd::NONE => Err(Error::Stale),
+            job => watched(ctx, job),
+        }
     })
 }
 
@@ -73,6 +96,12 @@ impl Editor {
             Err(Error::Busy) if !self.unanswered(ctx) => {
                 self.draining.set(true);
                 Err(Later::new(ctx, start))
+            }
+            Err(Error::Stale) if matches!(content, Content::Partial) => {
+                let named = self.named(ctx, target, content);
+                let cause = reovim_text_api::SOURCE_CHANGED;
+                let _ = self.tells(ctx, self.stay()?.draft);
+                return self.refused_with(ctx, file_error(&named, cause));
             }
             Err(error) => return self.refused_save(ctx, error),
         };
@@ -121,6 +150,11 @@ impl Editor {
             }
             Err(Error::Busy) => {
                 write.start = Some(Later::new(ctx, start));
+            }
+            Err(Error::Stale) if matches!(write.content, Content::Partial) => {
+                let cause = reovim_text_api::SOURCE_CHANGED;
+                let error = file_error(&write.named, cause);
+                return self.failed_job(ctx, write, error).map(|()| false);
             }
             Err(error) => {
                 let error = format!("{E212}: {error:?}");

@@ -299,12 +299,15 @@ declare! {
     /// `start_save` and `start_save_as` on a Buffer answer `Busy` while
     /// another save or a refresh of it runs, or the store has no writer
     /// free. A Client's draft answers with a job that waits for it.
+    /// These two check nothing, so a file is saved by them only where it
+    /// has no `write_guard`. Another version of that api comes with another
+    /// one of this, or an older Client would save without any check.
     ///
     /// ```
     /// use reovim_text_api::publish;
     /// assert_eq!(publish::decl().method(4).unwrap().name, "cancel");
     /// ```
-    api publish ver 5 {
+    api publish ver 6 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;
         2 start_save(expected: u64) -> Rd: WRITE;
@@ -440,6 +443,9 @@ declare! {
     /// [`SOURCE_CHANGED`](crate::SOURCE_CHANGED) or
     /// [`SOURCE_READ_ONLY`](crate::SOURCE_READ_ONLY) in the job status.
     /// A large save checks the version once more before it is sealed.
+    /// `start_over` and `write_partial` are for a forced write. They go over
+    /// a read-only file, and over a change only at the version `told`, which
+    /// somebody was told of. 0 tells of none.
     /// A view of another shape may pass `start` on to its source and
     /// answers `write_partial` with Unsupported.
     /// A partial write to that source updates its observed version upon
@@ -450,10 +456,13 @@ declare! {
     /// use reovim_text_api::write_guard;
     /// assert_eq!(write_guard::decl().method(0).unwrap().name, "start");
     /// ```
-    api write_guard ver 2 {
+    api write_guard ver 3 {
         0 start(expected: u64) -> Rd: WRITE;
-        1 write_partial(bytes: [u8; u32::MAX]) -> Rd: WRITE;
+        1 write_partial(request: Partial) -> Rd: WRITE;
+        2 start_over(request: Over) -> Rd: WRITE;
     }
+    record Partial { told: u64, bytes: [u8; u32::MAX] }
+    record Over { expected: u64, told: u64 }
 }
 
 declare! {

@@ -81,7 +81,7 @@ impl Carrier for Peer {
     }
 }
 
-fn stage(change: Change) -> (Result<bool, Error>, Draft) {
+fn stage(change: Change, head: u64) -> (Result<bool, Error>, Draft) {
     let local = Rc::new(Local {
         buffers: RefCell::default(),
         draft: Cell::new(Rd::NONE),
@@ -101,7 +101,8 @@ fn stage(change: Change) -> (Result<bool, Error>, Draft) {
     draft.source = Some(Rd(3));
     draft.readback = false;
     buffers.state.borrow_mut().nodes.insert(rd, Node::Draft(draft));
-    let result = buffers.stage_overwrite(&host.calls(id), rd, false);
+    let asked = reovim_client_api::outside::Over { head, fix_eol: false };
+    let result = buffers.stage_overwrite(&host.calls(id), rd, &asked);
     let Some(Node::Draft(draft)) = buffers.state.borrow_mut().nodes.remove(&rd)
     else {
         panic!("draft lost")
@@ -111,16 +112,25 @@ fn stage(change: Change) -> (Result<bool, Error>, Draft) {
 
 #[test]
 fn rejects_a_head_moved_during_capture() {
-    let (result, draft) = stage(Change::Head);
+    let (result, draft) = stage(Change::Head, 3);
     assert_eq!(result, Err(Error::Stale));
     assert_eq!(draft.bytes.as_slice(), b"accepted local");
     assert_eq!(draft.tree, Some(tree(2)));
     assert_eq!(draft.flush_error, Some(Error::Stale));
 }
 
+/// The caller was told of head 2, and the shared text is at 3.
+#[test]
+fn rejects_a_head_the_caller_never_saw() {
+    let (result, draft) = stage(Change::Neither, 2);
+    assert_eq!(result, Err(Error::Stale));
+    assert_eq!(draft.bytes.as_slice(), b"accepted local");
+    assert_eq!(draft.tree, Some(tree(2)));
+}
+
 #[test]
 fn rejects_a_draft_changed_during_capture() {
-    let (result, draft) = stage(Change::Draft);
+    let (result, draft) = stage(Change::Draft, 3);
     assert_eq!(result, Err(Error::Stale));
     assert_eq!(draft.bytes.as_slice(), b"changed");
     assert_eq!(draft.tree, Some(tree(2)));
@@ -129,7 +139,7 @@ fn rejects_a_draft_changed_during_capture() {
 
 #[test]
 fn retires_the_failed_flush_after_capture() {
-    let (result, draft) = stage(Change::Neither);
+    let (result, draft) = stage(Change::Neither, 3);
     assert_eq!(result, Ok(true));
     assert_eq!(draft.tree, Some(tree(3)));
     assert_eq!(draft.bytes.as_slice(), b"accepted local");

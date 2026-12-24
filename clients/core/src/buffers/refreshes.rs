@@ -105,13 +105,13 @@ impl outside::Api for Buffers {
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        fix_eol: bool,
+        over: outside::Over,
     ) -> Result<bool, Error> {
         if self.overwrites(ctx, rd)?.is_none() {
             return Ok(false);
         }
         let staged =
-            self.adopting(ctx, rd, || self.stage_overwrite(ctx, rd, fix_eol))?;
+            self.adopting(ctx, rd, || self.stage_overwrite(ctx, rd, &over))?;
         // What takes the place of their text has none of it.
         self.on(rd, |draft| draft.whose = super::Whose::Unknown)?;
         Ok(staged)

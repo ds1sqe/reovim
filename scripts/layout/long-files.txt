@@ -1,7 +1,7 @@
 apps/reovim/smoke.sh 2801
 apps/reovim/src/tui.rs 1232
 clients/core/api/src/lib.rs 1083
-clients/core/src/buffers.rs 1331
+clients/core/src/buffers.rs 1310
 clients/core/src/dev.rs 1566
 clients/core/src/dev/windows.rs 1125
 clients/core/src/host.rs 1559

@@ -775,7 +775,7 @@ impl publish::Api for Text {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, (None, false), None)
+        self.start_saving(ctx, rd, expected, (None, None), None)
     }
 
     fn start_save_as(
@@ -784,7 +784,14 @@ impl publish::Api for Text {
         rd: Rd,
         request: publish::SaveAs,
     ) -> Result<Rd, Error> {
-        let to = (Some(request.target), request.guarded);
+        let version = if request.guarded {
+            // A save that has ended wrote the version there is now.
+            self.saving_idle(ctx, rd)?;
+            write_guard::version(ctx, request.target)?
+        } else {
+            None
+        };
+        let to = (Some(request.target), version);
         self.start_saving(ctx, rd, request.expected, to, None)
     }
 

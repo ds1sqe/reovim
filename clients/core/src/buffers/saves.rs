@@ -5,6 +5,7 @@ use super::{
     String, Vec, encode, ops, part, publish,
 };
 use reovim_sdk::decode;
+use reovim_text_api::write_guard;
 
 mod owned;
 
@@ -12,6 +13,16 @@ const MAX_SAVES: usize = 64;
 
 /// The server's job, and a handle on it where the caller waited for one.
 type Job = (Rd, Option<Handle>);
+
+/// Which changes on the disk stop a save.
+#[derive(Clone, Copy)]
+enum Check {
+    No,
+    /// Any, and a read-only file does too.
+    Source,
+    /// Any but the one at this version, which somebody was told of.
+    Told(u64),
+}
 
 pub struct Save {
     draft: Rd,
@@ -68,13 +79,13 @@ impl Buffers {
         Ok(())
     }
 
-    pub(super) fn start_saving(
+    fn start_saving(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         expected: u64,
         target: Option<Rd>,
-        checked: bool,
+        check: Check,
     ) -> Result<Rd, Error> {
         if self.disposable(ctx, rd) {
             return Err(Error::Unsupported);
@@ -106,13 +117,13 @@ impl Buffers {
             return Err(Error::Busy);
         }
         if waits || framed {
-            return self.start_owned_save(ctx, rd, target, checked);
+            return self.start_owned_save(ctx, rd, target, check);
         }
         self.all_flushed(ctx, rd)?;
         // The number the Server gave, where an edit was pending.
         let revision = self.on(rd, |draft| draft.revision())??;
         let job = self.save_job(ctx)?;
-        let started = self.begin_save(ctx, job, rd, revision, target, checked);
+        let started = self.begin_save(ctx, job, rd, revision, target, check);
         let held = match started {
             Ok(Some((remote, None))) => {
                 // The turns of the poll open the job. A handle given up
@@ -129,7 +140,7 @@ impl Buffers {
             // asks it again, and this call waits for nothing.
             Err(Error::Busy) if host.speaks() => {
                 let _ = ctx.unregister(job);
-                return self.start_owned_save(ctx, rd, target, checked);
+                return self.start_owned_save(ctx, rd, target, check);
             }
             Err(error) => {
                 let _ = ctx.unregister(job);
@@ -164,19 +175,27 @@ impl Buffers {
         rd: Rd,
         revision: u64,
         target: Option<Rd>,
-        checked: bool,
+        check: Check,
     ) -> Result<Option<Job>, Error> {
         ctx.report(job, Flags::READ, &[])?;
         let h = self.handle(rd)?;
         let remote = match target {
-            None if checked => reovim_text_api::write_guard::Call(&mut ctx, h)
-                .start(revision)?,
-            None => publish::Call(&mut ctx, h).start_save(revision)?,
+            None => match check {
+                Check::No => publish::Call(&mut ctx, h).start_save(revision)?,
+                Check::Source => {
+                    write_guard::Call(&mut ctx, h).start(revision)?
+                }
+                Check::Told(told) => {
+                    write_guard::Call(&mut ctx, h).start_over(
+                        write_guard::Over { expected: revision, told },
+                    )?
+                }
+            },
             Some(target) => {
                 publish::Call(&mut ctx, h).start_save_as(publish::SaveAs {
                     expected: revision,
                     target,
-                    guarded: checked,
+                    guarded: matches!(check, Check::Source),
                 })?
             }
         };
@@ -364,6 +383,36 @@ impl Buffers {
     }
 }
 
+impl write_guard::Api for Buffers {
+    fn start(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, expected, None, Check::Source)
+    }
+
+    fn start_over(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: write_guard::Over,
+    ) -> Result<Rd, Error> {
+        let check = Check::Told(request.told);
+        self.start_saving(ctx, rd, request.expected, None, check)
+    }
+
+    fn write_partial(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: write_guard::Partial,
+    ) -> Result<Rd, Error> {
+        write_guard::Call(&mut ctx, self.handle(rd)?).write_partial(request)
+    }
+}
+
 impl publish::Api for Buffers {
     fn cancel(
         &self,
@@ -409,7 +458,7 @@ impl publish::Api for Buffers {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, None, false)
+        self.start_saving(ctx, rd, expected, None, Check::No)
     }
 
     fn start_save_as(
@@ -418,13 +467,9 @@ impl publish::Api for Buffers {
         rd: Rd,
         request: publish::SaveAs,
     ) -> Result<Rd, Error> {
-        self.start_saving(
-            ctx,
-            rd,
-            request.expected,
-            Some(request.target),
-            request.guarded,
-        )
+        let check = if request.guarded { Check::Source } else { Check::No };
+        let target = Some(request.target);
+        self.start_saving(ctx, rd, request.expected, target, check)
     }
 
     fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {

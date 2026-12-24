@@ -35,9 +35,10 @@ file again. If no row has told of the change yet, the first `:w!`, `:wq!`,
 `:x!` or `:wa!` refuses too and says so; the next one writes. Vim writes at
 the first `!`. Here it asks once, because the `!` may have been typed for
 another reason, and `u` does not bring back what another program wrote. A
-file that is gone is written at once, and so is one that changes while a
-`:w!` already runs. The editor compares the file, its size and its time, so
-a file saved again with the same bytes counts as changed.
+file that changes while a `:w!` already runs is kept and told of in the same
+way. One that is gone is written at once. The editor compares the file, its
+size and its time, so a file saved again with the same bytes counts as
+changed.
 
 A file over 64 MiB is read from disk as you move. If another program
 writes into it in place, the old bytes are gone: the editor holds only
@@ -235,8 +236,13 @@ SIGHUP and SIGINT sent from outside leave at any time. The server keeps every
 finished change that it was sent, while it lives. Text not ended with Esc and
 what was typed during the silence are lost.
 
-An editor that is only starting, or that asked for a change on the server
-just before the server fell silent, reads no key until the answer comes. The
+If the server got the start of a save and then says nothing, the row says
+`not known whether "NAME" was written: the server does not answer yet`. The
+save is followed. When the answer comes, the text is marked saved, or the row
+says why not. Until then another save is refused with `The last save is still
+finishing`, and `:q!` leaves.
+
+An editor that is only starting reads no key until the server answers. The
 keys typed meanwhile then run once, in order. The row and Ctrl-C are the same.
 
 If the link itself breaks, the editor comes back to its server and nothing

@@ -260,10 +260,10 @@ fn save_jobs_declare_the_status_that_names_a_remaining_partial() {
     use reovim_text_api::{publish, write_guard};
 
     assert_eq!(store::decl().ver, 3);
-    assert_eq!(publish::decl().ver, 5);
+    assert_eq!(publish::decl().ver, 6);
     assert_eq!(store::staging::decl().ver, 2);
     assert_eq!(store::staged::decl().ver, 2);
-    assert_eq!(write_guard::decl().ver, 2);
+    assert_eq!(write_guard::decl().ver, 3);
 
     let name = format!("{}.42.7~", "文".repeat(80));
     let written = store::Status {
