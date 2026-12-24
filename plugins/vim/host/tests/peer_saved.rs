@@ -363,3 +363,18 @@ fn a_view_of_unsaved_text_knows_whose_it_is() {
     vi.go(":umount<CR>");
     assert!(status(&mut vi.tui).contains("[+]"), "{}", status(&mut vi.tui));
 }
+
+#[test]
+fn a_split_from_a_selection_takes_a_shorter_text_of_another_client() {
+    for (n, select) in ["G$v", "G$V", "G$<C-v>k"].into_iter().enumerate() {
+        let rig = Rig::new(&format!("peer-shorter-{n}"));
+        rig.file("a", b"abc\ndef\nghi\n");
+        let (mut vi, mut peer) = (Vi::open(&rig), Vi::open(&rig));
+        vi.go(select);
+        peer.go(":2,$d<CR>");
+        vi.go("<C-w>s");
+        assert_eq!(vi.editor.text(), "abc\n", "{select}");
+        vi.go("<Esc>x:w<CR>");
+        assert_eq!(rig.disk("a").len(), 3, "{select}");
+    }
+}

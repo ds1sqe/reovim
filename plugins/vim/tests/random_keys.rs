@@ -113,3 +113,80 @@ fn no_key_ends_the_engine() {
         assert!(ran.is_ok(), "seed {seed}: {text:?} {}", words.join(" "));
     }
 }
+
+/// Keys that leave something open, and what goes on with it.
+const OPEN: &[&str] = &[
+    "v V <C-v> v$ <C-v>$ vG Vgg <C-v>jl R Rab d 2d gu > qa o O i A",
+    "<C-v>jI <C-v>jA <C-v>jIx v/a v:s/a/b vio v2l",
+];
+
+/// Another Client's text in place of `text`: shorter, longer or another.
+fn another(random: &mut Random, text: &str) -> String {
+    let mut at = || text.floor_char_boundary(random.under(text.len() + 1));
+    let (a, b) = (at(), at());
+    let put = random.text();
+    match random.under(4) {
+        0 => String::from(&text[..a]),
+        1 => put,
+        2 => [&text[..a], &put, &text[a..]].concat(),
+        _ => [&text[..a.min(b)], &put, &text[a.max(b)..]].concat(),
+    }
+}
+
+/// Every place a host reads is in the text, on a letter's edge.
+fn placed(vim: &mut Vim, windows: u64) {
+    let text = String::from(vim.text());
+    let on = |at: u64| text.is_char_boundary(usize::try_from(at).unwrap());
+    assert!(on(vim.view(10).cursor));
+    for window in 1..=windows {
+        assert!(on(vim.window_view(Rd(window)).unwrap().cursor));
+    }
+    for pos in vim.visual_anchor().into_iter().chain(vim.search_origin()) {
+        let line = text.split('\n').nth(pos.line).unwrap();
+        assert!(line.is_char_boundary(pos.column), "{pos:?} of {line:?}");
+    }
+}
+
+/// Keys, with the text changed from outside in what they leave open.
+fn interrupted(random: &mut Random, windows: u64) {
+    let text = random.text() + &random.text();
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, text.as_bytes(), 10, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    for window in 2..=windows {
+        vim.copy_window(Rd(1), Rd(window)).unwrap();
+    }
+    let mut host = Host::with(vim, &text);
+    for _ in 0..15 {
+        let group: Vec<_> = random.of(OPEN).split(' ').collect();
+        let word = [random.of(&group), random.keys(1)[0]][random.under(2)];
+        let text = another(random, host.vim.text());
+        // Between two keys of a macro too.
+        host.between = (random.under(2) == 0).then(|| text.clone());
+        keys(word).unwrap().into_iter().for_each(|key| host.typed(key));
+        placed(&mut host.vim, windows);
+        if host.between.take().is_some() {
+            host.changed(&text);
+        }
+        placed(&mut host.vim, windows);
+        for word in random.keys(2) {
+            keys(word).unwrap().into_iter().for_each(|key| host.typed(key));
+            placed(&mut host.vim, windows);
+        }
+        // An insert that is open stays in its window.
+        let to = Rd(1 + random.under(3) as u64 % windows);
+        let _: Result<(), _> = host.vim.activate_window(to);
+    }
+}
+
+#[test]
+fn a_change_from_outside_ends_no_engine() {
+    for seed in 0..1_000 {
+        let windows = 1 + 2 * (seed % 2);
+        let mut random = Random::new(seed);
+        let ran = std::panic::catch_unwind(move || {
+            interrupted(&mut random, windows);
+        });
+        assert!(ran.is_ok(), "seed {seed}");
+    }
+}

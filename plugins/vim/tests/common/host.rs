@@ -17,6 +17,9 @@ pub struct Host {
     steps: Vec<String>,
     at: usize,
     queue: VecDeque<Input>,
+    /// What another Client makes of the text before the next key that
+    /// waits in the queue.
+    pub between: Option<String>,
 }
 
 impl Host {
@@ -28,7 +31,8 @@ impl Host {
     pub fn with(vim: Vim, text: &str) -> Self {
         let text = text.to_string();
         let steps = vec![text.clone()];
-        Self { vim, text, steps, at: 0, queue: VecDeque::new() }
+        let queue = VecDeque::new();
+        Self { vim, text, steps, at: 0, queue, between: None }
     }
 
     /// How many changes an undo can take back.
@@ -57,6 +61,11 @@ impl Host {
             self.vim.cancel();
         }
         self.shown();
+        if !self.queue.is_empty()
+            && let Some(text) = self.between.take()
+        {
+            self.changed(&text);
+        }
     }
 
     /// `inputs` before everything that waits.
@@ -173,6 +182,15 @@ impl Host {
             })
             .collect();
         self.vim.told(|vim| vim.matched(want.epoch, &found, Filled::Whole))
+    }
+
+    /// Another Client made `text` of the text.
+    pub fn changed(&mut self, text: &str) {
+        self.text = text.into();
+        self.steps = vec![text.into()];
+        self.at = 0;
+        self.vim.loaded(text.as_bytes());
+        self.vim.changed_elsewhere();
     }
 
     fn walked(&mut self, to: usize) {

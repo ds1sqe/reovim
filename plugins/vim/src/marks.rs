@@ -14,7 +14,7 @@ use reovim_kernel_interface::Rd;
 
 use crate::edits::{Lines, Moves};
 use crate::jumps::Jump;
-use crate::{Edit, counted};
+use crate::{BufferState, Edit, Mode, Vim, counted};
 
 /// A line and a column, both from 0, the column in bytes.
 ///
@@ -330,6 +330,94 @@ impl Marks {
         next.extend(tail.map(|s| s - len + edit.text.len()));
         self.starts = next;
         self.length = self.length - len + edit.text.len();
+    }
+}
+
+/// The places in the text that the window in front keeps as bytes, as
+/// lines and columns while the text changes. A command that changes it
+/// places the cursor and where typing began itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    cursor: Pos,
+    /// Where the insert under way began.
+    began: Option<Pos>,
+    anchor: Pos,
+    /// Where a `/` or `?` line was opened from a selection.
+    origin: Option<Pos>,
+}
+
+impl Marks {
+    /// The byte `at` as a place, before the edit `moved` is told of.
+    pub(crate) fn place(&self, at: usize) -> Pos {
+        let line = line_of(&self.starts, at);
+        Pos { line, column: at - self.starts[line] }
+    }
+
+    /// The byte of `text` for `pos`: always one the cursor may take, on a
+    /// char boundary.
+    fn byte(&self, pos: Pos, text: &str) -> usize {
+        let ended = usize::from(text.ends_with('\n'));
+        let line = pos.line.min(self.starts.len().saturating_sub(1 + ended));
+        let (start, end) = self.span(line);
+        text.floor_char_boundary(start.saturating_add(pos.column).min(end))
+    }
+}
+
+impl Vim {
+    pub(crate) fn held_places(&self) -> Held {
+        let place = |at| self.buffer_state.marks.place(at);
+        let selected = matches!(self.prompt.before, Mode::Visual(_));
+        let preview = self.preview.filter(|_| selected);
+        Held {
+            cursor: place(self.window.cursor),
+            began: self.typing.start,
+            anchor: place(self.window.anchor),
+            origin: preview.map(|preview| place(preview.cursor)),
+        }
+    }
+
+    /// Everything a person left in this text, in every window, moved.
+    pub(crate) fn move_places(&mut self, moves: &Moves<'_>, held: &mut Held) {
+        self.move_windows(moves);
+        let marks = &self.buffer_state.marks;
+        let place = |pos| marks.window_position(pos, moves);
+        held.cursor = place(held.cursor);
+        held.began = held.began.map(place);
+        self.window.visual_origin = place(self.window.visual_origin);
+        held.anchor = place(held.anchor);
+        held.origin = held.origin.map(place);
+        self.buffer_state.marks.moved(
+            moves,
+            &mut self.files,
+            &mut self.window.jumps.list,
+            self.window.source,
+            &mut self.global.lines,
+        );
+    }
+
+    /// `held` as bytes of the text as it is now.
+    pub(crate) fn put_held(&mut self, held: &Held) {
+        let BufferState { marks, text, .. } = &self.buffer_state;
+        self.window.anchor = marks.byte(held.anchor, text);
+        if let Some(preview) = &mut self.preview {
+            let origin = held.origin.map(|pos| marks.byte(pos, text));
+            preview.cursor = origin.unwrap_or(preview.cursor);
+            preview.at = None;
+        }
+    }
+
+    /// The text came from elsewhere: the cursor stays at its byte in Normal
+    /// mode, but goes with the text, as the other end of a selection does,
+    /// where a mode is open. The rows of a block insert may be others now,
+    /// so what is typed is put in none of them.
+    pub(crate) fn changed_outside(&mut self, held: &Held) {
+        self.window.block = None;
+        self.typing.start = held.began;
+        self.window.cursor = if self.mode == Mode::Normal {
+            self.window.cursor.min(self.bound())
+        } else {
+            self.byte_at(held.cursor)
+        };
     }
 }
 

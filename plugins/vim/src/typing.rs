@@ -21,7 +21,7 @@ const LITERAL: char = '\u{16}';
 pub struct Typing {
     /// Where it began, or went on after a move left of that. Ctrl-W and
     /// Ctrl-U stop there once.
-    start: Option<Pos>,
+    pub start: Option<Pos>,
     /// Ctrl-W or Ctrl-U was typed, and no move changes `start` again.
     fixed: bool,
     stage: Stage,

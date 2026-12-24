@@ -950,9 +950,10 @@ impl Vim {
     /// and folds move past `edits`, which the text already holds.
     /// `loaded`'s own synthetic edit goes through it too, and stops
     /// there: a reload is not a change, and sets no `[`, `]` or `.`.
-    fn marked(&mut self, edits: &[Edit]) {
+    fn marked(&mut self, edits: &[Edit]) -> marks::Held {
+        let mut held = self.held_places();
         if edits.is_empty() {
-            return;
+            return held;
         }
         // The one door positions move through is the one door the
         // list is dropped at: it is never patched, and the fill
@@ -984,37 +985,31 @@ impl Vim {
         if self.is_paged() {
             // Fixed-row replacements preserve retained global byte anchors.
             self.buffer_state.marks.index(&self.buffer_state.text);
-            return;
+            return held;
         }
         let moved = if let Some(lines) = self.lines_moved(edits) {
             let lines_of = self.buffer_state.marks.lines();
             let each = |edit| folds::Moved::new(edit, lines_of);
             let moved = edits.iter().map(each).collect();
-            self.move_places(&Moves::Lines(lines));
+            self.move_places(&Moves::Lines(lines), &mut held);
             moved
         } else {
-            edits.iter().map(|edit| self.passed(edit)).collect()
+            edits.iter().map(|edit| self.passed(edit, &mut held)).collect()
         };
+        self.put_held(&held);
         self.move_folds(&folds::Carried::new(moved));
+        held
     }
 
     /// The marks and jumps moved past `edit`; the folds wait for the last.
-    fn passed<'a>(&mut self, edit: &'a Edit) -> folds::Moved<'a> {
+    fn passed<'a>(
+        &mut self,
+        edit: &'a Edit,
+        held: &mut marks::Held,
+    ) -> folds::Moved<'a> {
         let moved = folds::Moved::new(edit, self.buffer_state.marks.lines());
-        self.move_places(&Moves::One(edit));
+        self.move_places(&Moves::One(edit), held);
         moved
-    }
-
-    /// The marks and jumps of every window, moved.
-    fn move_places(&mut self, moves: &Moves<'_>) {
-        self.move_windows(moves);
-        self.buffer_state.marks.moved(
-            moves,
-            &mut self.files,
-            &mut self.window.jumps.list,
-            self.window.source,
-            &mut self.global.lines,
-        );
     }
 
     /// The last real char before byte `end` of the text now held, a
@@ -1745,13 +1740,13 @@ impl Vim {
             .is_some_and(|change| change.in_place);
         *self.buffer_state.text = text.into_owned();
         self.replacing.changed(at);
-        self.marked(core::slice::from_ref(&synthetic));
+        let held = self.marked(core::slice::from_ref(&synthetic));
         if let Some(redo) = walking {
             let end = bottom + usize::from(!whole);
             self.undone_cursor((top, bottom, end), redo, lines);
         } else {
             self.buffer_state.undone.at = None;
-            self.window.cursor = self.window.cursor.min(self.bound());
+            self.changed_outside(&held);
         }
         self.resettled();
         Some(synthetic)
