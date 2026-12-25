@@ -537,9 +537,11 @@ fn result(receipt: &Completion) -> Result<&[u8], Error> {
 
 impl Draft {
     pub(super) fn flush_status(&self) -> draft::Status {
+        // Nothing behind a refused batch is sent any more.
+        let more = !self.queued.is_empty() && self.stale.is_none();
         let pending = self.command.is_some()
             || self.freeze == Freeze::Waiting
-            || !self.queued.is_empty()
+            || more
             || self.flush.as_ref().is_some_and(|f| f.pending());
         let uncertain = self.flush.as_ref().is_some_and(|f| f.uncertain())
             || self.command.as_ref().is_some_and(|c| c.uncertain());
@@ -955,8 +957,11 @@ fn record(
     if let Err(error) = outcome {
         draft.mark_conflict(error == Error::Stale);
         draft.flush_error = Some(error);
-        if error == Error::Cancelled {
-            draft.freeze = Freeze::Paused;
+        match error {
+            Error::Cancelled => draft.freeze = Freeze::Paused,
+            // No room will come: nothing more is sent.
+            Error::Stale => draft.freeze = Freeze::Idle,
+            _ => {}
         }
         flush.stage = if flush.part == Part::Send && flush.uncertain() {
             Stage::Uncertain

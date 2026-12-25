@@ -996,5 +996,8 @@ fn a_window_behind_saves_nothing_while_another_save_waits() {
 #[path = "forced_tests.rs"]
 mod forced;
 
+#[path = "own_tests.rs"]
+mod own;
+
 #[path = "upstream_tests.rs"]
 mod upstream;
