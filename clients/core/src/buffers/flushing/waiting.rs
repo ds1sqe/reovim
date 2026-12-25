@@ -3,8 +3,8 @@
 use reovim_kernel_interface::{Calls, Error, Handle, Hash, Kind, Rd};
 
 use super::{
-    Buffers, Completion, Delivery, Draft, Freeze, Host, Node, Stage, State,
-    decode, freeze_as, pollable, predicted, result, seen, text,
+    Buffers, Completion, Delivery, Draft, Freeze, Host, Node, Part, Stage,
+    State, decode, freeze_as, pollable, predicted, result, seen, text,
 };
 
 impl Draft {
@@ -121,8 +121,10 @@ impl Buffers {
         made: Option<u64>,
     ) -> Result<(), Error> {
         if self.on(rd, |draft| draft.readback)? {
-            self.canonical(ctx, rd)?;
-            return self.on(rd, Draft::stored_refused);
+            return match self.canonical(ctx, rd) {
+                Err(Error::Busy) => self.reads_back_later(ctx, rd, made),
+                read => read.and_then(|()| self.on(rd, Draft::stored_refused)),
+            };
         }
         self.on(rd, |draft| {
             draft.tree = Some(predicted::landed(draft.tree()?, made)?);
@@ -130,6 +132,24 @@ impl Buffers {
             draft.working = None;
             draft.stored_refused();
             Ok(())
+        })?
+    }
+
+    /// The server has the edits, as the revision `made`, and fell silent
+    /// before it told what it wrote anew: later turns ask for that.
+    fn reads_back_later(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        made: Option<u64>,
+    ) -> Result<(), Error> {
+        self.freeze_batch(ctx, rd)?;
+        self.on(rd, |draft| {
+            let flush = draft.flush.as_mut().ok_or(Error::Invalid)?;
+            flush.numbered(made.unwrap_or_else(|| flush.step_head()))?;
+            flush.resolved = true;
+            flush.part = Part::Corrections;
+            draft.sent(Stage::Submit, None)
         })?
     }
 

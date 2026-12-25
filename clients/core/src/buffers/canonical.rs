@@ -6,7 +6,7 @@ use core::ops::Range;
 use reovim_kernel_interface::Error;
 use reovim_text_api::{history, pages, readback, text};
 
-use super::{Box, Buffers, Calls, Conflict, Draft, Rc, Rd};
+use super::{Box, Buffers, Calls, Draft, Rc, Rd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Geometry {
@@ -215,9 +215,10 @@ impl Buffers {
         ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<(), Error> {
-        let changed = self.corrections(ctx, rd).inspect_err(|_| {
-            let _ =
-                self.on(rd, |draft| draft.stale = Some(Conflict::Concurrent));
+        let changed = self.corrections(ctx, rd).inspect_err(|error| {
+            // No answer says nothing of the edits of others.
+            let theirs = *error != Error::Busy;
+            let _ = self.on(rd, |draft| draft.mark_conflict(theirs));
         })?;
         if changed {
             ctx.changed(rd, reovim_kernel_interface::Kind::Modify)?;
