@@ -4,11 +4,12 @@ mod common;
 
 use std::rc::Rc;
 
-use common::{cat, completed, one};
+use common::{cat, completed, one, restless};
 use reovim_client::Host;
 use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened};
+use reovim_sdk::{decode, ops};
 
 const TEXT: &str = "one\ntwo\nthree\n";
 const W12: &str =
@@ -60,6 +61,15 @@ impl Side {
     fn paint(&mut self, run: bool) {
         let last = reovim_rig::status(&mut self.tui);
         self.editor.frame_painted(&last, run);
+    }
+
+    /// The text on the server.
+    fn shared(&self) -> String {
+        let ctx = self.host.own();
+        let draft = self.tui.over().unwrap();
+        let over = ops::lookup(&ctx, draft, "over").unwrap();
+        let over = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
+        String::from_utf8(ops::bytes(&ctx, over).unwrap()).unwrap()
     }
 
     fn shows(&self) -> (String, String) {
@@ -611,4 +621,56 @@ fn some_lines_of_a_kept_edit_over_the_file_say_so_too() {
     assert_eq!(rig.disk("f"), b"one\nM\n");
     mine.go("u");
     assert_eq!(mine.editor.text(), PEER);
+}
+
+#[test]
+fn a_window_that_follows_a_peer_without_rest_shows_the_end_of_it() {
+    for lines in [1, 20_000] {
+        let rig = Rig::new("upstream-restless");
+        rig.file("f", TEXT.repeat(lines).as_bytes());
+        let mut mine = Side::open(&rig);
+        mine.go(":set upstream=follow<CR>l");
+        let edits = restless(&rig, 0);
+        Side::open(&rig).go("Onew<Esc>");
+        edits.set(true);
+        mine.rest();
+        edits.set(false);
+        mine.rest();
+        let shared = mine.shared();
+        assert!(shared.find("new") > Some(2), "the peer went on");
+        assert_eq!(mine.editor.text(), shared, "{lines}");
+        mine.go("Go;<Esc>:w<CR>");
+        assert_eq!(rig.disk("f"), format!("{shared};\n").as_bytes());
+    }
+}
+
+/// The pieces of the text shown are of several revisions, so nobody wrote
+/// it. It goes to no file, and a reload brings one that somebody did.
+#[test]
+fn a_text_read_beside_a_peer_without_rest_is_not_written() {
+    let rig = Rig::new("upstream-torn");
+    let text = TEXT.repeat(20_000);
+    rig.file("f", text.as_bytes());
+    let edits = restless(&rig, 0);
+    edits.set(true);
+    let mut mine = Side::open(&rig);
+    edits.set(false);
+    let stale = "Cannot overwrite from a stale view";
+    for (write, says) in [
+        (":w copy<CR>", "W12"),
+        (":1,2w copy<CR>", "W12"),
+        (":1,2w!<CR>", "W12"),
+        (":w!<CR>", stale),
+        ("x:w!<CR>", stale),
+    ] {
+        mine.go(write);
+        let said = mine.editor.message();
+        assert!(said.starts_with(says), "{write}: {said}");
+        assert!(!rig.dir().join("copy").exists(), "{write}");
+        assert_eq!(rig.disk("f"), text.as_bytes(), "{write}");
+    }
+    mine.go(":e!<CR>");
+    assert_eq!(mine.editor.text(), mine.shared());
+    mine.go(":w copy<CR>");
+    assert_eq!(rig.disk("copy"), mine.shared().as_bytes());
 }

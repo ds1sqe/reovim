@@ -2,17 +2,21 @@
 //! this on its own and uses what it needs.
 #![allow(dead_code)]
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use reovim_client::Host;
 use reovim_client::dev::Table;
 use reovim_client_api::keyboard::Press;
 use reovim_client_api::{NONE, origin, resolver::Input};
+use reovim_kernel_interface::{Op, Rd, Rights};
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{Edit, Effect, Fed, Key, Vim, edited, keyed};
 use reovim_plugin_vim_host::Editor;
+use reovim_rig::Rig;
 use reovim_sdk::walk::ROOT;
-use reovim_sdk::{cell, ops};
+use reovim_sdk::{cell, decode, encode, ops};
+use reovim_text_api::{bytes, pages};
 
 /// The press this test stands for `n`: a clock of its own counting
 /// up, and the rig's own source, which is no Client of a keyboard.
@@ -266,4 +270,39 @@ pub fn call(host: &Host, name: &str) {
     ]);
     let input = dynamic::encode(&method.input, &input).unwrap();
     ops::call(&ctx, command, hash, &method, input).unwrap();
+}
+
+/// Another Client over the file `f`, who edits it right after each answer
+/// that a Client got about its text, while the cell is set. An edit puts a
+/// new byte over the first `len`.
+pub fn restless(rig: &Rig, len: u64) -> Rc<Cell<bool>> {
+    let mut peer = rig.client();
+    let source = peer.resolve("/module/fs/root/f").unwrap();
+    let opener = peer.resolve("/module/text/open").unwrap();
+    let out = peer.call_by_name(opener, "open", encode(&source)).unwrap();
+    let over: Rd = decode(&out).unwrap();
+    let h = peer.open(over, Rights::READ.union(Rights::WRITE)).unwrap();
+    let (peer, on) = (RefCell::new((peer, 0_u8)), Rc::new(Cell::new(false)));
+    let edits = on.clone();
+    rig.observe(move |op| {
+        let text = match op {
+            Op::Read { .. } => true,
+            Op::Call { api, .. } => {
+                [bytes::hash(), pages::hash()].contains(api)
+            }
+            _ => false,
+        };
+        // The requests of this Client come through here as well.
+        let Ok(mut peer) = peer.try_borrow_mut() else { return };
+        if !text || !edits.get() {
+            return;
+        }
+        let (client, made) = &mut *peer;
+        *made = (*made + 1) % 26;
+        let edit = bytes::Edit { at: 0, len, bytes: vec![b'A' + *made] };
+        let mut call = bytes::Call(client.tree(), h);
+        let expected = call.snapshot().unwrap().revision;
+        call.replace(bytes::Replace { expected, edits: vec![edit] }).unwrap();
+    });
+    on
 }

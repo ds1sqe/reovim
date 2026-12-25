@@ -145,6 +145,9 @@ fn candidate(
     conflict: Option<Conflict>,
 ) -> Result<Option<(Rd, Rd, u64)>, Error> {
     let Some(conflict) = conflict else { return Ok(None) };
+    if conflict == Conflict::Torn {
+        return Err(Error::Unsupported);
+    }
     match replacement(draft) {
         // Nothing typed here is at stake: the reload is all there is to say.
         Err(Error::Unsupported | Error::Invalid | Error::NoSpace)

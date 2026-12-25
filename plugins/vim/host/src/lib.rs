@@ -2319,6 +2319,9 @@ impl Editor {
         bang: bool,
         text: Vec<u8>,
     ) -> Result<(), Error> {
+        if self.tells_torn(ctx)? {
+            return Ok(());
+        }
         let Some(dest) = self.admitted(ctx, self.stay()?.draft, path, bang)
         else {
             return Ok(());
@@ -2343,6 +2346,9 @@ impl Editor {
         bang: bool,
         text: Vec<u8>,
     ) -> Result<(), Error> {
+        if self.tells_torn(ctx)? {
+            return Ok(());
+        }
         let source = self.vim.borrow().source();
         if !bang && source.is_some() {
             self.fails(E140);

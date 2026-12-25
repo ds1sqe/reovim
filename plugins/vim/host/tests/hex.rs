@@ -4,6 +4,8 @@ mod common;
 mod outside;
 #[path = "hex/quit.rs"]
 mod quit;
+#[path = "hex/restless.rs"]
+mod restless;
 
 use std::rc::Rc;
 

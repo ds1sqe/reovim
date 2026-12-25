@@ -53,6 +53,7 @@ mod ownership;
 mod paging;
 mod pending;
 mod predicted;
+mod reading;
 mod refreshes;
 mod refused;
 mod saves;
@@ -82,7 +83,6 @@ use crate::Host;
 use crate::client::ROOT;
 use flushing::{Credit, Flush, Freeze, Working};
 use history_turn::Command;
-use paging::presentation;
 use syntax::{Syntax, geometry};
 
 /// This Driver's number in the `dev` Module.
@@ -104,7 +104,17 @@ const NODE: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
 enum Conflict {
     Concurrent,
     Behind,
+    /// Behind, and read in pieces that may be of several revisions: a text
+    /// that nobody wrote, and that no save may store.
+    Torn,
     External,
+}
+
+impl Conflict {
+    /// Whether the shared text went on, not the file below it.
+    const fn elsewhere(self) -> bool {
+        !matches!(self, Self::External)
+    }
 }
 
 /// Whose text an unsaved head was when a draft read it. Another Client's
@@ -421,17 +431,23 @@ impl Buffers {
         let info = ops::info(ctx, over)?;
         let byte_source = info.apis.contains(&bytes::hash())
             && !info.apis.contains(&text::hash());
-        let paging = paging::admit(ctx, h, &info.apis)?;
-        let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
         let versioned = info.apis.contains(&history::hash());
         let readback = info.apis.contains(&readback::hash());
         let raw = info.apis.contains(&reovim_text_api::bytes::hash());
         let edits = seen::api(&info.apis);
-        if readback {
-            core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
-        }
-        let (tree, anchor) = refreshes::anchored(ctx, versioned, over, h)?;
+        // The anchor is opened first: a head read before it could have
+        // moved on.
+        let anchor =
+            versioned.then(|| refreshes::anchor(ctx, over)).transpose()?;
         let failed = |_: &Error| ops::shut(ctx, anchor.as_slice());
+        let source_text =
+            reading::Source { h, sized: byte_source, versioned, raw };
+        let reading::Taken { bytes, paging, tree, behind } = source_text
+            .taken(ctx, || paging::admit(ctx, h, &info.apis))
+            .inspect_err(failed)?;
+        if readback && core::str::from_utf8(&bytes).is_err() {
+            return Err(Error::Invalid).inspect_err(failed);
+        }
         let name = {
             let mut s = self.state.borrow_mut();
             s.made += 1;
@@ -466,7 +482,7 @@ impl Buffers {
             tree_copies: core::cell::Cell::new(0),
             pending: Vec::new(),
             working: None,
-            stale: None,
+            stale: behind,
             automatic_eol: None,
             readback,
             raw,
@@ -725,24 +741,27 @@ impl Buffers {
 
     fn read_whole(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         rd: Rd,
         h: Handle,
     ) -> Result<(), Error> {
-        let (byte_source, page) = self.on(rd, |draft| {
-            (draft.byte_source, draft.paging.as_ref().map(|page| page.first))
+        let (source, page) = self.on(rd, |draft| {
+            let source = reading::Source {
+                h,
+                sized: draft.byte_source,
+                versioned: draft.tree.is_some(),
+                raw: draft.raw,
+            };
+            (source, draft.paging.as_ref().map(|page| page.first))
         })?;
-        let paging = paging::reload(ctx, h, page)?;
-        let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
-        let versioned = self.on(rd, |draft| draft.tree.is_some())?;
-        let tree =
-            versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
+        let reading::Taken { bytes, paging, tree, behind } =
+            source.taken(ctx, || paging::reload(ctx, h, page))?;
         self.on(rd, |draft| {
             draft.refreshed(bytes, paging)?;
             draft.replace_tree(tree);
             draft.pending.clear();
             draft.working = None;
-            draft.stale = None;
+            draft.stale = behind;
             draft.flush_notice = None;
             Ok(())
         })??;

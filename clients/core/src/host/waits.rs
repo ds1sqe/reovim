@@ -1,7 +1,11 @@
 //! How long an ask waits for a server that says nothing.
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::cell::OnceCell;
+
+use reovim_kernel_interface::{Hash, Method};
+use reovim_text_api::{bytes, history, pages};
 
 use super::{
     Answer, Cell, Client, Completion, Error, Fault, Handle, Host, Op, Out,
@@ -312,13 +316,26 @@ impl Host {
             Op::Call { h, api, method, .. } => {
                 let state = self.state.borrow();
                 let held = state.openers.get(h).map(|(_, rights)| *rights);
-                let methods = state.decls.get(api).map(|decl| &decl.methods);
-                let needs = methods
-                    .and_then(|all| all.iter().find(|m| m.number == *method))
+                let needs = state
+                    .decls
+                    .get(api)
+                    .map_or_else(|| of_text(*api), |decl| decl.methods.clone())
+                    .into_iter()
+                    .find(|known| known.number == *method)
                     .map(|known| known.right);
                 [held, needs].contains(&Some(Rights::READ))
             }
             _ => false,
         }
     }
+}
+
+/// The methods by which a draft reads the server's text. No declaration of
+/// them is held here, and the draft's own handle may write as well.
+fn of_text(api: Hash) -> Vec<Method> {
+    [bytes::decl, pages::decl, history::decl]
+        .into_iter()
+        .map(|decl| decl())
+        .find(|decl| decl.hash() == api)
+        .map_or_else(Vec::new, |decl| decl.methods)
 }

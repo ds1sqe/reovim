@@ -1,0 +1,188 @@
+//! A text and the head of its history, read as the pair they are.
+//!
+//! An edit is made in the text shown and sent with the head of the draft.
+//! A text of one revision under the head of another would have the Server
+//! take that edit at a wrong place.
+
+use alloc::vec::Vec;
+use reovim_kernel_interface::{Calls, Error, Handle};
+use reovim_sdk::ops;
+use reovim_text_api::{bytes, history};
+
+use super::Conflict;
+use super::paging::{Paging, presentation};
+
+/// How often a read is started again as another Client edited meanwhile.
+const TRIES: usize = 8;
+/// How much text those starts may cost together: 64 requests, which is
+/// eight seconds over a link that takes 60 ms each way. A person who gets
+/// a text of several revisions instead gives up what is typed in it.
+const SPOILT: usize = 4 << 20;
+/// The most that one request reads, and that no edit can come between.
+const PIECE: u32 = 65_536;
+
+/// What a draft reads from, and what the Buffer there offers.
+#[derive(Clone, Copy)]
+pub struct Source {
+    pub h: Handle,
+    /// Whether only the size of its bytes is shown.
+    pub sized: bool,
+    pub versioned: bool,
+    /// Whether a read can name the revision it wants.
+    pub raw: bool,
+}
+
+pub struct Taken {
+    pub bytes: Vec<u8>,
+    pub paging: Option<Paging>,
+    pub tree: Option<history::Tree>,
+    /// The text may not be that of the head: no edit goes down from it.
+    pub behind: Option<Conflict>,
+}
+
+impl Source {
+    /// The text and its history. `page` reads the page to show, if any.
+    /// Another Client who never rests leaves a text that is behind. It is
+    /// shown all the same: the next event of the Buffer or a reload brings
+    /// a newer one.
+    pub fn taken(
+        self,
+        ctx: &dyn Calls,
+        page: impl Fn() -> Result<Option<Paging>, Error>,
+    ) -> Result<Taken, Error> {
+        let (mut tries, mut spoilt) = (0, 0);
+        let mut taken = Err(Error::Stale);
+        while tries < TRIES && matches!(taken, Err(Error::Stale)) {
+            taken = self.once(ctx, &page, &mut spoilt);
+            tries += 1;
+        }
+        if !matches!(taken, Err(Error::Stale)) {
+            return taken;
+        }
+        let (tree, paging) = (self.tree(ctx)?, page()?);
+        let bytes = self.loose(ctx, paging.as_ref())?;
+        let behind = tree.is_some().then(|| conflict(&bytes));
+        Ok(Taken { bytes, paging, tree, behind })
+    }
+
+    fn once(
+        self,
+        ctx: &dyn Calls,
+        page: &impl Fn() -> Result<Option<Paging>, Error>,
+        spoilt: &mut usize,
+    ) -> Result<Taken, Error> {
+        let (tree, paging) = (self.tree(ctx)?, page()?);
+        let head = tree.as_ref().map(|tree| tree.head);
+        let (bytes, behind) = self.read(ctx, paging.as_ref(), head, spoilt)?;
+        Ok(Taken { bytes, paging, tree, behind })
+    }
+
+    const fn plain(self, page: Option<&Paging>) -> bool {
+        self.raw && !self.sized && page.is_none()
+    }
+
+    fn tree(self, mut ctx: &dyn Calls) -> Result<Option<history::Tree>, Error> {
+        self.versioned
+            .then(|| history::Call(&mut ctx, self.h).tree())
+            .transpose()
+    }
+
+    /// The text at `head`, or `Stale` where the Buffer went on.
+    fn read(
+        self,
+        mut ctx: &dyn Calls,
+        page: Option<&Paging>,
+        head: Option<u64>,
+        spoilt: &mut usize,
+    ) -> Result<(Vec<u8>, Option<Conflict>), Error> {
+        if let Some(head) = head.filter(|_| self.plain(page)) {
+            return self.pieces(ctx, head, spoilt);
+        }
+        let bytes = presentation(ctx, self.h, self.sized, page)?;
+        if let Some(head) = head
+            && history::Call(&mut ctx, self.h).current()?.head != head
+        {
+            return Err(Error::Stale);
+        }
+        Ok((bytes, None))
+    }
+
+    /// The Server refuses each piece that is not of the revision `head`.
+    fn pieces(
+        self,
+        mut ctx: &dyn Calls,
+        head: u64,
+        spoilt: &mut usize,
+    ) -> Result<(Vec<u8>, Option<Conflict>), Error> {
+        let shape = bytes::Call(&mut ctx, self.h).snapshot()?;
+        if shape.revision != head {
+            return Err(Error::Stale);
+        }
+        let mut text = Vec::new();
+        let read = self.filled(ctx, &shape, &mut text);
+        if read != Err(Error::Stale) {
+            return read.map(|()| (text, None));
+        }
+        *spoilt += text.len();
+        if *spoilt <= SPOILT {
+            return Err(Error::Stale);
+        }
+        // To start again would take too long: the rest is read as it is
+        // now.
+        self.rest(ctx, &mut text)?;
+        Ok((text, Some(Conflict::Torn)))
+    }
+
+    fn filled(
+        self,
+        mut ctx: &dyn Calls,
+        shape: &bytes::Snapshot,
+        text: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        while (text.len() as u64) < shape.length {
+            let at = text.len() as u64;
+            let len = u32::try_from(shape.length - at).unwrap_or(PIECE);
+            let (expected, len) = (shape.revision, len.min(PIECE));
+            let piece = bytes::Call(&mut ctx, self.h).read(bytes::Read {
+                expected,
+                at,
+                len,
+            })?;
+            (!piece.is_empty()).then_some(()).ok_or(Error::Invalid)?;
+            text.extend(piece);
+        }
+        Ok(())
+    }
+
+    /// The text as it comes, of no revision in particular. A page is still
+    /// refused: whoever shows it reads more of the same revision.
+    fn loose(
+        self,
+        ctx: &dyn Calls,
+        page: Option<&Paging>,
+    ) -> Result<Vec<u8>, Error> {
+        if !self.plain(page) {
+            return presentation(ctx, self.h, self.sized, page);
+        }
+        let mut text = Vec::new();
+        self.rest(ctx, &mut text)?;
+        Ok(text)
+    }
+
+    /// What follows `text`. A short piece is the last: to wait for an empty
+    /// one would never end beside a text that grows at each request.
+    fn rest(self, ctx: &dyn Calls, text: &mut Vec<u8>) -> Result<(), Error> {
+        let mut last = false;
+        while !last {
+            let piece = ops::read(ctx, self.h, text.len() as u64, PIECE)?;
+            last = piece.len() < PIECE as usize;
+            text.extend(piece);
+        }
+        Ok(())
+    }
+}
+
+/// One request reads a text as it was at one time, more of them may not.
+const fn conflict(bytes: &[u8]) -> Conflict {
+    if bytes.len() < PIECE as usize { Conflict::Behind } else { Conflict::Torn }
+}

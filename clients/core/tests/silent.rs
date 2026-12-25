@@ -10,6 +10,7 @@ use reovim_kernel_interface::{
     Error, Handle, Hash, Kind, Op, Out, Rd, Reply, Rights, Token,
 };
 use reovim_sdk::{cell, ops};
+use reovim_text_api::{bytes, history, pages};
 
 const MILLI: u64 = 1_000_000;
 const SYS: Rd = Rd(3);
@@ -348,6 +349,35 @@ fn a_change_a_silent_server_got_is_given_up_and_not_called_busy() {
     server.silent.set(false);
     turns(&host);
     assert_eq!(server.calls.get(), 1);
+}
+
+/// An undo goes on to read in later turns then. The handle of a draft may
+/// also write, so only the method tells.
+#[test]
+fn a_read_of_a_text_may_be_asked_again_and_a_change_of_it_not() {
+    let asked = |api, method| {
+        let (host, server) = editor();
+        let h = host.own().open(SYS, Rights::READ | Rights::WRITE).unwrap();
+        server.silent.set(true);
+        let call = Op::Call { h, api, method, input: vec![] };
+        host.own().submit(call)
+    };
+    for (api, method) in [
+        (bytes::hash(), 0),
+        (bytes::hash(), 1),
+        (pages::hash(), 0),
+        (history::hash(), 0),
+        (history::hash(), 4),
+    ] {
+        let lost = asked(api, method);
+        assert_eq!(lost, Reply::Ready(Err(Error::Busy)), "{api:?} {method}");
+    }
+    let changes =
+        [(bytes::hash(), 2), (history::hash(), 1), (history::hash(), 2)];
+    for (api, method) in changes {
+        let lost = asked(api, method);
+        assert_eq!(lost, Reply::Ready(Err(Error::Cancelled)), "{method}");
+    }
 }
 
 #[test]

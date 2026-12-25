@@ -109,7 +109,28 @@ fn source_image(
     Ok(Image::Source(source, snapshot, unstored.edits))
 }
 
+/// Whether the refused text behind `h` may be one that nobody wrote. It
+/// stands for the shared text no more than for a copy.
+fn torn(mut ctx: &dyn Calls, draft: Rd, h: Handle) -> Result<bool, Error> {
+    use reovim_client_api::outside;
+    if !ops::info(ctx, draft)?.apis.contains(&outside::hash()) {
+        return Ok(false);
+    }
+    let stands = outside::Call(&mut ctx, h).can_overwrite();
+    Ok(stands == Err(Error::Unsupported))
+}
+
 impl Editor {
+    /// Whether nothing of the text shown may be written, which the row says.
+    pub(crate) fn tells_torn(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        let torn = self.refused(ctx)? && torn(ctx, stay.draft, stay.h)?;
+        if torn {
+            self.warn_stale(ctx, None)?;
+        }
+        Ok(torn)
+    }
+
     pub(super) fn copy_draft(
         &self,
         mut ctx: &dyn Calls,
@@ -129,6 +150,9 @@ impl Editor {
             let pointer = ops::lookup(ctx, stay.draft, "over")?;
             let over = decode(&ops::bytes(ctx, pointer)?)?;
             return self.copy_source(ctx, name, dest, over);
+        }
+        if self.tells_torn(ctx)? {
+            return Ok(false);
         }
         let generation = draft::Call(&mut ctx, stay.h).generation()?;
         let mut bytes = ops::whole(ctx, stay.h)?;

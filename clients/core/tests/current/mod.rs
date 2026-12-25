@@ -5,6 +5,7 @@ use super::{Draft, Drafts, Rig, flush_status, history, history_of, settle};
 /// As many as the drafts let wait, `FROZEN_BATCHES`.
 pub const BATCHES: usize = 256;
 
+mod between;
 mod bound;
 mod numbers;
 mod older;

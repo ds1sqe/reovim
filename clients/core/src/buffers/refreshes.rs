@@ -193,26 +193,8 @@ pub(super) fn inherited(tree: &history::Tree) -> Option<Inherited> {
 /// While it is open the Server counts this Client among those who hold
 /// the Buffer, and keeps the unsaved head it was opened on. It goes with
 /// the link, so a Client that is gone holds nothing.
-fn anchor(ctx: &dyn Calls, over: Rd) -> Result<Handle, Error> {
+pub(super) fn anchor(ctx: &dyn Calls, over: Rd) -> Result<Handle, Error> {
     ctx.open(over, Rights::READ.union(Rights::LINK))
-}
-
-/// The history of a Buffer just opened, and its anchor. The anchor is
-/// opened first: a head read before it could have moved on.
-pub(super) fn anchored(
-    mut ctx: &dyn Calls,
-    versioned: bool,
-    over: Rd,
-    h: Handle,
-) -> Result<(Option<history::Tree>, Option<Handle>), Error> {
-    if !versioned {
-        return Ok((None, None));
-    }
-    let held = anchor(ctx, over)?;
-    let tree = history::Call(&mut ctx, h)
-        .tree()
-        .inspect_err(|_| ops::shut(ctx, &[held]))?;
-    Ok((Some(tree), Some(held)))
 }
 
 impl Draft {
@@ -681,9 +663,7 @@ fn abandonment(draft: &Draft) -> Result<Option<recovery::Restore>, Error> {
     let tree = draft.tree.as_ref().ok_or(Error::Denied)?;
     let target = inherited_head(draft).unwrap_or(tree.published);
     // A refused first flush left no edit of ours on the shared head.
-    if tree.head == target
-        && matches!(draft.stale, Some(Conflict::Concurrent | Conflict::Behind))
-    {
+    if tree.head == target && draft.stale.is_some_and(Conflict::elsewhere) {
         return Ok(None);
     }
     let guard = discard_guard(draft)?;
@@ -742,7 +722,7 @@ fn forced_policy(draft: &Draft) -> Result<Policy, Error> {
 }
 
 fn discard_guard(draft: &Draft) -> Result<recovery::Guard, Error> {
-    if matches!(draft.stale, Some(Conflict::Concurrent | Conflict::Behind)) {
+    if draft.stale.is_some_and(Conflict::elsewhere) {
         return Err(Error::Stale);
     }
     if draft.local_changes() || draft.command.is_some() {
