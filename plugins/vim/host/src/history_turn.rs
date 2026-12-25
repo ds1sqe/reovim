@@ -233,13 +233,13 @@ impl Editor {
     }
 
     /// Give up the wait for a page at a typed Ctrl-C.
-    pub(super) fn stop_page(&self) -> bool {
+    pub(super) fn stop_page(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let page = |wait: &mut History| wait.page.is_some();
         let stopped = self.history.borrow_mut().take_if(page).is_some();
         if stopped {
-            self.says("");
+            self.waits_no_more(ctx)?;
         }
-        stopped
+        Ok(stopped)
     }
 
     fn poll_history(&self, ctx: &dyn Calls) -> Result<bool, Error> {

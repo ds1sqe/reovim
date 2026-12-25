@@ -95,8 +95,15 @@ impl Editor {
         ctx: &dyn Calls,
         effect: Effect,
     ) -> Result<(), Error> {
-        let refused = self.vim.borrow_mut().lacked_command();
         self.performed(ctx, effect)?;
+        self.drop_behind_lacking(ctx)
+    }
+
+    pub(super) fn drop_behind_lacking(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        let refused = self.vim.borrow_mut().lacked_command();
         if refused { self.drop_typed(ctx) } else { Ok(()) }
     }
 

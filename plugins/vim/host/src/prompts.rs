@@ -166,7 +166,8 @@ impl Editor {
             ctx,
             reovim_plugin_vim::ex_parts(&command.line).1,
             result,
-        )
+        )?;
+        self.drop_behind_lacking(ctx)
     }
 
     pub(super) fn ensure_prompt(

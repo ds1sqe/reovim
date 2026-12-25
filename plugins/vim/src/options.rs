@@ -604,6 +604,7 @@ impl Vim {
     ) -> Result<String, String> {
         let spec = word.spec;
         if self.is_paged() && spec.name.starts_with("fold") {
+            self.held.lacking = true;
             return Err("Unsupported folds in a paged view".into());
         }
         let before = match (&spec.owner, spec.name, init) {

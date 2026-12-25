@@ -1816,7 +1816,7 @@ impl Vim {
 
     fn took(&mut self, input: Input) -> Option<Key> {
         let key = key_of(&input.press)?;
-        self.held.help = false;
+        (self.held.help, self.held.lacking) = (false, false);
         let past = input.released;
         // A `.`'s keys replay, a key a prefix let go among them: the
         // release says this key is not looked up again and nothing

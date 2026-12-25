@@ -60,12 +60,21 @@ fn nothing_behind_a_command_the_large_view_lacks_changes_it() {
             assert!(row.contains(lacks), "{search} {row}");
             assert!(!row.contains("[+]"), "{search} {row}");
         }
-        server.store(SILENT, Ordering::SeqCst);
-        typed(tui, "r5G<C-f>r4");
-        server.store(SPEAKS, Ordering::SeqCst);
-        turns(host, tui);
-        let row = tui.frame(80, 24).unwrap().status;
-        assert!(row.contains(lacks), "{row}");
+        for (digit, refused) in [
+            (1, "zf"),
+            (2, ":$<CR>"),
+            (3, ":%d<CR>"),
+            (4, ":set foldmethod=indent<CR>"),
+            (5, "<C-f>"),
+        ] {
+            server.store(SILENT, Ordering::SeqCst);
+            // The edit makes the move wait, and the rest behind it.
+            typed(tui, &format!("<Esc>ggr{digit}G{refused}lr4h"));
+            server.store(SPEAKS, Ordering::SeqCst);
+            turns(host, tui);
+            let row = tui.frame(80, 24).unwrap().status;
+            assert!(row.contains("in a paged view"), "{refused} {row}");
+        }
         // A refusal is about its own key, not about the next one.
         typed(tui, "<Esc><C-f><Esc>r4<Esc>:w<CR>");
         written(host, tui);

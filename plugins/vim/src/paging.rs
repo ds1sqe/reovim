@@ -333,7 +333,7 @@ impl Vim {
         if address && (command || edit || leave) {
             return None;
         }
-        Some(self.error("Unsupported whole-document command in a paged view"))
+        Some(self.lacks("Unsupported whole-document command in a paged view"))
     }
 
     pub(crate) fn paged_key(&mut self, key: Key) -> Option<Effect> {
@@ -353,7 +353,7 @@ impl Vim {
         }
         if self.pending.key == Some('z') {
             self.pending = Pending::default();
-            return Some(self.error("Unsupported folds in a paged view"));
+            return Some(self.lacks("Unsupported folds in a paged view"));
         }
         if key == Key::Char('Z')
             || self.pending.key == Some('Z') && key == Key::Char('Q')
@@ -393,17 +393,19 @@ impl Vim {
             return None;
         }
         self.pending = Pending::default();
-        Some(self.lacks_command())
+        Some(self.lacks("Unsupported command in a paged view"))
     }
 
     /// A search looks at the text in hand, which is a part of the file here.
     pub(crate) fn paged_search(&mut self) -> Option<Effect> {
-        self.is_paged().then(|| self.lacks_command())
+        self.is_paged()
+            .then(|| self.lacks("Unsupported command in a paged view"))
     }
 
-    fn lacks_command(&mut self) -> Effect {
+    /// Refuse what a paged view does not have, for the reason `why`.
+    fn lacks(&mut self, why: &str) -> Effect {
         self.held.lacking = true;
-        self.error("Unsupported command in a paged view")
+        self.error(why)
     }
 
     /// Whether a key was refused as a command that a paged view does not
