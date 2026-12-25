@@ -2017,7 +2017,7 @@ impl Editor {
             Effect::Search(want) => self.searching(ctx, want),
             Effect::Tree(want) => self.tree_read(ctx, &want),
             Effect::Rows(want) => self.row_read(ctx, &want),
-            Effect::Page(want) => self.page_read(ctx, &want),
+            Effect::Page(want) => self.page_move(ctx, want),
             Effect::WriteQuit { path, bang, only_changed } => {
                 self.write_quit(ctx, &path, bang, only_changed)
             }

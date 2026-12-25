@@ -134,6 +134,9 @@ impl Editor {
         if self.leaving.take().is_some() {
             return self.stop_leaving(ctx, cut);
         }
+        if self.stop_page() {
+            return self.drop_wait(ctx, cut);
+        }
         if !self.save_awaited() {
             return Ok(());
         }

@@ -1,4 +1,7 @@
-//! One History continuation owns later input until result collection.
+//! One History continuation owns later input until result collection. So
+//! does a move to rows of a paged view that the server has yet to send.
+
+use reovim_plugin_vim::PageWant;
 
 use super::{Editor, NEWEST, OLDEST, STALE, String, format};
 use reovim_kernel_interface::{Calls, Error, Handle, Op, Out, Reply, Token};
@@ -31,6 +34,8 @@ pub struct History {
     /// What the row says of the undo a refused block insert asks for;
     /// nothing for a typed one.
     said: String,
+    /// The rows a move waits for. It asks for no undo then.
+    page: Option<PageWant>,
 }
 
 impl History {
@@ -145,8 +150,96 @@ impl Editor {
             stage: Stage::Submit,
             deferred: false,
             said: self.before_waiting().1,
+            page: None,
         }));
         self.poll_history(ctx).map(|_| ())
+    }
+
+    /// Move in a paged view. Where the rows are late the keys wait: at the
+    /// old place they would change another part of the file.
+    pub(super) fn page_move(
+        &self,
+        ctx: &dyn Calls,
+        want: PageWant,
+    ) -> Result<(), Error> {
+        let read = self.page_read(ctx, &want);
+        if !self.page_late(ctx, read)? {
+            return read;
+        }
+        self.history.replace(Some(History {
+            h: self.handle()?,
+            back: false,
+            from: 0,
+            stage: Stage::Submit,
+            deferred: true,
+            said: self.before_waiting().1,
+            page: Some(want),
+        }));
+        self.draining.set(true);
+        self.history_waiting();
+        Ok(())
+    }
+
+    /// Whether the rows that `read` is about can still come: edits are on
+    /// their way, before which the server's rows are old, or it is silent.
+    fn page_late(
+        &self,
+        mut ctx: &dyn Calls,
+        read: Result<(), Error>,
+    ) -> Result<bool, Error> {
+        if read != Err(Error::Busy) || !self.commanded.attached() {
+            return Ok(false);
+        }
+        let status = reovim_client_api::draft::Call(&mut ctx, self.handle()?)
+            .status()?;
+        Ok(status.pending || self.unanswered(ctx))
+    }
+
+    /// Ask again for the page `want`, and say whether it is still late.
+    fn poll_page(
+        &self,
+        ctx: &dyn Calls,
+        want: PageWant,
+        held: History,
+    ) -> Result<bool, Error> {
+        let read = self.page_read(ctx, &want);
+        if !self.page_late(ctx, read)? {
+            return self.page_came(ctx, &held.said, read).map(|()| false);
+        }
+        self.history.replace(Some(History { page: Some(want), ..held }));
+        self.history_waiting();
+        Ok(true)
+    }
+
+    /// The end of the wait for a page. The keys behind a move that is
+    /// refused after all are for the place it did not come to.
+    fn page_came(
+        &self,
+        ctx: &dyn Calls,
+        said: &str,
+        read: Result<(), Error>,
+    ) -> Result<(), Error> {
+        if let Err(error) = read {
+            self.drop_typed(ctx)?;
+            self.failed_effect(ctx, "screen motion", error)?;
+        } else if said.is_empty() {
+            self.waits_no_more(ctx)?;
+        } else {
+            self.said_again(said);
+        }
+        self.publish_message(ctx)?;
+        self.tail();
+        Ok(())
+    }
+
+    /// Give up the wait for a page at a typed Ctrl-C.
+    pub(super) fn stop_page(&self) -> bool {
+        let page = |wait: &mut History| wait.page.is_some();
+        let stopped = self.history.borrow_mut().take_if(page).is_some();
+        if stopped {
+            self.says("");
+        }
+        stopped
     }
 
     fn poll_history(&self, ctx: &dyn Calls) -> Result<bool, Error> {
@@ -156,6 +249,9 @@ impl Editor {
         if self.refused_later(ctx)? {
             self.vim.borrow_mut().history_refused();
             return Ok(false);
+        }
+        if let Some(want) = history.page.take() {
+            return self.poll_page(ctx, want, history);
         }
         let reply = ctx.submit(history.operation());
         let Some(result) = history.received(reply) else {

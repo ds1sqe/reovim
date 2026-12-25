@@ -940,5 +940,8 @@ mod forced;
 #[path = "own_tests.rs"]
 mod own;
 
+#[path = "moves_tests.rs"]
+mod moves;
+
 #[path = "upstream_tests.rs"]
 mod upstream;
