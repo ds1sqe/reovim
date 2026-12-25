@@ -36,11 +36,31 @@ struct RemoteInput {
     stream: UnixStream,
     last: Option<(reovim_kernel_interface::Rd, bool)>,
     early_key: bool,
+    /// Whether background work ran in this turn.
+    worked: bool,
 }
 
 thread_local! {
     static REMOTE: std::cell::RefCell<Option<RemoteInput>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Every turn ends here, one that waited for a key or not.
+pub(super) fn turn_ends() {
+    worked(false);
+}
+
+/// Not called in a turn that skips the work, as a request is on its way.
+pub(super) fn background_worked() {
+    worked(true);
+}
+
+fn worked(now: bool) {
+    REMOTE.with_borrow_mut(|observer| {
+        if let Some(record) = observer {
+            record.worked = now;
+        }
+    });
 }
 
 pub(super) fn before_background(event: Option<&term::Event>) {
@@ -49,7 +69,7 @@ pub(super) fn before_background(event: Option<&term::Event>) {
     }
     REMOTE.with_borrow_mut(|observer| {
         if let Some(record) = observer {
-            record.early_key = true;
+            record.early_key |= !record.worked;
         }
     });
 }
@@ -57,6 +77,10 @@ pub(super) fn before_background(event: Option<&term::Event>) {
 pub(super) fn input_wait(tui: &Tui, returning: bool, wait: u64) {
     REMOTE.with_borrow_mut(|observer| {
         let Some(record) = observer else { return };
+        // Until the work ran Git has not seen what is on show.
+        if !record.worked {
+            return;
+        }
         let Some(draft) = tui.over() else { return };
         let state = (draft, returning);
         if record.last.replace(state) != Some(state) {
@@ -85,13 +109,6 @@ fn remote_input_takes_a_key_before_background_work() {
     let socket = artifacts.join("input.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let (kernel, _modules) =
-        crate::server::boot(artifacts.to_str().unwrap(), &[], None)
-            .unwrap_or_else(|error| panic!("{error}"));
-    let address = artifacts.join("server.sock");
-    let mut links =
-        super::Links::listen(address.to_str().unwrap(), None, &kernel)
-            .unwrap_or_else(|error| panic!("{error}"));
     launch(
         &session,
         &socket,
@@ -106,23 +123,18 @@ fn remote_input_takes_a_key_before_background_work() {
         "on",
     ]);
     let mut control = accept(&listener);
-    control.set_nonblocking(true).unwrap();
+    control.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut read = || {
-        let end = Instant::now() + Duration::from_secs(5);
         let mut byte = [0];
-        loop {
-            assert!(Instant::now() < end, "remote input stalled");
-            links.step(&kernel, Some(Duration::from_millis(1)));
-            match control.read_exact(&mut byte) {
-                Ok(()) => break byte[0],
-                Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock),
-            }
-        }
+        control.read_exact(&mut byte).expect("remote input stalled");
+        byte[0]
     };
     assert_eq!(read(), 20, "first file");
     // The waiting poll can take the first key. The next key must
-    // arrive at the start of its turn, before any Git work.
-    session.run(&["send-keys", "-t", "history", "jjj:e other", "Enter"]);
+    // arrive at the start of its turn, before any Git work. The edit makes
+    // the return compare at once: signs of an unchanged text are kept until
+    // the next comparison is due, up to a second later.
+    session.run(&["send-keys", "-t", "history", "jjjx:e other", "Enter"]);
     assert_eq!(read(), 20, "other file");
     session.run(&["send-keys", "-t", "history", "C-^"]);
     assert_eq!(read(), 1, "returning comparison");
@@ -135,10 +147,24 @@ fn remote_input_takes_a_key_before_background_work() {
 fn remote_key() {
     let stream =
         UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
-    REMOTE.replace(Some(RemoteInput { stream, last: None, early_key: false }));
-    let address =
-        PathBuf::from(std::env::var_os(ARTIFACTS).unwrap()).join("server.sock");
-    let code = super::remote(address.to_str().unwrap(), None, &["note".into()])
+    let record =
+        RemoteInput { stream, last: None, early_key: false, worked: false };
+    REMOTE.replace(Some(record));
+    let root = std::env::var(ARTIFACTS).unwrap();
+    let address = format!("{root}/server.sock");
+    // The server is not in the process of the test: that one stands still
+    // while tmux runs, and is slow beside the other tests.
+    let socket = address.clone();
+    std::thread::spawn(move || {
+        crate::server::run(&socket, &root, None, &[])
+            .unwrap_or_else(|error| panic!("{error}"));
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(&address).is_err() {
+        assert!(Instant::now() < end, "server did not start");
+        std::thread::yield_now();
+    }
+    let code = super::remote(&address, None, &["note".into()])
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(code, 0);
     let mut record = REMOTE.take().unwrap();

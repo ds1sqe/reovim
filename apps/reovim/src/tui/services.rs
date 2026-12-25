@@ -26,6 +26,8 @@ impl Services {
             &host.calls(self.git_module),
             reovim_host::clock::monotonic(),
         );
+        #[cfg(test)]
+        super::history_tests::background_worked();
         tui.service("discover Git presentations", git);
         let diagnostics = self.diagnostics.tick(
             &host.calls(self.diagnostic_module),
@@ -42,6 +44,8 @@ pub(super) fn answer(host: &Host, key: bool) -> Option<Instant> {
     const SLICE: Duration = Duration::from_millis(4);
     let began = Instant::now();
     let ran = host.serve_while(|| !key && began.elapsed() < SLICE);
+    #[cfg(test)]
+    super::history_tests::turn_ends();
     (ran > 0).then(Instant::now)
 }
 
