@@ -174,3 +174,62 @@ fn a_forced_save_of_a_silent_server_goes_over_nothing_unasked() {
     });
     assert_eq!(rig.disk("other"), b"Bbc\n");
 }
+
+/// A window on `other`, which is behind an edit of another Client and has
+/// one of its own. `file` is changed too.
+fn behind(host: &Host, tui: &mut Tui, server: &AtomicU8) {
+    typed(tui, ":w other<CR>");
+    written(host, tui);
+    typed(tui, "x:e other<CR>");
+    turns(host, tui);
+    server.store(SILENT, Ordering::SeqCst);
+    typed(tui, "rB");
+    server.store(PEERS, Ordering::SeqCst);
+    turns(host, tui);
+    let shown = tui.frame(80, 24).unwrap().status;
+    assert!(shown.contains("W12"), "{shown}");
+}
+
+/// No save of the window behind starts while another has no answer. The
+/// forced one asks for nothing then, and later goes over the edit that W12
+/// has told of.
+#[test]
+fn a_window_behind_saves_nothing_while_another_save_waits() {
+    let (rig, ()) = beside_silence("behind-save", b"abc\n", |host, tui, at| {
+        behind(host, tui, at);
+        unheard(host, tui, at, ":wa<CR>");
+        let waits = "The last save is still finishing";
+        for (save, word) in [
+            (":w", waits),
+            (":w!", waits),
+            (":wa", waits),
+            (":wa!", waits),
+            (":wq", waits),
+            (":wq!", waits),
+            (":q", "E37: No write since last change"),
+        ] {
+            let step = typed(tui, &format!("<Esc>{save}<CR>"));
+            assert_ne!(step, reovim_client_tui::Step::Quit(0), "{save}");
+            let shown = tui.frame(80, 24).unwrap();
+            assert!(shown.status.contains(word), "{save} {}", shown.status);
+            assert_eq!(shown.lines[0].trim(), "Bbc", "{save}");
+        }
+        at.store(SPEAKS, Ordering::SeqCst);
+        save_ends(host, tui);
+        let over = "written over edits elsewhere: u shows them";
+        for (keys, word, line) in [
+            ("", "W12: ", "Bbc"),
+            (":w<CR>", "W12: ", "Bbc"),
+            (":w!<CR>", over, "Bbc"),
+            ("u", "", "PEER abc"),
+        ] {
+            typed(tui, keys);
+            save_ends(host, tui);
+            let shown = tui.frame(80, 24).unwrap();
+            assert!(shown.status.contains(word), "{keys} {}", shown.status);
+            assert_eq!(shown.lines[0].trim(), line, "{keys}");
+        }
+    });
+    assert_eq!(rig.disk("file"), b"bc\n");
+    assert_eq!(rig.disk("other"), b"Bbc\n");
+}
