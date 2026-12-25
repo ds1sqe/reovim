@@ -11,6 +11,7 @@ mod older;
 mod refused;
 mod room;
 mod step;
+mod undo;
 
 fn check(it: &Drafts, draft: Draft, head: u64, published: u64) {
     let now = it.on(|ctx| history::Call(ctx, draft.h).current()).unwrap();

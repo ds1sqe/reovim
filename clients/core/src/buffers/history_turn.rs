@@ -251,11 +251,15 @@ impl Command {
         let Out::Events { events, .. } = out else {
             return Err(Error::Invalid);
         };
-        let moved = events
-            .iter()
-            .any(|event| event.kind == Kind::Overflow || event.rd == source);
-        if moved {
+        if events.iter().any(|event| event.rd == source) {
             return Err(Error::Stale);
+        }
+        // The server no longer has every event since the baseline: whether
+        // the text moved is not known, so it is read again.
+        if events.iter().any(|event| event.kind == Kind::Overflow) {
+            self.bytes.clear();
+            self.stage = Stage::Baseline;
+            return Ok(());
         }
         self.stage = Stage::Ready(Ok(()));
         Ok(())
@@ -494,14 +498,18 @@ impl Buffers {
         else {
             return false;
         };
+        let before = core::mem::discriminant(&command.stage);
         let outcome = self.advance_history(ctx, rd, &mut command);
         let changed = !matches!(outcome, Ok(false));
         if let Err(error) = outcome {
             let stale = command.failed(error);
             let _ = self.on(rd, |draft| draft.mark_conflict(stale));
         }
+        // A reader takes the whole text again at each event, so a piece of
+        // the text that came makes none.
+        let told = before != core::mem::discriminant(&command.stage);
         let _ = self.on(rd, |draft| draft.command = Some(command));
-        if changed {
+        if told {
             let _ = ctx.changed(rd, Kind::Attrib);
         }
         changed
