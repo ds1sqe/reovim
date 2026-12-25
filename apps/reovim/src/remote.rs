@@ -21,6 +21,8 @@ const TICK: Duration = Duration::from_millis(20);
 pub const LONG: Duration = Duration::from_secs(1);
 /// The row while the Server is silent, for the editor and the cli.
 pub const SILENT: &str = "The server does not answer. Ctrl-C twice leaves.";
+/// The row while the Server answers, but the keys wait long for it.
+pub const SLOW: &str = "The server is slow. Ctrl-C twice leaves.";
 /// The row while the Server waits for the editor that has the answer.
 const PENDING: &str = "Waiting for another editor. Ctrl-C twice leaves.";
 /// The row while the Server has not heard that the last link ended.

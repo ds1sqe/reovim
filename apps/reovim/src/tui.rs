@@ -552,7 +552,7 @@ fn drive(
     loop {
         let turn = Instant::now();
         queued.append(&mut behind.borrow_mut());
-        let changed = said.hears(host, host.poll_owned().as_ref());
+        let changed = said.turn(host, editor);
         if host.wire().server_lost() {
             return Err(Fault::Carrier.into());
         }

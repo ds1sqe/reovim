@@ -269,6 +269,9 @@ SIGHUP and SIGINT sent from outside leave at any time. The server keeps every
 finished change that it was sent, while it lives. Text not ended with Esc and
 what was typed during the silence are lost.
 
+If the server answers but is so slow that the keys wait five seconds for an
+undo, the row says `The server is slow. Ctrl-C twice leaves.` until they run.
+
 If the server got the start of a save and then says nothing, the row says
 `not known whether "NAME" was written: the server does not answer yet`. The
 save is followed. When the answer comes, the text is marked saved, or the row

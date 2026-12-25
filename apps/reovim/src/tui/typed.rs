@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reovim_client::Fault;
 
-use crate::remote::{LONG, REJOINING, SILENT, leave};
+use crate::remote::{LONG, REJOINING, SILENT, SLOW, leave};
 
 use super::{Editor, Fail, Frame, Host, Serve, input::stops, term, wake};
 
@@ -125,12 +125,17 @@ pub fn command_waits(
 /// How long a silent server leaves the last row to what a key showed.
 const READING: Duration = Duration::from_secs(2);
 
+/// How long the keys wait for a server that answers before the row says so.
+const SLOWLY: Duration = Duration::from_secs(5);
+
 /// What the last row says of the server, over every frame.
 #[derive(Default)]
 pub struct Said {
     word: Option<String>,
-    /// The row has said that the server is silent, and it still is.
+    /// The row has said that the server is silent or slow, and it still is.
     told: bool,
+    /// Since when the keys wait for the server.
+    waits: Option<Instant>,
     /// The Ctrl-C typed in a row since.
     stops: u8,
     /// Whether a key ran since the last look, and when it last had.
@@ -143,21 +148,36 @@ impl Said {
         self.word.as_deref()
     }
 
-    /// Look at the server again. Whether the row says something else now.
-    pub fn hears(&mut self, host: &Host, fault: Option<&Fault>) -> bool {
+    /// Take in what the server sent. Whether the row says something else now.
+    pub fn turn(&mut self, host: &Host, editor: &Editor) -> bool {
+        let fault = host.poll_owned();
+        self.hears(host, fault.as_ref(), editor.awaits_model())
+    }
+
+    /// Look at the server again. `waits` says whether the keys wait for it.
+    /// Whether the row says something else now.
+    fn hears(
+        &mut self,
+        host: &Host,
+        fault: Option<&Fault>,
+        waits: bool,
+    ) -> bool {
         if std::mem::take(&mut self.typed) {
             self.at = Some(Instant::now());
         }
         let silent = Duration::from_nanos(host.unheard()) >= LONG;
         let read = self.at.is_none_or(|at| at.elapsed() >= READING);
-        self.told = silent && (self.told || read);
+        self.waits = waits.then(|| self.waits.unwrap_or_else(Instant::now));
+        let slow = self.waits.is_some_and(|from| from.elapsed() >= SLOWLY);
+        self.told = slow || silent && (self.told || read);
         if !self.told {
             self.stops = 0;
         }
         let word = match fault {
             Some(Fault::Carrier) if self.told => Some(REJOINING.into()),
             Some(fault) => Some(fault_text(fault)),
-            None => (silent && read).then(|| SILENT.into()),
+            None if silent && read => Some(SILENT.into()),
+            None => slow.then(|| SLOW.into()),
         };
         let changed = word != self.word;
         self.word = word;

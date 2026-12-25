@@ -68,6 +68,20 @@ impl History {
 }
 
 impl Editor {
+    /// Whether the keys wait until another server has done an undo or has the
+    /// edits before one.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert!(!editor.awaits_model());
+    /// ```
+    #[must_use]
+    pub fn awaits_model(&self) -> bool {
+        self.commanded.attached()
+            && (self.history.borrow().is_some()
+                || self.model_held.borrow().is_some())
+    }
+
     pub(super) fn wait_for_model(
         &self,
         mut ctx: &dyn Calls,
