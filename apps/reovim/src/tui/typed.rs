@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reovim_client::Fault;
 
-use crate::remote::{LONG, REJOINING, SILENT, SLOW, leave};
+use crate::remote::{LONG, REJOINING, SILENT, SLOW, SLOWLY, leave, turned};
 
 use super::{Editor, Fail, Frame, Host, Serve, input::stops, term, wake};
 
@@ -125,9 +125,6 @@ pub fn command_waits(
 /// How long a silent server leaves the last row to what a key showed.
 const READING: Duration = Duration::from_secs(2);
 
-/// How long the keys wait for a server that answers before the row says so.
-const SLOWLY: Duration = Duration::from_secs(5);
-
 /// What the last row says of the server, over every frame.
 #[derive(Default)]
 pub struct Said {
@@ -150,6 +147,7 @@ impl Said {
 
     /// Take in what the server sent. Whether the row says something else now.
     pub fn turn(&mut self, host: &Host, editor: &Editor) -> bool {
+        turned();
         let fault = host.poll_owned();
         self.hears(host, fault.as_ref(), editor.awaits_model())
     }

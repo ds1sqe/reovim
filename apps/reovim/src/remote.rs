@@ -1,5 +1,6 @@
 //! A bounded socket worker; the Client's frame thread never performs IO.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{
     self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError,
@@ -34,6 +35,26 @@ static LEFT: AtomicBool = AtomicBool::new(false);
 /// Whether this Client was left during a wait for an answer.
 pub fn left() -> bool {
     LEFT.load(Ordering::Relaxed)
+}
+
+/// How long the keys wait for a Server that answers before the row says so.
+pub const SLOWLY: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// How long a command has waited for the Server, reply by reply. The
+    /// editor's own work is not counted.
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The keys have their turn: no command keeps the thread.
+pub fn turned() {
+    WAITED.set(Duration::ZERO);
+}
+
+/// The command waited for `took` more. Whether that is long by now.
+fn waited(took: Duration) -> bool {
+    WAITED.set(WAITED.get().saturating_add(took));
+    WAITED.get() >= SLOWLY
 }
 
 /// Leave as [`left`] tells, where no wait keeps the thread.
@@ -234,7 +255,9 @@ impl Carrier for Remote {
     fn wait(&mut self) {
         if self.ready.is_none() {
             let wait = Duration::from_millis(1);
+            let from = Instant::now();
             self.ready = self.receive.recv_timeout(wait).ok();
+            let _ = waited(from.elapsed()).then(|| long(SLOW));
         }
     }
 }

@@ -870,49 +870,6 @@ fn deferred_history_admission_does_not_refuse_a_later_local_edit() {
 }
 
 #[test]
-fn history_readback_rejects_a_peer_undo_redo_even_when_the_head_returns() {
-    let server = Server::new();
-    let it = Drafts::hosted(server.host());
-    let draft = it.scratch();
-    let original = "a".repeat(80_000);
-    it.edit(draft, 0, 0, &original).unwrap();
-    it.sync(draft).unwrap();
-    let over = it.points(draft, "over");
-    let mut other = server.client();
-    let h = other.open(over, Rights::READ.union(Rights::WRITE)).unwrap();
-    let _frame = it.host.wire().frame_scope();
-    it.edit(draft, original.len() as u64, 0, "B").unwrap();
-    it.sync(draft).unwrap();
-    let token = history_started(&it, draft, 2);
-    history_read(&it, &server, 0);
-    let before = history::Call(other.tree(), h).tree().unwrap();
-    history::Call(other.tree(), h).undo().unwrap();
-    history_read(&it, &server, 65_536);
-    history::Call(other.tree(), h).redo().unwrap();
-    assert_eq!(history::Call(other.tree(), h).tree().unwrap(), before);
-    assert_eq!(history_finished(&it, token), Reply::err(Error::Stale));
-    let mut accepted = original.into_bytes();
-    accepted.push(b'B');
-    assert_eq!(it.bytes(draft.rd), accepted);
-    assert_eq!(flush_status(&it, draft).error, "stale");
-}
-
-fn history_read(it: &Drafts, server: &Server, at: u64) {
-    for _ in 0..512 {
-        it.host.poll_owned();
-        it.host.serve();
-        let sent = server.owned.borrow().iter().any(
-            |op| matches!(op, Op::Read { at: offset, .. } if *offset == at),
-        );
-        if sent {
-            it.host.poll_owned();
-            return;
-        }
-    }
-    panic!("History did not reach the requested read offset")
-}
-
-#[test]
 fn a_peer_collects_deferred_history_before_reading_the_client_mirror() {
     let server = Server::new();
     let it = Drafts::hosted(server.host());

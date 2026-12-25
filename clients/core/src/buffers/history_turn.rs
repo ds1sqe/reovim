@@ -14,6 +14,7 @@ const COMMANDS: usize = 16;
 const PASSED: &str = "several changes in one step: \
                       the steps between were dropped for room";
 mod projection;
+use super::reading::{SPOILT, TRIES};
 use projection::Projection;
 
 impl history::Api for Buffers {
@@ -82,6 +83,10 @@ pub(super) struct Command {
     shown: u64,
     tree: Option<history::Tree>,
     cursor: u64,
+    /// How often the text was read, and how much of it for nothing, as
+    /// another Client edited meanwhile.
+    tries: usize,
+    spoilt: usize,
     uncertain: bool,
     error: Option<Error>,
 }
@@ -123,6 +128,19 @@ impl Command {
         self.uncertain
     }
 
+    /// Read the text again where it went on, within the same bounds as any
+    /// other read of a whole text.
+    fn starts_over(&mut self) -> bool {
+        self.tries += 1;
+        self.spoilt += self.bytes.len();
+        let again = self.tries < TRIES && self.spoilt <= SPOILT;
+        if again {
+            self.bytes.clear();
+            self.stage = Stage::Baseline;
+        }
+        again
+    }
+
     fn failed(&mut self, error: Error) -> bool {
         let snapshot = matches!(
             self.stage,
@@ -134,6 +152,9 @@ impl Command {
                 | Stage::ProjectionFence
                 | Stage::Events
         );
+        if snapshot && error == Error::Stale && self.starts_over() {
+            return false;
+        }
         let error = if snapshot && error == Error::Invalid {
             Error::Stale
         } else {
@@ -203,7 +224,8 @@ impl Command {
     }
 
     fn projected(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.stage = match self.projection.received(bytes)? {
+        let head = self.tree.as_ref().ok_or(Error::Invalid)?.head;
+        self.stage = match self.projection.received(bytes, head)? {
             Some(bytes) => {
                 self.bytes = bytes;
                 Stage::Fence
@@ -223,6 +245,13 @@ impl Command {
     }
 
     fn read(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let named: Vec<u8>;
+        let bytes = if self.projection.named() {
+            named = decode(bytes)?;
+            &named
+        } else {
+            bytes
+        };
         let complete =
             self.projection.received_read(self.bytes.len(), bytes.len())?;
         self.bytes.extend_from_slice(bytes);
@@ -239,7 +268,9 @@ impl Command {
             return Err(Error::Stale);
         }
         self.tree = Some(tree);
-        self.stage = if self.projection.header() {
+        self.stage = if self.projection.named() {
+            Stage::Ready(Ok(()))
+        } else if self.projection.header() {
             Stage::ProjectionFence
         } else {
             Stage::Events
@@ -254,13 +285,9 @@ impl Command {
         if events.iter().any(|event| event.rd == source) {
             return Err(Error::Stale);
         }
-        // The server no longer has every event since the baseline: whether
-        // the text moved is not known, so it is read again.
-        if events.iter().any(|event| event.kind == Kind::Overflow) {
-            self.bytes.clear();
-            self.stage = Stage::Baseline;
-            return Ok(());
-        }
+        // The server may have dropped some. The fence has just found the
+        // head that the text was read under, and a long text would lose
+        // events each time it is read again.
         self.stage = Stage::Ready(Ok(()));
         Ok(())
     }
@@ -388,6 +415,8 @@ impl Buffers {
             shown: 0,
             tree: None,
             cursor: 0,
+            tries: 0,
+            spoilt: 0,
             uncertain: false,
             error: None,
         }));

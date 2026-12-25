@@ -30,6 +30,18 @@ fn a_reply_after_quiet_ticks_still_answers_the_request() {
 }
 
 #[test]
+fn many_short_waits_of_one_command_are_a_long_one() {
+    let reply = Duration::from_millis(50);
+    turned();
+    for _ in 1..100 {
+        assert!(!waited(reply));
+    }
+    assert!(waited(reply));
+    turned();
+    assert!(!waited(reply), "the keys had their turn");
+}
+
+#[test]
 fn a_second_without_a_reply_is_a_silent_server() {
     let mut silence = Silence::default();
     for _ in 1..50 {

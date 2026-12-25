@@ -1,7 +1,7 @@
 //! Capture the existing presentation, never a whole source behind a page.
 
-use super::{Draft, Error, Op, Vec, decode};
-use crate::buffers::{canonical::Geometry, paging};
+use super::{Draft, Error, Op, Vec, decode, encode};
+use crate::buffers::{canonical::Geometry, paging, reading};
 use reovim_kernel_interface::Handle;
 use reovim_text_api::{bytes, pages};
 
@@ -12,6 +12,8 @@ pub(super) struct Projection {
 
 enum Kind {
     Whole,
+    /// Read in pieces that name their revision.
+    Named(Option<bytes::Snapshot>),
     Bytes(Option<bytes::Snapshot>),
     Page(paging::Paging),
 }
@@ -20,8 +22,12 @@ impl Projection {
     pub(super) fn new(draft: &Draft) -> Self {
         let kind = if draft.byte_source {
             Kind::Bytes(None)
+        } else if let Some(page) = draft.paging.clone() {
+            Kind::Page(page)
+        } else if draft.raw {
+            Kind::Named(None)
         } else {
-            draft.paging.clone().map_or(Kind::Whole, Kind::Page)
+            Kind::Whole
         };
         Self { original: Geometry::of(draft), kind }
     }
@@ -30,11 +36,15 @@ impl Projection {
         !matches!(self.kind, Kind::Whole)
     }
 
+    pub(super) const fn named(&self) -> bool {
+        matches!(self.kind, Kind::Named(_))
+    }
+
     pub(super) fn operation(&self, h: Handle) -> Op {
         Op::Call {
             h,
             api: match self.kind {
-                Kind::Bytes(_) => bytes::hash(),
+                Kind::Bytes(_) | Kind::Named(_) => bytes::hash(),
                 _ => pages::hash(),
             },
             method: 0,
@@ -45,16 +55,24 @@ impl Projection {
     pub(super) fn received(
         &mut self,
         data: &[u8],
+        head: u64,
     ) -> Result<Option<Vec<u8>>, Error> {
         match &mut self.kind {
-            Kind::Bytes(held) => {
+            Kind::Named(shown) => {
+                let shape: bytes::Snapshot = decode(data)?;
+                (shape.revision == head).then_some(()).ok_or(Error::Stale)?;
+                let empty = shape.length == 0;
+                *shown = Some(shape);
+                Ok(empty.then(Vec::new))
+            }
+            Kind::Bytes(shown) => {
                 let shape: bytes::Snapshot = decode(data)?;
                 let text = alloc::format!(
                     "{} bytes; mount a view to inspect\n",
                     shape.length,
                 )
                 .into_bytes();
-                *held = Some(shape);
+                *shown = Some(shape);
                 Ok(Some(text))
             }
             Kind::Page(page) => {
@@ -69,25 +87,34 @@ impl Projection {
     }
 
     pub(super) fn read(&self, h: Handle, read: usize) -> Op {
+        let at = read as u64;
+        if let Kind::Named(Some(shape)) = &self.kind {
+            let input = encode(&reading::piece(shape, read));
+            return Op::Call { h, api: bytes::hash(), method: 1, input };
+        }
         let (origin, len) = match &self.kind {
             Kind::Page(page) => {
                 let count = (page.shape.rows - page.first)
                     .min(256)
                     .min(65536 / u64::from(page.shape.stride));
                 let length = count * u64::from(page.shape.stride);
-                (page.origin(), length.saturating_sub(read as u64))
+                (page.origin(), length.saturating_sub(at))
             }
             _ => (0, 65536),
         };
         Op::Read {
             h,
-            at: origin + read as u64,
+            at: origin + at,
             len: u32::try_from(len).expect("bounded read"),
         }
     }
 
-    fn page_length(&self) -> Option<u64> {
-        let Kind::Page(page) = &self.kind else { return None };
+    fn known_length(&self) -> Option<u64> {
+        let page = match &self.kind {
+            Kind::Page(page) => page,
+            Kind::Named(shape) => return shape.as_ref().map(|s| s.length),
+            _ => return None,
+        };
         let count = (page.shape.rows - page.first)
             .min(256)
             .min(65536 / u64::from(page.shape.stride));
@@ -99,7 +126,7 @@ impl Projection {
         before: usize,
         count: usize,
     ) -> Result<bool, Error> {
-        let Some(length) = self.page_length() else {
+        let Some(length) = self.known_length() else {
             return Ok(count == 0);
         };
         let read = before.checked_add(count).ok_or(Error::Invalid)? as u64;

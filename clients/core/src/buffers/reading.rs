@@ -13,11 +13,11 @@ use super::Conflict;
 use super::paging::{Paging, presentation};
 
 /// How often a read is started again as another Client edited meanwhile.
-const TRIES: usize = 8;
+pub(super) const TRIES: usize = 8;
 /// How much text those starts may cost together: 64 requests, which is
 /// eight seconds over a link that takes 60 ms each way. A person who gets
 /// a text of several revisions instead gives up what is typed in it.
-const SPOILT: usize = 4 << 20;
+pub(super) const SPOILT: usize = 4 << 20;
 /// The most that one request reads, and that no edit can come between.
 const PIECE: u32 = 65_536;
 
@@ -140,14 +140,8 @@ impl Source {
         text: &mut Vec<u8>,
     ) -> Result<(), Error> {
         while (text.len() as u64) < shape.length {
-            let at = text.len() as u64;
-            let len = u32::try_from(shape.length - at).unwrap_or(PIECE);
-            let (expected, len) = (shape.revision, len.min(PIECE));
-            let piece = bytes::Call(&mut ctx, self.h).read(bytes::Read {
-                expected,
-                at,
-                len,
-            })?;
+            let next = piece(shape, text.len());
+            let piece = bytes::Call(&mut ctx, self.h).read(next)?;
             (!piece.is_empty()).then_some(()).ok_or(Error::Invalid)?;
             text.extend(piece);
         }
@@ -180,6 +174,16 @@ impl Source {
         }
         Ok(())
     }
+}
+
+/// The request for what follows the first `read` bytes. It names the
+/// revision, whose text never changes: the pieces belong together, whatever
+/// another Client did between them.
+pub(super) fn piece(shape: &bytes::Snapshot, read: usize) -> bytes::Read {
+    let at = read as u64;
+    let left = u32::try_from(shape.length.saturating_sub(at));
+    let len = left.unwrap_or(PIECE).min(PIECE);
+    bytes::Read { expected: shape.revision, at, len }
 }
 
 /// One request reads a text as it was at one time, more of them may not.

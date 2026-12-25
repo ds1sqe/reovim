@@ -2,7 +2,7 @@ use super::*;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec;
-use reovim_kernel_interface::Handle;
+use reovim_kernel_interface::{Event, Handle};
 
 fn projected() -> Projection {
     let tree = history::Tree { nodes: Vec::new(), head: 2, published: 1 };
@@ -32,6 +32,8 @@ fn moving() -> Command {
         edits: reovim_text_api::seen::hash(),
         tree: None,
         cursor: 0,
+        tries: 0,
+        spoilt: 0,
         uncertain: false,
         error: None,
     }
@@ -83,6 +85,31 @@ fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
     assert_eq!(draft.bytes.as_slice(), b"server");
     assert_eq!(draft.tree.unwrap(), tree);
     assert_eq!(draft.generation, generation + 1);
+}
+
+#[test]
+fn events_that_the_server_dropped_start_no_read_over() {
+    let event = Event { seq: 1, rd: Rd(9), kind: Kind::Overflow, child: None };
+    let lost =
+        Out::Events { events: vec![event], cursor: 5, serve: Vec::new() };
+    let mut command = Command { stage: Stage::Events, ..moving() };
+    assert_eq!(command.events(lost, Rd(1)), Ok(()));
+    assert!(matches!(command.stage, Stage::Ready(Ok(()))));
+}
+
+#[test]
+fn a_text_that_goes_on_and_on_is_given_up() {
+    let mut command = moving();
+    for _ in 1..TRIES {
+        command.stage = Stage::Read;
+        assert!(!command.failed(Error::Stale));
+        assert!(matches!(command.stage, Stage::Baseline));
+    }
+    command.stage = Stage::Read;
+    assert!(command.failed(Error::Stale));
+    let mut long = Command { bytes: vec![0; SPOILT + 1], ..moving() };
+    long.stage = Stage::Read;
+    assert!(long.failed(Error::Stale));
 }
 
 pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
