@@ -167,7 +167,7 @@ fn a_forced_save_of_a_silent_server_goes_over_nothing_unasked() {
         turns(host, tui);
         for (save, word) in [(":w!", "W12: "), (":w!", "written over edits")] {
             typed(tui, &format!("<Esc>{save}<CR>"));
-            turns(host, tui);
+            save_ends(host, tui);
             let shown = tui.frame(80, 24).unwrap().status;
             assert!(shown.contains(word), "{shown}");
         }

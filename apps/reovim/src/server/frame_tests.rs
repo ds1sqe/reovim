@@ -578,6 +578,16 @@ fn written(host: &Host, tui: &mut Tui) {
     }
 }
 
+/// Turns until the save under way has ended, however long the disk takes.
+fn save_ends(host: &Host, tui: &mut Tui) {
+    let end = Instant::now() + 3 * DISK_WAIT;
+    while reovim_rig::save_state(host).unwrap().phase == "running" {
+        assert!(Instant::now() < end, "the save never ended");
+        turn(host, tui);
+    }
+    turns(host, tui);
+}
+
 /// Turns until the server has done its last step, as [`STEPS`] has it.
 fn falls_silent(host: &Host, tui: &mut Tui, state: &AtomicU8) {
     let end = Instant::now() + DISK_WAIT;
@@ -798,7 +808,7 @@ fn a_late_word_is_about_the_text_that_was_saved() {
         assert!(shown.contains(word), "{shown}");
         typed(tui, "<Esc>:<Esc>");
         at.store(SPEAKS, Ordering::SeqCst);
-        turns(host, tui);
+        save_ends(host, tui);
         let shown = tui.frame(80, 24).unwrap();
         assert!(shown.status.contains("[+]"), "{}", shown.status);
         assert_eq!(shown.lines[0].trim(), "c");
@@ -964,7 +974,7 @@ fn a_window_behind_saves_nothing_while_another_save_waits() {
             assert_eq!(shown.lines[0].trim(), "Bbc", "{save}");
         }
         at.store(SPEAKS, Ordering::SeqCst);
-        turns(host, tui);
+        save_ends(host, tui);
         let over = "written over edits elsewhere: u shows them";
         for (keys, word, line) in [
             ("", "W12: ", "Bbc"),
@@ -973,7 +983,7 @@ fn a_window_behind_saves_nothing_while_another_save_waits() {
             ("u", "", "PEER abc"),
         ] {
             typed(tui, keys);
-            turns(host, tui);
+            save_ends(host, tui);
             let shown = tui.frame(80, 24).unwrap();
             assert!(shown.status.contains(word), "{keys} {}", shown.status);
             assert_eq!(shown.lines[0].trim(), line, "{keys}");
