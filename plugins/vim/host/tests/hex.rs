@@ -807,6 +807,9 @@ fn held_far_window_flush_keeps_global_edits_through_focus_and_save() {
     let mut quiet = false;
     let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     while std::time::Instant::now() < deadline {
+        // A server writes on between two turns of a Client. Without this
+        // each of the 1,526 parts of the file would cost a painted frame.
+        (0..64).for_each(|_| scene.rig.pump_saves());
         assert!(host.poll_owned().is_none());
         host.serve();
         let step = scene.tui.tick().unwrap();
