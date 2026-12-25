@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use reovim_kernel_interface::{Calls, Error, Handle, Rd};
-use reovim_plugin_vim::{PageWant, Paging};
+use reovim_plugin_vim::{Effect, PageWant, Paging};
 use reovim_sdk::ops;
 use reovim_text_api::pages;
 
@@ -88,6 +88,18 @@ pub fn initial(
 }
 
 impl Editor {
+    /// One key's effect. The keys behind a command that a paged view does
+    /// not have are for the place it did not come to.
+    pub(super) fn performed_paged(
+        &self,
+        ctx: &dyn Calls,
+        effect: Effect,
+    ) -> Result<(), Error> {
+        let refused = self.vim.borrow_mut().lacked_command();
+        self.performed(ctx, effect)?;
+        if refused { self.drop_typed(ctx) } else { Ok(()) }
+    }
+
     pub(super) fn page_read(
         &self,
         ctx: &dyn Calls,

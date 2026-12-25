@@ -1743,7 +1743,7 @@ impl Editor {
         } else {
             self.read_facts(ctx)?;
             let effect = self.key(queued);
-            self.performed(ctx, effect)
+            self.performed_paged(ctx, effect)
         };
         self.vim.borrow_mut().unfed();
         result?;

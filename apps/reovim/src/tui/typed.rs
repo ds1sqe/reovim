@@ -9,7 +9,7 @@ use reovim_client::Fault;
 
 use crate::remote::{LONG, REJOINING, SILENT, SLOW, SLOWLY, leave, turned};
 
-use super::{Editor, Fail, Frame, Host, Serve, input::stops, term, wake};
+use super::{Editor, Fail, Frame, Host, Serve, Step, input::stops, term, wake};
 
 /// Input read from the terminal that the editor has not taken yet.
 pub type Ahead = VecDeque<term::Event>;
@@ -239,6 +239,19 @@ pub fn painted(ahead: &Ahead, editor: &Editor, frame: &Frame) {
     let own = frame.lines.last().filter(|_| frame.status.is_empty());
     let last = own.unwrap_or(&frame.status);
     editor.frame_painted(last, !ahead.iter().any(typed));
+}
+
+/// Drop behind a refusal that changes no row: no frame comes to do it
+/// before the next key runs.
+pub fn drop_unchanged(
+    step: Step,
+    ahead: &mut Ahead,
+    editor: &Editor,
+) -> Result<Step, Fail> {
+    if matches!(step, Step::Same) {
+        drop_refused(ahead, editor)?;
+    }
+    Ok(step)
 }
 
 const fn typed(event: &term::Event) -> bool {

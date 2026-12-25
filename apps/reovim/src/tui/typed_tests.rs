@@ -15,7 +15,7 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use super::history_tests::{
     CHILD, EditorRig, SOCKET, Session, accept, editor_rig, launch, marker,
 };
-use super::typed::{allowed, drop_refused};
+use super::typed::{allowed, drop_refused, drop_unchanged};
 use super::{Ahead, Editor, Fail, Step, save_stop};
 
 const TEST: &str =
@@ -187,6 +187,15 @@ fn refused(control: &mut UnixStream) {
     let mut pasted = Ahead::from([term::Event::Paste(paste)]);
     drop(&mut pasted);
     assert_eq!((pasted.len(), runs(1)), (0, false));
+    typed(&mut app.tui, "<Esc>");
+    // A step that changes the screen leaves it to the frame. No frame
+    // comes after one that does not.
+    typed(&mut app.tui, ":w taken<CR>");
+    let mut keys = Ahead::from([term::Event::Key(term::Key::Char('k'))]);
+    for (step, left) in [(Step::Changed, 1), (Step::Same, 0)] {
+        assert!(drop_unchanged(step, &mut keys, &app.editor).is_ok());
+        assert_eq!(keys.len(), left);
+    }
     typed(&mut app.tui, "<Esc>");
     // The refusal is on the screen now. A key may answer it at once.
     control.write_all(b"K").unwrap();

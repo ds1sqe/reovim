@@ -338,7 +338,7 @@ fn large_fixed_rows_keep_global_motions_edits_history_and_viewport() {
     scene.go(":set number<CR>");
     let frame = scene.tui.frame(100, 40).unwrap();
     assert!(frame.lines.iter().any(|line| line.contains("301 ")));
-    scene.go("/");
+    scene.go("/0<CR>");
     assert!(scene.editor.message().contains("Unsupported"));
     scene.go(":%s/0/1/g<CR>");
     assert!(scene.editor.message().contains("Unsupported"));

@@ -381,6 +381,8 @@ impl Vim {
                         | 'r'
                         | 'u'
                         | ':'
+                        | '/'
+                        | '?'
                 )
                 | Key::Ctrl('r' | 'w' | 'e' | 'y')
         );
@@ -391,7 +393,27 @@ impl Vim {
             return None;
         }
         self.pending = Pending::default();
-        Some(self.error("Unsupported command in a paged view"))
+        Some(self.lacks_command())
+    }
+
+    /// A search looks at the text in hand, which is a part of the file here.
+    pub(crate) fn paged_search(&mut self) -> Option<Effect> {
+        self.is_paged().then(|| self.lacks_command())
+    }
+
+    fn lacks_command(&mut self) -> Effect {
+        self.held.lacking = true;
+        self.error("Unsupported command in a paged view")
+    }
+
+    /// Whether a key was refused as a command that a paged view does not
+    /// have. It is said once.
+    ///
+    /// ```
+    /// assert!(!reovim_plugin_vim::Vim::default().lacked_command());
+    /// ```
+    pub fn lacked_command(&mut self) -> bool {
+        core::mem::take(&mut self.held.lacking)
     }
 }
 

@@ -42,6 +42,8 @@ pub struct Held {
     /// the `Press` its key was taken with and whose key it is.
     pub(crate) keys: Vec<Input>,
     pub(crate) help: bool,
+    /// The key just run is a command that a paged view does not have.
+    pub(crate) lacking: bool,
     pub(crate) shorter: Option<String>,
     /// The inputs the map answered for none of, which the host's
     /// queue runs again. They keep the origin they were taken with,

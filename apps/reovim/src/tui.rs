@@ -39,8 +39,8 @@ mod services;
 use services::Services;
 mod typed;
 use typed::{
-    Ahead, Drawing, Said, command_waits, painted, pending_input, read_before,
-    save_stop, terminal_input,
+    Ahead, Drawing, Said, command_waits, drop_unchanged, painted,
+    pending_input, read_before, save_stop, terminal_input,
 };
 
 /// Poll input before background work. The bare form also serves peers.
@@ -515,7 +515,7 @@ fn terminal_step(
     if let Some(lookup) = editor.take_diagnostic_lookup() {
         tui.service("lookup diagnostics", lookup);
     }
-    Ok(step)
+    drop_unchanged(step, queued, editor)
 }
 
 fn drive(

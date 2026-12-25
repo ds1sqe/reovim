@@ -47,7 +47,8 @@ impl Vim {
             self.prompt.selected = true;
             self.prompt.text = String::from("'<,'>");
         }
-        self.preview = (prompt != ':').then_some(crate::search::Preview {
+        let shows = prompt != ':' && !self.is_paged();
+        self.preview = shows.then_some(crate::search::Preview {
             cursor: self.window.cursor,
             top: self.window.top,
             at: None,
@@ -172,6 +173,9 @@ impl Vim {
     /// `/pat` or `?pat` entered: the last pattern unless empty, then
     /// the motion, for the cursor or the operator waiting.
     fn searched(&mut self, line: String, forward: bool, n: usize) -> Effect {
+        if let Some(refused) = self.paged_search() {
+            return refused;
+        }
         if !line.is_empty() {
             self.search.look_for(line);
         }

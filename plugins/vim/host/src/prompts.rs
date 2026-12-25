@@ -157,7 +157,7 @@ impl Editor {
         effect: Effect,
     ) -> Result<(), Error> {
         let Effect::Command(command) = effect else {
-            return self.performed(ctx, effect);
+            return self.performed_paged(ctx, effect);
         };
         self.slicing(&command.line, true);
         let result = self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
