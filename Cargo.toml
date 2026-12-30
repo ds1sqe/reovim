@@ -108,7 +108,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.16.0-dev"
+version = "0.16.0-alpha.1"
 edition = "2024"
 rust-version = "1.92"
 authors = ["ds1sqe(dukim) <ds1sqe@mensakorea.org>"]

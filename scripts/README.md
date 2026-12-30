@@ -10,6 +10,8 @@ The contributor checks, and the end-to-end runner.
   results through `check-cache.sh`; `--full` runs everything.
 - `ci.sh`: the same matrix GitHub CI runs, on the toolchains pinned in
   `ci.json`. It installs what it needs, so it wants the network.
+- `package.sh OUT-DIR`: the release archive for Linux on x86_64: the editor,
+  the syntax payload, ten parsers and the licences. It needs a clean tree.
 - `check-layout.sh`: on every run, check tracked code for files over
   1,000 lines and production Rust for inline `#[cfg(test)]` modules.
   Split long files by meaning. Move test bodies into `tests.rs`,

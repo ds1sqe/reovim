@@ -4,17 +4,43 @@ Reovim is a high-performance, extensible editing system. Text is one domain,
 not the shape of its core. Correctness, debuggability and measured performance
 take priority over feature count.
 
-## Current direction
+## Status
 
-v0.16 rebuilds the editing-system foundation. The first product target is a
-Markdown editor with a TypeScript GUI and a TUI with Kitty graphics. GUI
-framework selection remains open; SSR is the initial direction.
+v0.16.0-alpha.1 is the first release of the rebuilt editor, for trying out.
+It is a terminal editor with Vim keys, a server that several terminals can
+attach to, and a shell on the running editor. The
+[changelog](CHANGELOG.md) names what it does and its known limits. The web
+client and the Python and TypeScript SDKs, which v0.16 also requires, are
+unfinished. v0.17 follows with Neovim feature parity.
 
-The local Rust service executes open, semantic edits, branching undo/redo and
-automatic snapshots through Core/Runtime for two small native models. It is
-not a usable editor yet: full Markdown and client presentation remain
-unfinished. Migration extracts useful behavior into domain-neutral mechanisms.
-v0.17 follows with Neovim feature parity.
+## Install
+
+The archive on the [releases page](https://github.com/ds1sqe/reovim/releases)
+is for Linux on x86_64 with glibc 2.39 or newer. It holds the editor and
+parsers for Rust, C, Markdown, Python, Lua, TOML, JSON, Fipe and HTML.
+
+```sh
+tar -xzf reovim-0.16.0-alpha.1-x86_64-unknown-linux-gnu.tar.gz
+cd reovim-0.16.0-alpha.1-x86_64-unknown-linux-gnu
+mkdir -p ~/.local && cp -R bin share ~/.local/
+~/.local/bin/reovim FILE
+```
+
+From source, `cargo build --release --locked -p reovim` builds the editor and
+`scripts/syntax-install.sh rust markdown markdown_inline` installs parsers;
+[syntax](modules/syntax/README.md) lists the others.
+
+## Use
+
+```sh
+reovim FILE...              # edit in one process
+reovim server --root DIR    # serve DIR; then, in other terminals:
+reovim tui FILE             # attach an editor
+reovim cli                  # a shell on the running editor; try help
+```
+
+Space opens the key hints: `Space f f` finds files, `Space f b` buffers and
+`Space /` greps. `Alt-x` lists the commands. `:w` saves and `:q` quits.
 
 ## Start here
 
@@ -27,9 +53,6 @@ v0.17 follows with Neovim feature parity.
 
 ## Check the current code
 
-The implementation is being rebuilt on the [core design](Documentation/Design/00-core.md).
-The Cargo workspace holds only the kernel crates and the small libraries they
-use; server, clients and modules rejoin it milestone by milestone.
 Contributor checks:
 
 ```sh
@@ -43,7 +66,7 @@ using the exact stable/nightly versions in [ci.json](ci.json). It installs the
 selected toolchains/targets and fetches dependencies; network access is needed.
 Normal runs do not change the window. See CONTRIBUTING.md for updates.
 
-The specification is a target, not evidence that the editor is implemented.
+The specification is a target, not evidence that a part is implemented.
 Release scope and SDK obligations are stated once in Documentation.
 Historical references remain in [heritage](Documentation/heritage/README.md)
 and [performance reports](perf/README.md), as well as Git/reference worktrees.
