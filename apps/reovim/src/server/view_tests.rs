@@ -108,7 +108,8 @@ fn exited(session: &Session) {
             "history",
             "#{pane_dead} #{pane_dead_status}",
         ]);
-        if state.starts_with(b"1 ") {
+        // tmux sees the terminal close before it has the exit code.
+        if state.starts_with(b"1 ") && state != b"1 \n" {
             assert_eq!(state, b"1 0\n");
             return;
         }
