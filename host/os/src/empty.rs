@@ -81,6 +81,8 @@ pub const fn interrupted() -> bool {
     false
 }
 
+pub const fn interrupt_again() {}
+
 pub struct Listener;
 pub struct Link;
 

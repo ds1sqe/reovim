@@ -868,6 +868,11 @@ pub mod term {
         backend::interrupted()
     }
 
+    /// Put back the SIGINT that [`interrupted`] took, for a wait behind it.
+    pub fn interrupt_again() {
+        backend::interrupt_again();
+    }
+
     /// The next event within `ms` milliseconds, or `None`. Anything
     /// that is neither a key nor a resize, or a signal, ends the wait
     /// early with `None`.

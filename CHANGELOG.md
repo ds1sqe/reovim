@@ -2,6 +2,13 @@
 
 For old changelog, see `changelog/CHANGELOG-{version}.md`
 
+## Unreleased
+
+### Fixed
+
+- `reovim cli watch` and other lines that follow leave at the first Ctrl-C
+  when the server stops answering at that moment. They needed a second one.
+
 ## [0.16.0-alpha.1] - 2026-12-30
 
 The first release of the rebuilt editor, and a pre-release: it is for trying

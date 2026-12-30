@@ -76,7 +76,7 @@ fn drive(
             progress.poll(ctx, mode)?;
         }
         if !mode.wait_for(1)? {
-            command_stream::Call(&mut ctx, h).cancel()?;
+            mode.leaving(|| command_stream::Call(&mut ctx, h).cancel())?;
             return interrupted(mode);
         }
     }

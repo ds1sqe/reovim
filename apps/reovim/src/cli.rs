@@ -189,6 +189,18 @@ impl Mode {
         let quit = term::Event::Key(term::Key::Ctrl('c'));
         Ok(!term::stopped() && event != Some(quit))
     }
+
+    /// Run `last`, what the Server is told once Ctrl-C has come. That
+    /// Ctrl-C ends the wait for a Server that does not answer it.
+    fn leaving<T>(self, last: impl FnOnce() -> T) -> T {
+        if self == Self::Raw {
+            return last();
+        }
+        term::interrupt_again();
+        let told = last();
+        let _ = term::interrupted();
+        told
+    }
 }
 
 /// One typed line: what the run printed, and the loop for one that came
@@ -218,7 +230,8 @@ fn once(
     }
     match typed(ctx, host, text, mode, color) {
         Err(Fail::Pipe) => Err(Fail::Pipe),
-        Err(_) if term::stopped() => {
+        // A follow that Ctrl-C ended is done, but its goodbye may be left.
+        told if term::stopped() && (told.is_err() || crate::remote::left()) => {
             Err(Fail::Typed(1, Fail::Signal.to_string()))
         }
         _ if host.wire().server_lost() => {
@@ -315,7 +328,7 @@ fn follow(
             let _ = open.close(ctx);
         })?;
     }
-    Ok(open.close(ctx)?)
+    Ok(mode.leaving(|| open.close(ctx))?)
 }
 
 /// A Client on the server at `socket`, behind the one door; a link

@@ -676,6 +676,10 @@ pub fn interrupted() -> bool {
     INTERRUPT.swap(false, Ordering::Relaxed)
 }
 
+pub fn interrupt_again() {
+    INTERRUPT.store(true, Ordering::Relaxed);
+}
+
 #[allow(unsafe_code)]
 #[path = "hosted/sig.rs"]
 mod sig;

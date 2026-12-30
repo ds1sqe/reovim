@@ -46,16 +46,33 @@ left draft
 
 # A line of the cli that follows takes its Ctrl-C too.
 watchers() { "$BIN" cli --socket "$socket" cat /sys/info/watchers; }
-before="$(watchers)"
-start follows "$DIR" "$BIN cli --socket '$socket' watch /sys/log"
-for ((i = 0; i < 400 && $(watchers) <= before; i++)); do sleep 0.01; done
-(($(watchers) > before)) || fail "nobody watches the Server"
-kill -STOP "$SERVER_PID"
-pkill -INT -f "^$BIN cli --socket $socket watch /sys/log\$"
-ended follows
-[[ "$ENDED" == 1 ]] || fail "the silent watch exited $ENDED"
-shown follows 'left during a wait for an answer'
-kill -CONT "$SERVER_PID"
+# It may come during a read, or between two: then the line has the Server
+# told that it ends, and waits for that answer.
+for first in STOP INT; do
+    before="$(watchers)"
+    start "follows-$first" "$DIR" \
+        "$BIN cli --socket '$socket' watch /sys/log"
+    for ((i = 0; i < 400 && $(watchers) <= before; i++)); do
+        sleep 0.01
+    done
+    (($(watchers) > before)) || fail "nobody watches the Server"
+    watcher="$(pgrep -f "^$BIN cli --socket $socket watch /sys/log\$")"
+    if [[ "$first" == STOP ]]; then
+        kill -STOP "$SERVER_PID"
+        sleep 0.2
+        kill -INT "$watcher"
+    else
+        kill -INT "$watcher"
+        kill -STOP "$SERVER_PID"
+    fi
+    ended "follows-$first"
+    # A Server stopped last may have answered before it was.
+    if [[ "$first" == STOP || "$ENDED" == 1 ]]; then
+        [[ "$ENDED" == 1 ]] || fail "the silent watch exited $ENDED"
+        shown "follows-$first" 'left during a wait for an answer'
+    fi
+    kill -CONT "$SERVER_PID"
+done
 
 # The Server answers, but the editor that has the answer does not. The
 # last two Sessions are that editor's and the one of this cli.
