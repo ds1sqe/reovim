@@ -177,6 +177,11 @@ sync_toolchain() {
         --component "${COMPONENTS[*]}" --target "${TARGETS[*]}" \
         --no-self-update || \
         fail CI_TOOLCHAIN_SYNC "cannot install declared $lane toolchain" 3
+    # check.sh --full proves that an unpinned run lands on the stable pin.
+    [[ "$lane" == stable ]] || rustup toolchain install \
+        "${TOOLCHAIN_PINS[stable]}-$HOSTED_TARGET" --profile minimal \
+        --no-self-update || \
+        fail CI_TOOLCHAIN_SYNC 'cannot install declared stable toolchain' 3
 }
 
 check_prerequisites() {

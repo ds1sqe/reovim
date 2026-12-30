@@ -103,7 +103,7 @@ run_product_checks() {
 
     echo "==> Product public-boundary tests"
     CARGO_TARGET_DIR="$PRODUCT_TARGET_DIR" \
-        cargo test --locked --offline \
+        cargo test --locked --offline --no-fail-fast \
             --manifest-path "$PRODUCT_MANIFEST" "${packages[@]}" \
             --all-features --target "$PRODUCT_TARGET" --release
 
