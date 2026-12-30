@@ -32,7 +32,7 @@ jobs:
     name: Contributor / ${{ matrix.toolchain }} / ${{ matrix.version }}
     needs: contributor-matrix
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.contributor-matrix.outputs.matrix) }}
@@ -44,6 +44,10 @@ jobs:
         with:
           node-version-file: apps/web/package.json
           package-manager-cache: false
+      - name: Install the programs the lane requires
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ripgrep tmux
       - name: Prepare declared TypeScript compiler
         run: |
           version="$(node -p \
