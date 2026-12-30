@@ -1,6 +1,6 @@
 /// The cells `c` takes on the screen.
 ///
-/// Two or four for a control character, which is shown by its [`visible`]
+/// Two or four for a control character, which is shown by its `visible`
 /// form. Two for the East Asian wide and fullwidth chars a terminal draws
 /// double (Hangul, the CJK ideographs, kana, the fullwidth forms,
 /// emoji), one for the rest. A line end has the one cell a cursor on it
