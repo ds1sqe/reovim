@@ -35,11 +35,19 @@ fn cut(
     (first, rig.disk("file"))
 }
 
+/// What is on disk, once the save that wrote it lets the file go.
 fn disk(host: &Host, name: &str) -> Vec<u8> {
     let ctx = host.own();
     let path = format!("/module/fs/root/{name}");
-    let file = cell::resolve(&ctx, ROOT, &path).unwrap();
-    ops::bytes(&ctx, file).unwrap()
+    let end = Instant::now() + DISK_WAIT;
+    loop {
+        let read = cell::resolve(&ctx, ROOT, &path)
+            .and_then(|file| ops::bytes(&ctx, file));
+        if !matches!(read, Err(Error::Busy)) || Instant::now() >= end {
+            return read.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Turns until the row says `word`.
