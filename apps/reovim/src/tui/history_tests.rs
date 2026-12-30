@@ -141,6 +141,7 @@ fn remote_input_takes_a_key_before_background_work() {
     assert_eq!(read(), 20, "finished comparison");
     session.run(&["send-keys", "-t", "history", ":qa!", "Enter"]);
     assert_eq!(read(), b'j', "remote callback missed the queued j");
+    assert!(exit_code(&artifacts, Duration::from_secs(5)).is_some());
     std::fs::remove_dir_all(artifacts).unwrap();
 }
 
