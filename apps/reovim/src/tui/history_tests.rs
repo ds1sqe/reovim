@@ -405,15 +405,32 @@ impl Drop for Session {
     }
 }
 
+/// The exit code of a launched child, once its shell has written it. A tmux
+/// that misses the end of its child never tells the code.
+pub fn exit_code(artifacts: &Path, limit: Duration) -> Option<String> {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        let code = std::fs::read_to_string(artifacts.join("exit"));
+        if let Some(code) = code.ok().filter(|code| code.ends_with('\n')) {
+            return Some(code.trim().into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    None
+}
+
 pub fn launch(session: &Session, socket: &Path, artifacts: &Path, test: &str) {
     let executable = std::env::current_exe().unwrap();
     let stderr = artifacts.join("child-errors.log");
+    // An earlier run may have left its code in the same directory.
+    let _ = std::fs::remove_file(artifacts.join("exit"));
     let script = format!(
         concat!(
-            "exec /bin/bash -c 'exec \"$REOVIM_HISTORY_EXE\" ",
-            "--exact {} --nocapture 2>\"$REOVIM_HISTORY_ERRORS\"'"
+            "exec /bin/bash -c '\"$REOVIM_HISTORY_EXE\" ",
+            "--exact {} --nocapture 2>\"$REOVIM_HISTORY_ERRORS\"; ",
+            "echo $? >\"${}/exit\"'"
         ),
-        test
+        test, ARTIFACTS
     );
     let output = session
         .command()

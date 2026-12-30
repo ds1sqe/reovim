@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use crate::tui::history_tests::{CHILD, SOCKET, Session, launch};
+use crate::tui::history_tests::{CHILD, SOCKET, Session, exit_code, launch};
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Flags, Module, Rd, Token,
@@ -50,7 +50,8 @@ fn a_viewer_quits_before_its_held_read_is_released() {
     assert!(source.opened.borrow().contains(&cookie));
     assert!(source.watched.get());
     session.run(&["send-keys", "-t", "history", "-l", "--", "q"]);
-    exited(&session);
+    let code = exit_code(&artifacts, Duration::from_secs(2));
+    assert_eq!(code.as_deref(), Some("0"), "q with a held observation");
     assert!(source.waiting.get(), "the provider read completed before q");
     assert!(source.opened.borrow().contains(&cookie));
     release_caller(&mut links, &kernel, &source);
@@ -96,26 +97,6 @@ fn queued_ask(links: &Links) -> bool {
         return false;
     };
     matches!(wire::decode(bytes), Some((_, Message::Request(Op::Ask { .. }))))
-}
-
-fn exited(session: &Session) {
-    let end = Instant::now() + Duration::from_secs(2);
-    loop {
-        let state = session.output(&[
-            "display-message",
-            "-p",
-            "-t",
-            "history",
-            "#{pane_dead} #{pane_dead_status}",
-        ]);
-        // tmux sees the terminal close before it has the exit code.
-        if state.starts_with(b"1 ") && state != b"1 \n" {
-            assert_eq!(state, b"1 0\n");
-            return;
-        }
-        assert!(Instant::now() < end, "q waited for the held wire observation");
-        thread::sleep(Duration::from_millis(2));
-    }
 }
 
 fn release_caller(links: &mut Links, kernel: &Kernel, source: &HeldDisplay) {

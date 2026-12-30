@@ -1,7 +1,9 @@
 //! Hold a real Client's reply until it has given its terminal back.
 
 use super::{Inbound, Kernel, Links, boot};
-use crate::tui::history_tests::{ARTIFACTS, CHILD, SOCKET, Session, launch};
+use crate::tui::history_tests::{
+    ARTIFACTS, CHILD, SOCKET, Session, exit_code, launch,
+};
 use reovim_rig::Rig;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -49,23 +51,8 @@ fn check(signal: &str, test: &str) {
         .status()
         .unwrap();
     assert!(status.success());
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        let state = session.output(&[
-            "display-message",
-            "-p",
-            "-t",
-            "history",
-            "#{pane_dead} #{pane_dead_status}",
-        ]);
-        // tmux sees the terminal close before it has the exit code.
-        if state.starts_with(b"1 ") && state != b"1 \n" {
-            assert_eq!(state, b"1 0\n", "{signal} child failed");
-            break;
-        }
-        assert!(Instant::now() < end, "{signal} left the terminal waiting");
-        std::thread::yield_now();
-    }
+    let code = exit_code(rig.dir(), Duration::from_secs(5));
+    assert_eq!(code.as_deref(), Some("0"), "{signal} child");
     assert_eq!(rig.disk("restored"), b"ended by a signal");
 }
 

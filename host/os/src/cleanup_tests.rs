@@ -183,13 +183,19 @@ fn adding_a_stage_number_keeps_a_long_destination_writable() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The time tells a file from a later one, to which ext4 gives the number
+/// of a file that is gone.
 #[cfg(target_os = "linux")]
 fn has_handle(file: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
+    let made = file.created().ok();
     fs::read_dir("/proc/self/fd")
         .unwrap()
         .filter_map(|fd| fd.ok()?.path().metadata().ok())
-        .any(|held| (held.dev(), held.ino()) == (file.dev(), file.ino()))
+        .any(|held| {
+            (held.dev(), held.ino()) == (file.dev(), file.ino())
+                && held.created().ok() == made
+        })
 }
 
 #[cfg(target_os = "linux")]
