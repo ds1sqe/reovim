@@ -45,6 +45,7 @@ fn the_row_says_why_before_it_names_the_file() {
     let mut tui = opened(&host, table, clip, "", Some("file"), None).unwrap();
     let notices = reovim_plugin_notifications::boot();
     host.load("notifications", notices.module, notices.drivers).unwrap();
+    status(&mut tui); // Notices come after the first frame.
     completed(&host, &mut tui, "x");
     for (keys, why, names) in ROWS {
         if keys == ":wa" {
@@ -73,6 +74,7 @@ fn a_line_end_in_a_name_stays_on_the_row() {
     let mut tui = opened(&host, table, clip, "", Some(name), None).unwrap();
     let notices = reovim_plugin_notifications::boot();
     host.load("notifications", notices.module, notices.drivers).unwrap();
+    status(&mut tui); // Notices come after the first frame.
     completed(&host, &mut tui, "x");
     std::fs::remove_file(rig.dir().join(name)).unwrap();
     std::fs::create_dir(rig.dir().join(name)).unwrap();

@@ -90,6 +90,8 @@ struct Bar {
     source: Option<(Rd, Handle)>,
     text: String,
     timed: bool,
+    /// Until the first frame is drawn.
+    waits: bool,
     deadline: u64,
     floating: Option<reovim_client_api::windows::windows::Float>,
 }
@@ -120,6 +122,7 @@ impl Chrome {
         &mut self,
         ctx: &dyn Calls,
         events: &[Event],
+        drawn: bool,
     ) -> Result<bool, Error> {
         let first = !core::mem::replace(&mut self.started, true);
         let changed = events
@@ -138,7 +141,10 @@ impl Chrome {
         };
         let refresh = first || changed || !events.is_empty();
         for bar in &mut self.bars {
-            moved |= bar.update(ctx, now, refresh)?;
+            // What the log says would keep the first text waiting for it.
+            let waits = !drawn && bar.role == "notification";
+            let waited = core::mem::replace(&mut bar.waits, waits);
+            moved |= !waits && bar.update(ctx, now, refresh || waited)?;
         }
         Ok(moved)
     }
@@ -628,6 +634,7 @@ impl Bar {
                 .contains(&deadline_api(&role));
         Ok(Self {
             timed,
+            waits: false,
             floating: None,
             deadline: 0,
             role,

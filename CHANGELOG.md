@@ -19,6 +19,9 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 - A file opens in about half the time over a slow link, and a file many
   directories down in less: the editor asks for each name once while it
   starts.
+- A file opens in less than half the time over a slow link, and a file many
+  directories down in a third: while it starts, the editor asks for each name
+  once and leaves the notices of the log for after the text.
 
 ### Fixed
 

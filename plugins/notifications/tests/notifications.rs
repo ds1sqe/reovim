@@ -99,6 +99,8 @@ impl Scene {
         host.load("notifications", plugin.module, plugin.drivers).unwrap();
         let mut tui = Tui::open(host.clone(), dev).unwrap();
         tui.frame(80, 24).unwrap();
+        // The turn that an editor takes after its first frame.
+        tui.tick().unwrap();
         Self { rig, host, emitter, id, tui }
     }
     fn emit(&self, level: u8, text: &str) {
@@ -596,6 +598,29 @@ fn a_new_client_has_no_line_from_before_it_came() {
         "/sys/log [warn] a module did not load\n\
          /sys/log [warn] while it starts\n/sys/log [warn] after\n"
     );
+}
+
+/// Over a slow link the text is not kept waiting for what the log says.
+#[test]
+fn the_log_is_read_in_the_turn_after_the_first_frame() {
+    let mut s = Scene::new("notification-first");
+    let host = s.rig.host();
+    let table: dev::Table = Box::new(move |_| {
+        Some(("test".into(), Stub::booted(&Rc::default(), "steady")))
+    });
+    let dev =
+        dev::boot(&host, table, Clip::none(), "", None, None, "").unwrap();
+    let plugin = reovim_plugin_notifications::boot();
+    host.load("notifications", plugin.module, plugin.drivers).unwrap();
+    let log = cell::resolve(&host.own(), ROOT, "/sys/log").unwrap();
+    ops::put(&host.own(), log, b"<4>while it starts".to_vec()).unwrap();
+    s.tui = Tui::open(host.clone(), dev).unwrap();
+    s.host = host;
+    assert!(s.tui.frame(80, 24).unwrap().status.contains("steady"));
+    assert_eq!(s.history(), "");
+    assert_eq!(s.tui.tick(), Ok(Step::Changed));
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "while it starts");
+    assert_eq!(s.history(), "/sys/log [warn] while it starts\n");
 }
 
 /// Reading again mends it, and a person can do nothing about it.

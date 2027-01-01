@@ -5,7 +5,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_client_api::chrome::messages;
-use reovim_kernel_interface::{Calls, Error, Event, Flags, Handle, Kind, Rd};
+use reovim_kernel_interface::{
+    Calls, Error, Event, Flags, Handle, Kind, Rd, Rights,
+};
 use reovim_sdk::{cell, decode, log, ops, walk::ROOT};
 
 use super::State;
@@ -65,6 +67,18 @@ fn came(ctx: &dyn Calls, plugins: Rd) -> Result<u64, Error> {
     let time = cell::resolve(ctx, ROOT, "/sys/info/time")?;
     let clock = cell::resolve(ctx, ROOT, "/self/dev/clock")?;
     let born = ops::info(ctx, plugins)?.ctime;
+    let h = ctx.open(time, Rights::READ)?;
+    let came = closest(ctx, h, clock, born);
+    ops::shut(ctx, &[h]);
+    came
+}
+
+fn closest(
+    ctx: &dyn Calls,
+    time: Handle,
+    clock: Rd,
+    born: u64,
+) -> Result<u64, Error> {
     let mut closest = (u64::MAX, 0);
     for _ in 0..4 {
         let before = stamp(ctx, time)?;
@@ -77,8 +91,8 @@ fn came(ctx: &dyn Calls, plugins: Rd) -> Result<u64, Error> {
     Ok(closest.1)
 }
 
-fn stamp(ctx: &dyn Calls, time: Rd) -> Result<u64, Error> {
-    core::str::from_utf8(&ops::bytes(ctx, time)?)
+fn stamp(ctx: &dyn Calls, time: Handle) -> Result<u64, Error> {
+    core::str::from_utf8(&ops::read(ctx, time, 0, 64)?)
         .ok()
         .and_then(|text| text.trim().parse().ok())
         .ok_or(Error::Invalid)

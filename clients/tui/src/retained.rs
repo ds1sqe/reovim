@@ -337,6 +337,11 @@ fn fold_event(pane: &Pane, events: &[Event]) -> bool {
 }
 
 impl Tui {
+    /// Whether a frame has been laid out.
+    pub(super) fn drawn(&self) -> bool {
+        self.last_screen.borrow().is_some()
+    }
+
     pub(super) fn fold_pending_frame(
         &self,
         error: Error,

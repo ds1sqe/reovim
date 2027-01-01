@@ -46,6 +46,8 @@ fn scene(name: &str, notifications: bool) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     }
     let mut tui = Tui::open(host.clone(), dev).unwrap();
     frame(&mut tui);
+    // The turn that an editor takes after its first frame.
+    tui.tick().unwrap();
     (rig, host, editor, tui)
 }
 fn history(host: &Host) -> String {

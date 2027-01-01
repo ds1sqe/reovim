@@ -1509,7 +1509,7 @@ fn recoloured_region(role: &'static str) {
     let rig = Rig::new(role);
     rig.file("note", b"source\n");
     let (mut tui, stub, host) = hosted(&rig, Some("note"));
-    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    frame(&mut tui); // A notice is looked for in the turn after it.
     if role != "normal" {
         let bar = Rc::new(ThemeBar {
             role,
@@ -1517,8 +1517,8 @@ fn recoloured_region(role: &'static str) {
             draft: std::cell::OnceCell::new(),
         });
         host.load(role, bar.clone(), vec![bar]).unwrap();
-        tui.tick().unwrap();
     }
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
     let before = frame(&mut tui);
     let ctx = host.own();
     let at = cell::resolve(&ctx, ROOT, "/self/dev/theme").unwrap();

@@ -626,7 +626,7 @@ impl Tui {
         }
         let mut events = self.after();
         let host = self.host.clone();
-        let chrome = self.chrome.update(&host.own(), &events);
+        let chrome = self.chrome.update(&host.own(), &events, self.drawn());
         self.moved |= self.service("refresh chrome", chrome).unwrap_or(false);
         let passive = self.passive_views();
         self.service("refresh passive windows", passive)?;

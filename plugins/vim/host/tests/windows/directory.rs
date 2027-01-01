@@ -910,6 +910,9 @@ fn startup_retry_clears_the_single_opening_error_after_init() {
         .unwrap();
     let dev = ops::parent(&ctx, it.manager).unwrap();
     let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    // The turn after the first frame has the notice.
+    tui.frame(80, 23).unwrap();
+    tui.tick().unwrap();
     let failed = tui.frame(80, 23).unwrap().status;
     std::fs::set_permissions(&dir, original).unwrap();
     let error = "list directory dir: Denied";
