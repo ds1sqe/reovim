@@ -59,6 +59,8 @@ pub enum Fail {
     Signal,
     /// A hosted service the editor can continue without.
     Notice(String),
+    /// A server answers at the socket this one was to listen at.
+    Taken(String),
 }
 
 impl fmt::Display for Fail {
@@ -73,6 +75,7 @@ impl fmt::Display for Fail {
             Self::Sys(name, value, error) => {
                 write!(f, "--sys {name}={value}: {}", Fault::Kernel(*error))
             }
+            Self::Taken(name) => write!(f, "{}", taken(name)),
             Self::Pipe => Ok(()),
             Self::Signal if remote::left() => {
                 write!(f, "left during a wait for an answer")
@@ -189,25 +192,27 @@ fn socket(given: Option<String>) -> Result<String, Fail> {
     }
 }
 
-/// Where the bare editor listens: `--socket` as given, else the
-/// default socket while nothing answers there, else one named by this
-/// process, so a second editor neither takes the first one's socket nor
-/// goes without.
-fn free_socket(given: Option<String>) -> Result<String, Fail> {
+fn taken(name: &str) -> String {
+    let default = socket(None).is_ok_and(|it| it == name);
+    let option =
+        if default { String::new() } else { format!(" --socket {name}") };
+    format!(
+        "{name}: a server answers there already, \
+         `reovim tui{option}` attaches to it"
+    )
+}
+
+/// Where the bare editor listens: `--socket` as given, else the default
+/// socket, and if that cannot be had one named by this process. So a second
+/// editor does not take the first one's socket, and nothing that is wrong
+/// with the default name keeps a person from a file.
+fn sockets(given: Option<String>) -> Result<(String, Option<String>), Fail> {
     if given.is_some() {
-        return socket(given);
+        return Ok((socket(given)?, None));
     }
     let dir = reovim_host::dirs::runtime()?;
-    let default = format!("{dir}/reovim.sock");
-    // A link that opens says someone listens there; the probe ends
-    // before it is served. Anything else is a free name, or a socket
-    // file a killed editor left for `listen` to replace.
-    let taken =
-        reovim_host::link::open(&default).map(reovim_host::link::close).is_ok();
-    if taken {
-        return Ok(format!("{dir}/reovim-{}.sock", std::process::id()));
-    }
-    Ok(default)
+    let own = format!("{dir}/reovim-{}.sock", std::process::id());
+    Ok((socket(None)?, Some(own)))
 }
 
 fn usage() -> Fail {
@@ -265,9 +270,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, Fail> {
         }
         (None, rest) if root.is_none() => {
             let (line, files) = files_at(rest)?;
-            let socket =
-                startup::during("socket.select", || free_socket(given))?;
-            tui::bare(&socket, log.as_deref(), &sys, line, files)
+            let (socket, own) =
+                startup::during("socket.select", || sockets(given))?;
+            let sockets = (socket.as_str(), own.as_deref());
+            tui::bare(sockets, log.as_deref(), &sys, line, files)
                 .map(ExitCode::from)
         }
         _ => Err(usage()),

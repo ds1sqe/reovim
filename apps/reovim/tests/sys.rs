@@ -53,6 +53,38 @@ fn a_parameter_the_kernel_refuses_refuses_the_start() {
 }
 
 #[test]
+fn a_second_server_leaves_the_socket_to_the_first() {
+    // The second one is at `info`, so the level tells the two apart.
+    let first = Server::with("taken", &["loglevel=debug"], false);
+    let mut second = serving(&first.dir, &first.socket, &[], false)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let read =
+        BufReader::new(second.stderr.take().unwrap()).read_line(&mut said);
+    // One that took the socket says where it listens, and would stay.
+    let refused = said.contains("a server answers there already");
+    if !refused {
+        second.kill().unwrap();
+    }
+    let ended = second.wait().unwrap();
+    read.unwrap();
+    assert!(refused, "{said}");
+    assert_eq!(
+        said,
+        format!(
+            "reovim: {}: a server answers there already, \
+             `reovim tui --socket {}` attaches to it\n",
+            first.socket, first.socket
+        )
+    );
+    assert_eq!(ended.code(), Some(1));
+    assert_eq!(first.out(&["cat", "/sys/loglevel"]), "debug");
+}
+
+#[test]
 fn the_start_line_shows_the_control_characters_of_its_root() {
     let (dir, socket) = place("shown");
     let root = "r\x1b]2;T\x07";

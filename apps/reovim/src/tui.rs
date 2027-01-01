@@ -86,10 +86,10 @@ fn clip() -> reovim_client::Clip {
 }
 
 /// Bare `reovim`: the server on this thread over `/`, listening at
-/// `socket` and served between keys, so a cli or another tui reaches
-/// this editor.
+/// the first of `sockets` to be had and served between keys, so a cli or
+/// another tui reaches this editor.
 pub fn bare(
-    socket: &str,
+    sockets: (&str, Option<&str>),
     log: Option<&str>,
     sys: &[(String, String)],
     line: Option<usize>,
@@ -103,11 +103,9 @@ pub fn bare(
     // this one, so a panic gives the terminal back, then says where
     // the core went.
     crate::dump::watch(&kernel);
-    let links = Rc::new(RefCell::new(Links::listen(
-        socket,
-        Some(notifier.clone()),
-        &kernel,
-    )?));
+    let links = Links::listen_free(sockets, &notifier, &kernel)?;
+    let socket = links.socket().to_string();
+    let links = Rc::new(RefCell::new(links));
     let (mut sink, mut log_error) =
         match log.map(|path| Sink::open(&kernel, path)).transpose() {
             Ok(sink) => (sink, None),

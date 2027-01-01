@@ -26,6 +26,9 @@ use crate::{Entry, Error, Kind, Stat};
 
 #[path = "hosted/input.rs"]
 mod input;
+#[path = "hosted/listening.rs"]
+mod listening;
+pub use listening::{listen, listen_own};
 
 #[cfg(target_os = "linux")]
 pub fn thread_cpu() -> Result<u64, Error> {
@@ -418,13 +421,6 @@ impl Drop for WakeReceiver {
     fn drop(&mut self) {
         self.state.closed.store(true, Ordering::Release);
     }
-}
-
-pub fn listen(name: &str) -> Result<Listener, Error> {
-    if Path::new(name).exists() {
-        std::fs::remove_file(name)?;
-    }
-    Ok(Listener(UnixListener::bind(name)?))
 }
 
 pub fn accept(listener: &Listener) -> Result<Link, Error> {

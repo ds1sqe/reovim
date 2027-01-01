@@ -27,6 +27,10 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 - `:1,2w!` over an edit of another editor says so, as `:w!` does.
 - `:w` and `:bd` typed in one go on a server no longer say `abandon draft:
   Invalid`.
+- `reovim server` no longer takes the socket of a server that still answers.
+  It says so and ends, and the first one stays reachable with its unsaved text.
+  `reovim --socket` does the same. A file at that name that is no socket stays.
+  Without `--socket` the editor then takes a name of its own and starts.
 
 ## [0.16.0-alpha.2] - 2027-01-01
 

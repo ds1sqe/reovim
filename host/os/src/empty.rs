@@ -110,6 +110,10 @@ pub fn listen(_: &str) -> Result<Listener, Error> {
     Err(Error::Unsupported)
 }
 
+pub fn listen_own(_: &str) -> Result<Listener, Error> {
+    Err(Error::Unsupported)
+}
+
 pub fn accept(_: &Listener) -> Result<Link, Error> {
     Err(Error::Unsupported)
 }

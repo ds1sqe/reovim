@@ -1,5 +1,7 @@
 //! A message through a socket pair in one process, and the defaults.
 
+use std::os::unix::fs::FileTypeExt as _;
+
 use reovim_host::{Error, dirs, link};
 
 const FRAME_BYTES: usize = 70_000;
@@ -38,6 +40,97 @@ fn a_message_crosses_the_link_whole() {
     drop(listener);
     link::listen(&name).unwrap();
     let _ = std::fs::remove_file(&name);
+}
+
+#[test]
+fn a_name_someone_answers_at_stays_theirs() {
+    let name = socket("answered");
+    let listener = link::listen(&name).unwrap();
+    assert_eq!(link::listen(&name).map(|_| ()), Err(Error::Exists));
+    // The look left a link behind that ends at once; the next one works.
+    let probe = link::accept(&listener).unwrap();
+    assert!(link::recv(&probe, FRAME_BYTES).is_err());
+    let client = link::open(&name).unwrap();
+    link::send(&client, b"first", FRAME_BYTES).unwrap();
+    let end = link::accept(&listener).unwrap();
+    assert_eq!(link::recv(&end, FRAME_BYTES).unwrap(), b"first");
+    std::fs::remove_file(name).unwrap();
+}
+
+#[test]
+fn a_file_that_is_no_socket_is_not_replaced() {
+    let name = socket("file");
+    std::fs::write(&name, b"a text").unwrap();
+    assert_eq!(link::listen(&name).map(|_| ()), Err(Error::Unsupported));
+    assert_eq!(std::fs::read(&name).unwrap(), b"a text");
+    std::fs::remove_file(name).unwrap();
+}
+
+#[test]
+fn a_link_that_leads_nowhere_is_replaced() {
+    let name = socket("nowhere");
+    std::os::unix::fs::symlink(socket("no-such"), &name).unwrap();
+    let listener = link::listen(&name).unwrap();
+    assert!(std::fs::symlink_metadata(&name).unwrap().file_type().is_socket());
+    drop(listener);
+    std::fs::remove_file(name).unwrap();
+}
+
+/// One that has no room for another link is there all the same.
+#[test]
+fn a_listener_with_a_full_queue_keeps_its_name() {
+    let name = socket("full");
+    let listener = std::os::unix::net::UnixListener::bind(&name).unwrap();
+    rustix::net::listen(&listener, 0).unwrap();
+    let _waits = link::open(&name).unwrap();
+    assert_eq!(link::listen(&name).map(|_| ()), Err(Error::Exists));
+    std::fs::remove_file(name).unwrap();
+}
+
+#[test]
+fn a_start_does_not_wait_for_ever_for_its_turn() {
+    let dir = std::path::PathBuf::from(socket("turn"));
+    std::fs::create_dir(&dir).unwrap();
+    let name = dir.join("a").to_str().unwrap().to_string();
+    let held = std::fs::File::open(&dir).unwrap();
+    held.lock_shared().unwrap();
+    assert_eq!(link::listen(&name).map(|_| ()), Err(Error::Busy));
+    drop(link::listen_own(&name).unwrap());
+    held.unlock().unwrap();
+    drop(link::listen(&name).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_takes_a_socket() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::path::PathBuf::from(socket("unread"));
+    std::fs::create_dir(&dir).unwrap();
+    let mode = std::fs::Permissions::from_mode;
+    std::fs::set_permissions(&dir, mode(0o300)).unwrap();
+    let listener = link::listen(dir.join("a").to_str().unwrap());
+    std::fs::set_permissions(&dir, mode(0o700)).unwrap();
+    assert!(listener.is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn of_those_that_start_at_once_one_takes_a_dead_socket() {
+    let name = socket("at-once");
+    for _ in 0..50 {
+        drop(link::listen(&name).unwrap());
+        let gate = std::sync::Barrier::new(8);
+        let start = || {
+            gate.wait();
+            link::listen(&name)
+        };
+        let all = std::thread::scope(|scope| {
+            let started = [(); 8].map(|()| scope.spawn(start));
+            started.map(|one| one.join().unwrap())
+        });
+        assert_eq!(all.iter().filter(|one| one.is_ok()).count(), 1);
+    }
+    std::fs::remove_file(name).unwrap();
 }
 
 #[test]

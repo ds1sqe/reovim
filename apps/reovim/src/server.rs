@@ -328,15 +328,54 @@ impl Drop for Links {
     }
 }
 
+fn refused(socket: &str, error: reovim_host::Error) -> Fail {
+    let why = match error {
+        reovim_host::Error::Exists => return Fail::Taken(socket.to_string()),
+        reovim_host::Error::Unsupported => "not a socket",
+        reovim_host::Error::Busy => {
+            "another program keeps the directory locked, waited 2 seconds"
+        }
+        error => return error.into(),
+    };
+    Fail::Cli(format!("{socket}: {why}"))
+}
+
 impl Links {
+    /// Listen at `socket`. If that cannot be had, whatever the reason, the
+    /// name stays as it is and the links come in by `own`, if given.
+    pub fn listen_free(
+        (socket, own): (&str, Option<&str>),
+        wake: &wake::Sender,
+        kernel: &Kernel,
+    ) -> Result<Self, Fail> {
+        let wake = || Some(wake.clone());
+        let links = Self::listen(socket, wake(), kernel);
+        let (Err(_), Some(own)) = (&links, own) else { return links };
+        Self::over(link::listen_own(own), own, wake(), kernel)
+    }
+
+    /// The name these links came in by.
+    pub fn socket(&self) -> &str {
+        &self.socket
+    }
+
     /// Listen at `socket`, replacing a socket file left by an earlier
-    /// run.
+    /// run. One that a server answers at stays that server's.
     pub fn listen(
         socket: &str,
         wake: Option<wake::Sender>,
         kernel: &Kernel,
     ) -> Result<Self, Fail> {
-        let listener = link::listen(socket)?;
+        Self::over(link::listen(socket), socket, wake, kernel)
+    }
+
+    fn over(
+        listener: Result<link::Listener, reovim_host::Error>,
+        socket: &str,
+        wake: Option<wake::Sender>,
+        kernel: &Kernel,
+    ) -> Result<Self, Fail> {
+        let listener = listener.map_err(|error| refused(socket, error))?;
         let (sender, inbound) = sync_channel(MAX_LINKS);
         let files = Files { wake: wake.clone() };
         let (notifier, worker_pending) = worker_waker(&sender, wake.clone());
@@ -794,6 +833,9 @@ mod frame_tests;
 
 #[cfg(test)]
 mod quit_tests;
+
+#[cfg(test)]
+mod socket_tests;
 
 #[cfg(test)]
 mod rejoin_tests;

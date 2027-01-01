@@ -129,7 +129,7 @@ fn bare_editor_writes_for_a_quiet_attached_client() {
     if let Ok(socket) = std::env::var(SOCKET)
         && std::env::var_os(CHILD).is_some()
     {
-        crate::tui::bare(&socket, None, &[], None, &[])
+        crate::tui::bare((&socket, None), None, &[], None, &[])
             .unwrap_or_else(|error| panic!("{error}"));
         return;
     }
