@@ -463,6 +463,7 @@ impl Owned {
             Ok(None) => self.active = Some(active),
             Err(fault) if active.recovers(tree, &fault) => {
                 active.broken = active.broken_by(&fault);
+                tree.breaks += 1;
                 self.fault = Some(Fault::Carrier);
                 self.records.iter_mut().for_each(mark_uncertain);
                 active.flight = Flight::Reconnect;

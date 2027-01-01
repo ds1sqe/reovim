@@ -239,7 +239,10 @@ fn failed(slot: &RefCell<Option<Box<Capture>>>, reason: &'static str) {
     }
 }
 
-pub fn finish() {
+/// The first frame is out.
+pub fn finish(host: &Host) {
+    host.observe_startup(None);
+    host.shown();
     if observer().is_none() {
         return;
     }

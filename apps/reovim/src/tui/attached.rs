@@ -30,6 +30,7 @@ pub fn remote(
     let client = Remote::client(socket, credential, None)?;
     let (notifier, waiting) = wake::pair()?;
     let loaded = crate::client::loaded(client)?;
+    loaded.host.ask_once();
     let work = work()?;
     let home = std::env::var("HOME").ok().filter(|p| p.starts_with('/'));
     let found =

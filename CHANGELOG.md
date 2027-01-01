@@ -16,6 +16,9 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 - `:w !cmd`, `:w $VAR/x` and `:w %.bak` no longer make a file of that name.
   They are refused; a backslash, as in `:w \%.bak`, names such a file. `:up`,
   `:wq` and `:x` do the same.
+- A file opens in about half the time over a slow link, and a file many
+  directories down in less: the editor asks for each name once while it
+  starts.
 
 ### Fixed
 

@@ -68,6 +68,8 @@ impl About {
 pub(super) struct Facts {
     known: BTreeMap<About, Out>,
     asked: Vec<(RequestId, About)>,
+    /// While a start asks for each name once: the link it does so on.
+    once: Option<u64>,
 }
 
 impl Facts {
@@ -84,11 +86,49 @@ impl Facts {
 }
 
 impl Host {
+    /// Ask the server once for each name from here to [`Host::shown`], or
+    /// until the link breaks. A start walks the same path for each who
+    /// wants it, and over a slow link each step is a wait. A name that was
+    /// not there is asked for again.
+    ///
+    /// ```no_run
+    /// # fn start(host: &reovim_client::Host) {
+    /// host.ask_once();
+    /// host.shown();
+    /// # }
+    /// ```
+    pub fn ask_once(&self) {
+        let breaks = self.wire.borrow().breaks();
+        let mut facts = self.facts.borrow_mut();
+        facts.known.clear();
+        facts.once = Some(breaks);
+    }
+
+    /// The first frame is out: every name is asked for again.
+    ///
+    /// ```no_run
+    /// # fn drawn(host: &reovim_client::Host) {
+    /// host.shown();
+    /// # }
+    /// ```
+    pub fn shown(&self) {
+        self.facts.borrow_mut().once = None;
+    }
+
+    fn kept(&self, about: &About) -> Option<Out> {
+        let facts = self.facts.borrow();
+        let breaks = self.wire.borrow().breaks();
+        (facts.once == Some(breaks)).then(|| facts.known.get(about).cloned())?
+    }
+
     /// A question about a name in the server's tree. Where the answer
     /// would have to be waited for, it is the last one given, and `Busy`
     /// where there was none: that one is asked for in the background.
     pub(super) fn named(&self, op: Op) -> Answer {
         let Some(about) = About::of(&op) else { return self.sent(op) };
+        if let Some(out) = self.kept(&about) {
+            return Ok(out);
+        }
         let framed = self.in_frame();
         let answer =
             if framed { Err(Error::Busy) } else { self.sent(op.clone()) };

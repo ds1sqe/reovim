@@ -688,8 +688,7 @@ fn draw(
     observed(host, Stage::Handoff, start, result.is_err());
     result?;
     painted(queued, editor, &frame);
-    crate::startup::finish();
-    host.observe_startup(None);
+    crate::startup::finish(host);
     if let Some(traced) = traced {
         traced.finish(host, tui)?;
     }

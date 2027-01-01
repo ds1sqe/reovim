@@ -133,6 +133,8 @@ pub struct Tree {
     /// its way.
     heard: u64,
     lost: bool,
+    /// How often the link broke.
+    breaks: u64,
     broken_reply: Option<&'static str>,
     frame_depth: Rc<Cell<usize>>,
 }
@@ -175,6 +177,7 @@ impl Client {
             owned_busy: false,
             heard: 0,
             lost: false,
+            breaks: 0,
             broken_reply: None,
             frame_depth: Rc::new(Cell::new(0)),
         };
@@ -263,6 +266,10 @@ impl Client {
     #[must_use]
     pub const fn server_lost(&self) -> bool {
         self.tree.lost
+    }
+
+    pub(crate) const fn breaks(&self) -> u64 {
+        self.tree.breaks
     }
 
     /// Take the operation whose blocking reply broke the link since the
@@ -450,6 +457,7 @@ impl Tree {
     /// again in order. A second failure is terminal, but for `Busy`:
     /// the server is then yet to hear that the old link ended.
     fn recover(&mut self, seq: u64) -> Result<Reply<Out>, Fault> {
+        self.breaks += 1;
         if !self.named() {
             return Err(Fault::Carrier);
         }
