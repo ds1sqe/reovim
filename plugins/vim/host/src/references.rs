@@ -390,8 +390,11 @@ impl Editor {
         ctx: &dyn Calls,
         typed: &str,
     ) -> Option<String> {
-        self.name_here(typed, |name| self.at(ctx, name).is_some())
-            .map_err(|said| format!("{said}. A file here: ./{typed}"))
+        crate::saves::file_name(typed)
+            .and_then(|name| {
+                self.name_here(&name, |name| self.at(ctx, name).is_some())
+                    .map_err(|said| format!("{said}. A file here: ./{typed}"))
+            })
             .inspect_err(|said| self.fails(said))
             .ok()
     }

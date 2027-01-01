@@ -669,6 +669,10 @@ impl Buffers {
         if save.held.is_some() {
             return Ok(false);
         }
+        // Its reader has closed it. It is here until the server hears that.
+        if save.closed {
+            return Ok(true);
+        }
         save.closed = true;
         drop(state);
         ctx.unregister(rd)?;

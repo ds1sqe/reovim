@@ -623,6 +623,48 @@ fn some_lines_of_a_kept_edit_over_the_file_say_so_too() {
     assert_eq!(mine.editor.text(), PEER);
 }
 
+/// The window stays behind that edit, so the row offers no `u`.
+#[test]
+fn some_lines_over_an_edit_that_w12_told_of_say_so() {
+    for saved in [false, true] {
+        let (rig, mut mine, mut theirs) = both("told-lines", "ask");
+        mine.go("oM<Esc>");
+        theirs.go(":e!<CR>ggOPEER<Esc>");
+        if saved {
+            theirs.go(":w<CR>");
+        }
+        mine.go(":1,1w!<CR>");
+        assert_eq!(mine.shows(), pair(MINE, W12), "{saved}");
+        mine.go(":1,1w!<CR>");
+        let over = "written over edits elsewhere";
+        assert_eq!(mine.shows(), pair(MINE, over), "{saved}");
+        assert_eq!(rig.disk("f"), b"one\n", "{saved}");
+        mine.go("u");
+        assert_eq!(mine.shows(), pair(MINE, W12), "{saved}");
+    }
+}
+
+/// What the file had stays, so nothing is written over.
+#[test]
+fn lines_behind_the_own_file_go_over_no_edit_elsewhere() {
+    let (rig, mut mine, mut theirs) = both("told-append", "ask");
+    mine.go("oM<Esc>");
+    theirs.go(":e!<CR>ggOPEER<Esc>:w<CR>");
+    mine.go(":1w >><CR>");
+    assert_eq!(mine.shows(), pair(MINE, W12));
+    let had = rig.disk("f");
+    mine.go(":1w >><CR>");
+    assert_eq!(mine.shows(), pair(MINE, "appended"));
+    assert_eq!(rig.disk("f"), [&had[..], b"one\n"].concat());
+
+    let (rig, mut mine, _theirs) = saved_there("kept-append");
+    mine.go("oM<Esc>:1w >><CR>");
+    assert_eq!(mine.shows(), pair(MINE, "appended"));
+    assert_eq!(rig.disk("f"), [PEER.as_bytes(), b"one\n"].concat());
+    mine.go(":w<CR>");
+    assert_eq!(mine.shows(), pair(MINE, OVER));
+}
+
 #[test]
 fn a_window_that_follows_a_peer_without_rest_shows_the_end_of_it() {
     for lines in [1, 20_000] {
@@ -660,6 +702,8 @@ fn a_text_read_beside_a_peer_without_rest_is_not_written() {
         (":w copy<CR>", "W12"),
         (":1,2w copy<CR>", "W12"),
         (":1,2w!<CR>", "W12"),
+        (":w! >> copy<CR>", "W12"),
+        (":1,2w >><CR>", "W12"),
         (":w!<CR>", stale),
         ("x:w!<CR>", stale),
     ] {

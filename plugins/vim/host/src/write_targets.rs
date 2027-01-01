@@ -91,6 +91,11 @@ impl Editor {
         Ok(held.is_err())
     }
 
+    pub(super) fn is_there(&self, ctx: &dyn Calls, path: &str) -> bool {
+        self.at(ctx, path)
+            .is_some_and(|rd| matches!(Target::read(ctx, rd), Ok(Some(_))))
+    }
+
     pub(super) fn path_name(&self, ctx: &dyn Calls, rd: Rd) -> String {
         let name = self.where_source(ctx, true, Some(rd), None);
         name.ok().flatten().unwrap_or_default()

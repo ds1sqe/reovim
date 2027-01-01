@@ -10,7 +10,7 @@ fn pinned_save_names_the_attribute_and_how_to_save_the_edit() {
         [(KEEP_OWNER, "owner"), (KEEP_GROUP, "group"), (KEEP_MODE, "mode")]
     {
         assert_eq!(
-            super::pinned_refusal(cause).unwrap(),
+            super::refusals::pinned_refusal(cause).unwrap(),
             alloc::format!(
                 "E212: Can't open file for writing: Cannot keep the file's \
                  {attribute}. Use :w OTHERNAME to save under another name"
@@ -62,7 +62,7 @@ fn second_name_after_staging_refuses_and_removes_the_copy() {
     };
     ops::close(ctx, held).unwrap();
     assert_eq!(
-        super::pinned_refusal(&cause).unwrap(),
+        super::refusals::pinned_refusal(&cause).unwrap(),
         alloc::format!(
             "E212: Can't open file for writing: {} has other names and is too \
              large to be written over in place. Use :w OTHERNAME to save \

@@ -11,6 +11,9 @@ use crate::peers::theirs;
 /// The write went over an edit that this editor never showed. The edit is
 /// still in the shared history.
 const OVER: &str = "written over edits elsewhere: u shows them";
+/// So it is with some lines, but the text shown stays behind that edit and
+/// `u` does not lead to it.
+const LINES_OVER: &str = "written over edits elsewhere";
 
 /// What a write does with the text of other Clients.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,9 +150,17 @@ impl Editor {
         ctx: &dyn Calls,
         write: &mut Writing,
     ) -> &'static str {
+        if write.appends {
+            return "appended";
+        }
         match write.others {
             Others::None => return "written",
             Others::Saved => return "written, with another Client's changes",
+            Others::Replaced
+                if matches!(write.content, Content::Partial(_)) =>
+            {
+                return LINES_OVER;
+            }
             Others::Replaced | Others::Kept(..) => {}
         }
         let name = self.write_name(ctx, write);

@@ -2,7 +2,7 @@
 
 use super::{
     Calls, Editor, Effect, Error, Input, Mode, ROOT, Rd, Rights, TYPED,
-    canonical_only, cell, minibuffer, ops, options, prompt, regions, sh,
+    canonical_only, cell, minibuffer, ops, options, prompt, regions, saves, sh,
 };
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -241,7 +241,9 @@ impl Editor {
                 form,
             });
         };
-        let Some(name) = self.vims_own(ctx, first)? else {
+        let (own, bang) =
+            first.strip_suffix('!').map_or((first, ""), |own| (own, "!"));
+        let Some(name) = self.vims_own(ctx, own)? else {
             let found = sh::complete(ctx, &shell, line);
             return Ok(prompt::Completion {
                 text: line.into(),
@@ -250,14 +252,17 @@ impl Editor {
                 form: String::new(),
             });
         };
-        let normalized = format!("{name} {rest}");
+        let normalized = format!("{name}{bang} {rest}");
         let from = normalized.rfind(' ').map_or(0, |at| at + 1);
         let word = &normalized[from..];
         let candidates = match name {
             "set" => options(word),
-            "write" | "update" | "xit" | "exit" | "wq" | "edit" | "explore" => {
-                self.names(ctx, word)
+            "write" | "update" | "xit" | "exit" | "wq" => {
+                let begun = saves::file_name(word);
+                let names = self.names(ctx, begun.as_deref().unwrap_or(word));
+                names.iter().map(|name| saves::escaped(name)).collect()
             }
+            "edit" | "explore" => self.names(ctx, word),
             _ => Vec::new(),
         };
         Ok(prompt::Completion {

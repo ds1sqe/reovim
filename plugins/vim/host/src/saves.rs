@@ -3,13 +3,17 @@
 //! Range jobs replace bytes without changing a Buffer's published revision.
 
 mod all;
+mod append;
 mod copies;
 mod landed;
 mod quit;
+mod refusals;
 mod starting;
 mod stop;
 mod told;
+mod words;
 pub use quit::{Text, runs_after_save};
+use refusals::{file_error, occupied};
 #[cfg(test)]
 mod tests;
 use super::source_names::Named;
@@ -25,6 +29,7 @@ use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
 pub use starting::repeatable;
 use starting::{Begun, Later, start_source};
 pub use stop::{SILENT, Unwritten};
+pub use words::{escaped, file_name};
 
 use super::{
     Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, draft,
@@ -116,6 +121,8 @@ pub struct Writing {
     /// They go once it has ended.
     given: Option<u64>,
     others: Others,
+    /// It puts its lines behind what the file had.
+    appends: bool,
 }
 
 enum Overwrite {
@@ -396,17 +403,16 @@ impl Editor {
         if own
             && ops::info(ctx, stay.draft)?.apis.contains(&write_guard::hash())
         {
+            // W12 has told of it, or the write had stopped above.
+            let (_, behind) = self.shared(ctx, stay.draft)?;
             let told = self.told_version(ctx, stay.draft);
             let start = starting::partial(stay.h, told, bytes);
-            return self.begin(
-                ctx,
-                start,
-                Content::Partial(stay.draft),
-                Some(target),
-                None,
-            );
+            let content = Content::Partial(stay.draft);
+            let began = self.begin(ctx, start, content, Some(target), None)?;
+            self.goes_over(began, &Overwrite::Staged(behind));
+            return Ok(began);
         }
-        let start = starting::whole(target, bytes);
+        let start = starting::whole(target, None, bytes);
         self.begin(ctx, start, Content::Bytes(target), None, None)
     }
 
@@ -528,6 +534,7 @@ impl Editor {
             unheard: None,
             given: None,
             others,
+            appends: false,
         }));
         self.says("writing");
     }
@@ -598,6 +605,12 @@ impl Editor {
         write: &Writing,
         cause: &str,
     ) -> Result<String, Error> {
+        if write.appends
+            && cause == store::CHANGED
+            && !matches!(write.content, Content::Partial(_))
+        {
+            return Ok(append::changed(&write.named));
+        }
         if cause != "Stale" {
             return Ok(file_error(&write.named, cause));
         }
@@ -663,7 +676,10 @@ impl Editor {
         if let (Content::New(force), Ok(status)) = (content, &result)
             && status.error == "Stale"
         {
-            return self.failed_job(ctx, write, occupied(force));
+            let made = write.named.relative.as_deref();
+            let made = made.is_some_and(|name| self.is_there(ctx, name));
+            let error = occupied(&write.named, force, made);
+            return self.failed_job(ctx, write, error);
         }
         let (cause, directory, partial) = match result {
             Ok(status) => (status.error, status.directory, status.partial),
@@ -873,79 +889,6 @@ impl Editor {
         }
         Ok(())
     }
-}
-
-/// The line for a refused write, from what the write recorded when it
-/// started.
-fn file_error(named: &Named, cause: &str) -> String {
-    use reovim_fs_api::{MODE_CHANGED, PART_WRITTEN};
-    use reovim_text_api::{SOURCE_CHANGED, SOURCE_READ_ONLY};
-    if let Some(dir) = cause.strip_prefix(reovim_fs_api::NO_TEMPORARY) {
-        return format!("{E212}: Cannot create a temporary file in {dir}");
-    }
-    if let Some(line) = pinned_refusal(cause) {
-        return line;
-    }
-    let changed = cause.strip_prefix(MODE_CHANGED);
-    if let Some(copy) = changed.or_else(|| cause.strip_prefix(PART_WRITTEN)) {
-        let name = named.absolute.as_deref().unwrap_or("File");
-        return recovery(name, changed.is_some(), copy);
-    }
-    if cause == store::NOT_FILE {
-        return no_file(named.relative.as_deref().unwrap_or_default());
-    }
-    if cause == "Unsupported" {
-        return format!("{E212}: Streamed save requires atomic replacement");
-    }
-    if !matches!(cause, SOURCE_CHANGED | SOURCE_READ_ONLY | store::IS_DIRECTORY)
-    {
-        return format!("{E212}: {cause}");
-    }
-    let name =
-        named.relative.as_ref().map_or(String::new(), |s| format!("\"{s}\" "));
-    match cause {
-        SOURCE_CHANGED => format!("{name}{CHANGED}"),
-        SOURCE_READ_ONLY => {
-            format!("E505: {name}is read-only (add ! to override)")
-        }
-        _ if name.is_empty() => String::from("E502: Is a directory"),
-        _ => format!("E502: {name}is a directory"),
-    }
-}
-
-fn pinned_refusal(cause: &str) -> Option<String> {
-    use reovim_fs_api::{KEEP_GROUP, KEEP_MODE, KEEP_OWNER, OTHER_NAMES};
-    let reason = match cause {
-        KEEP_OWNER => String::from("Cannot keep the file's owner"),
-        KEEP_GROUP => String::from("Cannot keep the file's group"),
-        KEEP_MODE => String::from("Cannot keep the file's mode"),
-        _ => {
-            let name = cause.strip_prefix(OTHER_NAMES)?;
-            format!(
-                "{name} has other names and is too large to be written \
-                 over in place"
-            )
-        }
-    };
-    Some(format!(
-        "{E212}: {reason}. Use :w OTHERNAME to save under another name"
-    ))
-}
-
-fn recovery(name: &str, mode_changed: bool, copy: &str) -> String {
-    let issue = if mode_changed {
-        format!("the mode of {name} changed")
-    } else {
-        format!("{name} is part written")
-    };
-    if copy.is_empty() {
-        return format!("{E212}: {issue}");
-    }
-    format!("{E212}: {issue}; the whole text is in {copy}")
-}
-
-fn occupied(force: bool) -> String {
-    if force { format!("{E212}: Gone") } else { super::E13.into() }
 }
 
 /// A server that does not answer has not ended the write.

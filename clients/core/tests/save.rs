@@ -318,6 +318,29 @@ fn closing_before_capture_leaves_room_for_the_next_explicit_save() {
     ops::close(&host.own(), next).unwrap();
 }
 
+/// The server has not heard yet that the job was closed.
+#[test]
+fn a_draft_closes_right_behind_the_end_of_its_save() {
+    let (_rig, source, host, h) = fixture("save-close-behind", b"before\n");
+    let frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (job, held) = framed_job(&host, h);
+    until(&host, || source.started());
+    source.complete(Ok(()));
+    until(&host, || status(&host, held).done);
+    let ctx = host.own();
+    ops::close(&ctx, held).unwrap();
+    assert!(ops::info(&ctx, job).is_err());
+    drop(frame);
+    let list = cell::resolve(&ctx, ROOT, "/self/dev/buffers").unwrap();
+    let [draft] = ops::children(&ctx, list).unwrap()[..] else { panic!() };
+    ops::close(&ctx, h).unwrap();
+    let list = ctx.open(list, Rights::WRITE).unwrap();
+    let mut caller = &ctx as &dyn Calls;
+    assert_eq!(buffers::Call(&mut caller, list).close(draft), Ok(()));
+    assert_eq!(source.bytes(), b"saved before\n");
+}
+
 #[test]
 fn a_peer_history_call_cannot_overtake_an_uncaptured_save() {
     use reovim_kernel_interface::{Op, Reply};

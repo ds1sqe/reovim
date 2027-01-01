@@ -568,7 +568,7 @@ impl Driver for Fs {
                 .into();
         }
         if api == store::guarded::hash() {
-            return store::guarded::dispatch(self, ctx, rd, number, input)
+            return store::guarded::dispatch(&issuer, ctx, rd, number, input)
                 .into();
         }
         if api == store::version::hash() {

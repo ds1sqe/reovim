@@ -93,14 +93,24 @@ pub(super) fn partial(h: Handle, told: u64, bytes: Vec<u8>) -> Start {
     })
 }
 
-/// Lines that replace another file.
-pub(super) fn whole(target: Rd, bytes: Vec<u8>) -> Start {
+/// Lines that replace another file, one of the version `expected` alone if
+/// that is given.
+pub(super) fn whole(
+    target: Rd,
+    expected: Option<u64>,
+    bytes: Vec<u8>,
+) -> Start {
     let asked = Cell::new(None);
     watched(move |mut ctx| {
         let before = asked.take();
         let open = || ctx.open(target, Rights::WRITE);
         let h = before.map_or_else(open, Ok)?;
-        let job = store::Call(&mut ctx, h).start(bytes.clone());
+        let bytes = bytes.clone();
+        let job = match expected {
+            None => store::Call(&mut ctx, h).start(bytes),
+            Some(expected) => store::guarded::Call(&mut ctx, h)
+                .start(store::guarded::Replace { expected, bytes }),
+        };
         match job {
             // The answer comes to this handle.
             Err(Error::Cancelled) => asked.set(Some(h)),

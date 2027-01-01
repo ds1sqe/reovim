@@ -400,7 +400,9 @@ const fn answers(state: u8) -> u8 {
 fn starts_save(api: Hash) -> bool {
     let creation = reovim_fs_api::creation::hash();
     let make = reovim_fs_api::fs::hash();
-    [publish::hash(), write_guard::hash(), creation, make].contains(&api)
+    let behind = reovim_sdk::store::guarded::hash();
+    [publish::hash(), write_guard::hash(), creation, make, behind]
+        .contains(&api)
 }
 
 thread_local! {
@@ -933,6 +935,9 @@ fn a_copy_waits_for_the_edit_that_is_on_its_way() {
         late_as("silent-copy", b"xa\nb\nc\n", ":mount hex<CR>10l", "r6", save);
     assert_eq!(disk, b"ha\nb\nc\n");
 }
+
+#[path = "append_tests.rs"]
+mod append;
 
 #[path = "forced_tests.rs"]
 mod forced;

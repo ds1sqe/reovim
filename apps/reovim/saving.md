@@ -6,6 +6,25 @@ has changes or its file is not there. `~/` in NAME is the home directory. A
 NAME on another host, as in `:w x1c:~/a.rs`, is refused, also with `!`, and
 nothing is made; `./x1c:~/a.rs` is a file here
 ([references](references.md#between-hosts)).
+
+`:w >> NAME` puts the lines behind what the file has, `:2,3w >> NAME` some of
+them, and `:w >>` uses the file of the buffer. `:up` takes `>>` too. The
+buffer keeps its name and its changes. A file that is not there is refused;
+`:w! >> NAME` makes it. If the last line of the file has no end, the first
+new one goes on it, as in Vim. If another program changes the file meanwhile,
+it keeps its bytes and the row says to give the command again. A read-only
+file is refused with E505, and `:w! >> NAME` appends to it. A file over 64 MiB
+and lines of a view such as Hex are refused, also with `!`. Two limits come sooner, where the file
+would be over 16 MiB with the new lines: `:w >>` to the buffer's own file is
+refused, and so is a file with other hard links. `:w >> NAME` to any other
+file goes on up to 64 MiB.
+
+Vim gives some words of a `:w` another meaning. They make no file here:
+`:w !cmd` runs no command, and `$VAR`, `%` and `#` are not expanded. The row
+says so. For a file of that name write a backslash: `:w \!cmd`, `:w \$VAR`,
+`:w \%.bak`, `:w a\#1`, `:w \>>x`. The same holds for `:up`, `:wq` and `:x`.
+Tab writes the backslash where a name needs it.
+
 A symbolic link stays in place. The editor follows the link and builds the
 copy beside the file it points to. If the directory cannot hold a temporary
 file, the editor refuses the write and names the directory.

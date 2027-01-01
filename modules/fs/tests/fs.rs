@@ -865,6 +865,33 @@ fn closing_the_issuer_discards_an_unopened_copy() {
     assert!(!rig.dir.path("copy").exists());
 }
 
+/// Its file would be busy for as long as nobody can open the job.
+#[test]
+fn closing_the_issuer_discards_an_unopened_guarded_stage() {
+    let rig = Rig::new("lost-stage");
+    std::fs::write(rig.dir.path("f"), b"old").unwrap();
+    let rd = unclaimed_stage(&rig);
+    assert_eq!(rig.err(Op::Info { rd }), Error::Invalid);
+    unclaimed_stage(&rig);
+    assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"old");
+}
+
+fn unclaimed_stage(rig: &Rig) -> Rd {
+    use reovim_sdk::store::{guarded, version};
+    let rights = Rights::READ | Rights::WRITE | Rights::LINK;
+    let h = rig.open(rig.lookup(rig.root, "f"), rights);
+    let call =
+        |api, method, input| match rig.ok(Op::Call { h, api, method, input }) {
+            Out::Bytes(wire) => wire,
+            _ => panic!("no reply"),
+        };
+    let expected = decode(&call(version::hash(), 0, vec![])).unwrap();
+    let stage = encode(&guarded::Stage { expected, length: 4 });
+    let rd = decode(&call(guarded::hash(), 1, stage)).unwrap();
+    rig.ok(Op::Close { h });
+    rd
+}
+
 #[test]
 fn an_older_caller_cannot_start_or_seal_a_copy_it_cannot_read() {
     use reovim_fs_api::{copy, creation};

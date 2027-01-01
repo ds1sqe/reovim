@@ -115,14 +115,14 @@ impl store::Api for Fs {
     }
 }
 
-impl store::guarded::Api for Fs {
+impl store::guarded::Api for super::sources::Issuing<'_> {
     fn start(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         request: store::guarded::Replace,
     ) -> Result<Rd, Error> {
-        self.replace(ctx, rd, Some(request.expected), request.bytes)
+        self.fs.replace(ctx, rd, Some(request.expected), request.bytes)
     }
 
     fn begin(
@@ -131,9 +131,9 @@ impl store::guarded::Api for Fs {
         rd: Rd,
         request: store::guarded::Stage,
     ) -> Result<Rd, Error> {
-        let path = self.checked(ctx, rd, true)?;
-        let stage = Stage::Atomic(Some(request.expected));
-        self.stage(ctx, rd, path, request.length, stage)
+        let path = self.fs.checked(ctx, rd, true)?;
+        let stage = Stage::Guarded(request.expected, self.cookie);
+        self.fs.stage(ctx, rd, path, request.length, stage)
     }
 }
 
@@ -264,7 +264,9 @@ impl Fs {
 
 #[derive(Clone, Copy)]
 enum Stage {
-    Atomic(Option<u64>),
+    Atomic,
+    /// Over this version alone, for the handle that asked.
+    Guarded(u64, u64),
     New(u64),
     Copy(u64),
 }
@@ -280,7 +282,9 @@ impl Stage {
         let writer = match self {
             Self::Copy(_) => host::start_copy(path, length, wake),
             Self::New(_) => host::start_new(path, length, wake),
-            Self::Atomic(_) => host::start_staged(path, length, over, wake),
+            Self::Atomic | Self::Guarded(..) => {
+                host::start_staged(path, length, over, wake)
+            }
         }?;
         Ok(Writer::Stream { writer, at: 0, length, sealed: false })
     }
@@ -433,13 +437,7 @@ impl reovim_fs_api::creation::Api for super::sources::Issuing<'_> {
 
 impl store::staging::Api for Fs {
     fn begin(&self, ctx: &dyn Calls, rd: Rd, length: u64) -> Result<Rd, Error> {
-        self.stage(
-            ctx,
-            rd,
-            self.checked(ctx, rd, true)?,
-            length,
-            Stage::Atomic(None),
-        )
+        self.stage(ctx, rd, self.checked(ctx, rd, true)?, length, Stage::Atomic)
     }
 }
 
@@ -497,8 +495,10 @@ impl Fs {
         let flags = Flags::READ.union(Flags::WRITE);
         let creating = matches!(stage, Stage::New(_));
         let issuer = match stage {
-            Stage::New(cookie) | Stage::Copy(cookie) => Some(cookie),
-            Stage::Atomic(_) => None,
+            Stage::New(cookie)
+            | Stage::Copy(cookie)
+            | Stage::Guarded(_, cookie) => Some(cookie),
+            Stage::Atomic => None,
         };
         if creating {
             ctx.report(job, flags, &[store::staged::decl()])?;
@@ -514,7 +514,10 @@ impl Fs {
             )?;
         }
         let (status, over) = match stage {
-            Stage::Atomic(expected) => self.admitted(ctx, source, expected)?,
+            Stage::Atomic => self.admitted(ctx, source, None)?,
+            Stage::Guarded(expected, _) => {
+                self.admitted(ctx, source, Some(expected))?
+            }
             _ => (pending(), host::Expected::Any),
         };
         let (writer, status) = if status.done {

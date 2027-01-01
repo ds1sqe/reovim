@@ -4,6 +4,27 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 
 ## Unreleased
 
+### Added
+
+- `:w >> NAME` appends the text or a range to a file, `:w >>` to its own.
+  A read-only file needs `:w! >> NAME`.
+- Tab behind `:w`, `:up`, `:wq` and `:x`, also with a `!`, writes the backslash
+  that a file name with `%`, `#` or a leading `$`, `!` or `>` needs.
+
+### Changed
+
+- `:w !cmd`, `:w $VAR/x` and `:w %.bak` no longer make a file of that name.
+  They are refused; a backslash, as in `:w \%.bak`, names such a file. `:up`,
+  `:wq` and `:x` do the same.
+
+### Fixed
+
+- `:w! NAME` says so when another program has made that file meanwhile. It
+  said `Gone`.
+- `:1,2w!` over an edit of another editor says so, as `:w!` does.
+- `:w` and `:bd` typed in one go on a server no longer say `abandon draft:
+  Invalid`.
+
 ## [0.16.0-alpha.2] - 2027-01-01
 
 A pre-release with two fixes over 0.16.0-alpha.1.

@@ -191,6 +191,12 @@ impl Editor {
         if canonical(&named(ctx, rd)?) == "update" && !self.outdated(ctx)? {
             return Ok(String::new());
         }
+        if let Some(name) = path.strip_prefix(">>") {
+            let name = name.trim_start();
+            self.append(ctx, lines, name, bang)?;
+            self.tell_silent_lines(ctx, name)?;
+            return Ok(self.vim.borrow_mut().saying());
+        }
         if let Some(lines) = lines {
             return wrote(self, ctx, lines, &path, bang);
         }

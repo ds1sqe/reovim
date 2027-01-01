@@ -8,6 +8,7 @@ use alloc::rc::Rc;
 use reovim_client_api::draft;
 use reovim_fs_api::creation;
 use reovim_kernel_interface::Op;
+use reovim_sdk::store::guarded;
 use reovim_text_api::{bytes, text};
 
 #[derive(Clone)]
@@ -182,7 +183,7 @@ impl Editor {
             self.warn_stale(ctx, None)?;
             return Ok(false);
         }
-        self.start_copy(ctx, name, dest, move |ctx| {
+        self.start_copy(ctx, name, (dest, None), move |ctx| {
             source_image(ctx, h, source)
         })
     }
@@ -194,15 +195,26 @@ impl Editor {
         dest: Destination,
         bytes: Vec<u8>,
     ) -> Result<bool, Error> {
+        self.copy_over(ctx, name, (dest, None), bytes)
+    }
+
+    /// The same over a file of the version that is given, and no other.
+    pub(super) fn copy_over(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        over: (Destination, Option<u64>),
+        bytes: Vec<u8>,
+    ) -> Result<bool, Error> {
         let image = Image::Local(Rc::new(bytes));
-        self.start_copy(ctx, name, dest, move |_| Ok(image.clone()))
+        self.start_copy(ctx, name, over, move |_| Ok(image.clone()))
     }
 
     fn start_copy(
         &self,
         ctx: &dyn Calls,
         name: &str,
-        dest: Destination,
+        (dest, expected): (Destination, Option<u64>),
         image: impl Fn(&dyn Calls) -> Result<Image, Error> + 'static,
     ) -> Result<bool, Error> {
         if self.save_unfinished() {
@@ -225,8 +237,8 @@ impl Editor {
         };
         let start = Box::new(move |ctx: &dyn Calls| {
             let image = image(ctx)?;
-            let (job, held) =
-                Self::begin_copy(ctx, rd, file.as_deref(), image.len())?;
+            let to = (rd, file.as_deref(), expected);
+            let (job, held) = Self::begin_copy(ctx, to, image.len())?;
             let copy = Some(CopyJob { image, at: 0 });
             Ok(Begun { job, held, copy })
         });
@@ -246,15 +258,18 @@ impl Editor {
 
     fn begin_copy(
         mut ctx: &dyn Calls,
-        rd: Rd,
-        name: Option<&str>,
+        (rd, name, expected): (Rd, Option<&str>, Option<u64>),
         length: u64,
     ) -> Result<(Rd, Handle), Error> {
         let h = ctx.open(rd, Rights::WRITE | Rights::LINK)?;
-        let job = match name {
-            Some(name) => creation::Call(&mut ctx, h)
+        let job = match (name, expected) {
+            (Some(name), _) => creation::Call(&mut ctx, h)
                 .begin_new(creation::File { name: name.into(), length }),
-            None => reovim_fs_api::copy::Call(&mut ctx, h).begin(length),
+            (None, Some(expected)) => guarded::Call(&mut ctx, h)
+                .begin(guarded::Stage { expected, length }),
+            (None, None) => {
+                reovim_fs_api::copy::Call(&mut ctx, h).begin(length)
+            }
         };
         // A job that never got its bytes writes nothing.
         let job = job.map_err(repeatable);
