@@ -213,6 +213,34 @@ fn a_busy_peer_makes_a_long_read_only_so_much_longer() {
     assert!(b.pairs(draft, &content));
 }
 
+/// What `:w!` would go over is looked at before W12 offers it. That ends
+/// beside a peer who never rests.
+#[test]
+fn a_look_at_the_shared_text_ends_beside_a_peer_who_never_rests() {
+    let long = "é\n".repeat(50_000);
+    for (content, edits, most, stands) in [
+        // Each edit could make a read without a bound one request longer.
+        ("é\n", 500, 1, Ok(true)),
+        // One edit behind the first piece, which ends inside a letter.
+        (&*long, 1, 7, Ok(true)),
+        (&*long, 500, 30, Err(Error::Busy)),
+    ] {
+        let rig = Rig::new("between-look");
+        let b = Between::new(&rig, content);
+        b.plan.set(1, 0);
+        let draft = b.it.open(b.note);
+        insert(&mut b.peer.borrow_mut(), b.over, "ZZZ");
+        let look =
+            || b.it.on(|ctx| outside::Call(ctx, draft.h).can_overwrite());
+        b.plan.set(1, edits);
+        assert_eq!(look(), stands, "{} bytes", content.len());
+        let asked = b.plan.asked.get();
+        assert!(asked <= most, "{asked} requests for {}", content.len());
+        b.plan.set(1, 0);
+        assert_eq!(look(), Ok(true), "the peer rests");
+    }
+}
+
 fn finished(b: &Between, job: Handle) -> String {
     loop {
         let status = ops::read(&b.it.calls(), job, 0, 128).unwrap();

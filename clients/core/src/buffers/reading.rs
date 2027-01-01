@@ -19,7 +19,7 @@ pub(super) const TRIES: usize = 8;
 /// a text of several revisions instead gives up what is typed in it.
 pub(super) const SPOILT: usize = 4 << 20;
 /// The most that one request reads, and that no edit can come between.
-const PIECE: u32 = 65_536;
+pub(super) const PIECE: u32 = 65_536;
 
 /// What a draft reads from, and what the Buffer there offers.
 #[derive(Clone, Copy)]
@@ -129,7 +129,7 @@ impl Source {
         }
         // To start again would take too long: the rest is read as it is
         // now.
-        self.rest(ctx, &mut text)?;
+        rest(ctx, self.h, &mut text)?;
         Ok((text, Some(Conflict::Torn)))
     }
 
@@ -159,21 +159,25 @@ impl Source {
             return presentation(ctx, self.h, self.sized, page);
         }
         let mut text = Vec::new();
-        self.rest(ctx, &mut text)?;
+        rest(ctx, self.h, &mut text)?;
         Ok(text)
     }
+}
 
-    /// What follows `text`. A short piece is the last: to wait for an empty
-    /// one would never end beside a text that grows at each request.
-    fn rest(self, ctx: &dyn Calls, text: &mut Vec<u8>) -> Result<(), Error> {
-        let mut last = false;
-        while !last {
-            let piece = ops::read(ctx, self.h, text.len() as u64, PIECE)?;
-            last = piece.len() < PIECE as usize;
-            text.extend(piece);
-        }
-        Ok(())
+/// What follows `text`. A short piece is the last: to wait for an empty
+/// one would never end beside a text that grows at each request.
+pub(super) fn rest(
+    ctx: &dyn Calls,
+    h: Handle,
+    text: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut last = false;
+    while !last {
+        let piece = ops::read(ctx, h, text.len() as u64, PIECE)?;
+        last = piece.len() < PIECE as usize;
+        text.extend(piece);
     }
+    Ok(())
 }
 
 /// The request for what follows the first `read` bytes. It names the

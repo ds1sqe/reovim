@@ -1,5 +1,6 @@
 //! A forced write replaces the current head, never replays stale offsets.
 
+use super::reading::{PIECE, Source, rest};
 use super::{
     Buffers, Calls, Conflict, Draft, Error, Handle, Kind, PENDING_BYTES, Rc,
     Rd, String, Vec, Working, history, ops,
@@ -13,8 +14,22 @@ pub(super) struct Eligibility {
     valid: bool,
 }
 
-fn live_text(ctx: &dyn Calls, h: Handle) -> Result<String, Error> {
-    String::from_utf8(ops::whole(ctx, h)?).map_err(|_| Error::Invalid)
+/// The shared text as it is now. Where another Client types, pieces of two
+/// revisions can cut a letter in half: `raw` bytes are then read again, of
+/// one revision. `Busy` where that Client never rests.
+fn live_text(ctx: &dyn Calls, h: Handle, raw: bool) -> Result<String, Error> {
+    let mut text = Vec::new();
+    rest(ctx, h, &mut text)?;
+    let pieces = text.len() >= PIECE as usize;
+    if raw && pieces && core::str::from_utf8(&text).is_err() {
+        let source = Source { h, sized: false, versioned: true, raw };
+        let taken = source.taken(ctx, || Ok(None))?;
+        if taken.behind.is_some() {
+            return Err(Error::Busy);
+        }
+        text = taken.bytes;
+    }
+    String::from_utf8(text).map_err(|_| Error::Invalid)
 }
 
 impl Draft {
@@ -58,7 +73,7 @@ impl Buffers {
     ) -> Result<(), Error> {
         use reovim_kernel_interface::Op;
         let host = self.host.upgrade().ok_or(Error::Gone)?;
-        let (h, over) = self.on(rd, |d| (d.h, d.over))?;
+        let (h, over, raw) = self.on(rd, |d| (d.h, d.over, d.raw))?;
         let cached = self.state.borrow().eligibility.filter(|e| e.draft == rd);
         if cached.is_none() {
             ops::ready(ctx.submit(Op::Watch { h, on: true }))?;
@@ -72,7 +87,7 @@ impl Buffers {
                 Some(Eligibility { cursor, ..entry });
             return entry.valid.then_some(()).ok_or(Error::Invalid);
         }
-        let valid = match live_text(ctx, h) {
+        let valid = match live_text(ctx, h, raw) {
             Ok(_) => true,
             Err(Error::Invalid) => false,
             Err(error) => return Err(error),
@@ -97,7 +112,7 @@ impl Buffers {
         if tree.head != asked.head {
             return Err(Error::Stale);
         }
-        let bytes = live_text(ctx, h)?;
+        let bytes = live_text(ctx, h, self.on(rd, |d| d.raw)?)?;
         let pointer = ops::lookup(ctx, over, "source")?;
         if decode::<Rd>(&ops::bytes(ctx, pointer)?)? != source
             || history::Call(&mut ctx, h).tree()? != tree

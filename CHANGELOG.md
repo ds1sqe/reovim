@@ -31,6 +31,8 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
   It says so and ends, and the first one stays reachable with its unsaved text.
   `reovim --socket` does the same. A file at that name that is no socket stays.
   Without `--socket` the editor then takes a name of its own and starts.
+- A file that another window changes without a rest opens over a slow link. The
+  editor read its text again for each letter typed there, without an end.
 
 ## [0.16.0-alpha.2] - 2027-01-01
 
