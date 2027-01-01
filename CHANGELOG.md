@@ -32,10 +32,10 @@ It is a new program. Settings and modules of v0.14 do not carry over.
 
 ### Known limits
 
-- The server keeps no copy of unsaved text. When it ends, unsaved edits of
-  attached editors are lost. Save often there; `reovim FILE` alone has no
-  separate server.
-- The command language's `append` and `>>` into an open Buffer write back the
+- No copy of unsaved text is kept. It is lost when the editor is killed or its
+  terminal window is closed, with `reovim FILE` too, and when the server of
+  attached editors ends. Save often.
+- The command language's `append` and `pour` into an open Buffer write back the
   whole text. An edit made between their read and write is lost.
 - `:w >> NAME`, `:w !cmd`, `:w $VAR/x` and `:w %.bak` take the words as a
   file name.
