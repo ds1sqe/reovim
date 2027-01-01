@@ -6,7 +6,7 @@ take priority over feature count.
 
 ## Status
 
-v0.16.0-alpha.1 is the first release of the rebuilt editor, for trying out.
+v0.16.0-alpha.2 is a pre-release of the rebuilt editor, for trying out.
 It is a terminal editor with Vim keys, a server that several terminals can
 attach to, and a shell on the running editor. The
 [changelog](CHANGELOG.md) names what it does and its known limits. The web
@@ -20,8 +20,8 @@ is for Linux on x86_64 with glibc 2.39 or newer. It holds the editor and
 parsers for Rust, C, Markdown, Python, Lua, TOML, JSON, Fipe and HTML.
 
 ```sh
-tar -xzf reovim-0.16.0-alpha.1-x86_64-unknown-linux-gnu.tar.gz
-cd reovim-0.16.0-alpha.1-x86_64-unknown-linux-gnu
+tar -xzf reovim-0.16.0-alpha.2-x86_64-unknown-linux-gnu.tar.gz
+cd reovim-0.16.0-alpha.2-x86_64-unknown-linux-gnu
 mkdir -p ~/.local && cp -R bin share ~/.local/
 ~/.local/bin/reovim FILE
 ```

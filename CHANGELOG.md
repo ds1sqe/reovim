@@ -4,6 +4,10 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 
 ## Unreleased
 
+## [0.16.0-alpha.2] - 2027-01-01
+
+A pre-release with two fixes over 0.16.0-alpha.1.
+
 ### Fixed
 
 - `reovim cli watch` and other lines that follow leave at the first Ctrl-C
@@ -11,6 +15,25 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 - The command language's `append` and `pour` into an open Buffer add their
   bytes at its end and leave the rest alone. An edit that somebody made at the
   same moment was lost. One undo takes back one `append`.
+
+### Known limits
+
+- No copy of unsaved text is kept. It is lost when the editor is killed or its
+  terminal window is closed, with `reovim FILE` too, and when the server of
+  attached editors ends. Save often.
+- `append` and `pour` into a file write back the whole file or later pieces.
+  What another program writes to it at the same moment can be lost.
+- `:w >> NAME`, `:w !cmd`, `:w $VAR/x` and `:w %.bak` take the words as a
+  file name.
+- Files of more than 64 MiB are edited in a Hex view (`:mount hex`), which has
+  no Ctrl-F, Ctrl-D or search yet.
+- Over a slow link a file takes long to open: about 14 s at 60 ms there and
+  back.
+- A window with `upstream=follow` that holds an edit neither follows nor
+  reports the save of another window.
+- The web client and the Python and TypeScript SDKs are not part of this
+  release.
+- Only Linux on x86_64 with glibc 2.39 or newer is tested.
 
 ## [0.16.0-alpha.1] - 2026-12-30
 
