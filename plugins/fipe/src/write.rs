@@ -1,19 +1,24 @@
 //! File writes through the tree and the caller's granted rights.
 
+mod buffer;
+
+use alloc::string::String;
 use alloc::vec::Vec;
 use fipe::value::Value;
 use reovim_fs_api::climb::{climbed, parent_in_tree};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, env, ops, walk::ROOT};
 
+use crate::value::CallError;
+
 pub fn write(
     ctx: &dyn Calls,
     surface: &str,
     command: &str,
     args: &[Value],
-) -> Result<(), Error> {
+) -> Result<(), CallError> {
     let [Value::Text(path), Value::Seq(values)] = args else {
-        return Err(Error::Invalid);
+        return Err(Error::Invalid.into());
     };
     let mut bytes = values
         .iter()
@@ -25,6 +30,10 @@ pub fn write(
     let cwd = from(ctx, surface, path)?;
     let target = target(ctx, cwd, path)?;
     if command == "append" {
+        if let Some(buffer) = buffer::Buffer::at(ctx, target)? {
+            let refused = buffer.append(ctx, &bytes)?;
+            return refused.map_or(Ok(()), |words| Err(CallError::Said(words)));
+        }
         let mut held = ops::bytes(ctx, target)?;
         held.extend(bytes);
         bytes = held;
@@ -34,9 +43,9 @@ pub fn write(
     let written = ops::write(ctx, h, 0, bytes);
     let closed = ops::close(ctx, h);
     if usize::try_from(written?).ok() != Some(expected) {
-        return Err(Error::Busy);
+        return Err(Error::Busy.into());
     }
-    closed
+    Ok(closed?)
 }
 
 fn target(ctx: &dyn Calls, cwd: Rd, path: &str) -> Result<Rd, Error> {
@@ -68,7 +77,7 @@ fn target(ctx: &dyn Calls, cwd: Rd, path: &str) -> Result<Rd, Error> {
                 parent,
                 api,
                 &method,
-                encode(&alloc::string::String::from(name)),
+                encode(&String::from(name)),
             )?;
             decode(&out)
         }
@@ -101,7 +110,7 @@ pub fn pour(
     let (target, output) = opened.inspect_err(|_| {
         let _ = source.close(ctx);
     })?;
-    let offset = file_offset(ctx, target).inspect_err(|_| {
+    let end = end(ctx, target).inspect_err(|_| {
         let _ = source.close(ctx);
         let _ = ops::close(ctx, output);
     })?;
@@ -110,7 +119,7 @@ pub fn pour(
         reovim_kernel_interface::DriverId(0),
         parent,
         Vec::new(),
-        alloc::boxed::Box::new(Pour { source, target, output, offset }),
+        alloc::boxed::Box::new(Pour { source, target, output, end }),
     )
 }
 
@@ -128,13 +137,46 @@ struct Pour {
     source: cell::Open,
     target: Rd,
     output: reovim_kernel_interface::Handle,
-    offset: Option<u64>,
+    end: End,
 }
+
+/// Where the next piece of a stream goes.
+enum End {
+    /// Behind the text that a Buffer has at that moment.
+    Buffer(buffer::Buffer),
+    /// At this place of a file.
+    File(u64),
+    /// Behind what the target holds, all of it written again.
+    Whole,
+    /// Nowhere: a piece was refused. The words for it need a pause behind
+    /// them, as a reader that meets an error there drops them.
+    Refused,
+    /// Nowhere, and the words had their pause.
+    Told,
+}
+
+fn end(ctx: &dyn Calls, target: Rd) -> Result<End, Error> {
+    if let Some(buffer) = buffer::Buffer::at(ctx, target)? {
+        return Ok(End::Buffer(buffer));
+    }
+    Ok(file_offset(ctx, target)?.map_or(End::Whole, End::File))
+}
+
 impl cell::Follow for Pour {
     fn more(&mut self, ctx: &dyn Calls) -> Result<Option<Vec<u8>>, Error> {
+        if matches!(self.end, End::Told) {
+            return Err(Error::Stale);
+        }
+        if matches!(self.end, End::Refused) {
+            self.end = End::Told;
+            return Ok(Some(Vec::new()));
+        }
         let (bytes, ended) = self.source.more(ctx)?;
-        if !bytes.is_empty() {
-            self.append(ctx, bytes)?;
+        if !bytes.is_empty()
+            && let Some(words) = self.append(ctx, bytes)?
+        {
+            self.end = End::Refused;
+            return Ok(Some((words + "\n").into_bytes()));
         }
         Ok(if ended { None } else { Some(Vec::new()) })
     }
@@ -145,21 +187,31 @@ impl cell::Follow for Pour {
 }
 
 impl Pour {
-    fn append(&mut self, ctx: &dyn Calls, bytes: Vec<u8>) -> Result<(), Error> {
-        let (at, bytes) = if let Some(at) = self.offset {
-            (at, bytes)
-        } else {
-            let mut held = ops::bytes(ctx, self.target)?;
-            held.extend(bytes);
-            (0, held)
+    /// The words for a piece that did not get in.
+    fn append(
+        &mut self,
+        ctx: &dyn Calls,
+        bytes: Vec<u8>,
+    ) -> Result<Option<String>, Error> {
+        let (at, bytes) = match &self.end {
+            End::Buffer(buffer) => return buffer.append(ctx, &bytes),
+            End::File(at) => (*at, bytes),
+            End::Whole => {
+                let mut held = ops::bytes(ctx, self.target)?;
+                held.extend(bytes);
+                (0, held)
+            }
+            End::Refused | End::Told => return Err(Error::Stale),
         };
         let expected = bytes.len();
         let written = ops::write(ctx, self.output, at, bytes)?;
         if usize::try_from(written).ok() != Some(expected) {
             return Err(Error::Busy);
         }
-        self.offset = self.offset.map(|offset| offset + u64::from(written));
-        Ok(())
+        if let End::File(at) = &mut self.end {
+            *at += u64::from(written);
+        }
+        Ok(None)
     }
 }
 

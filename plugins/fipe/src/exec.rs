@@ -527,8 +527,7 @@ impl Executor {
                 name,
                 args,
             )
-            .map(|()| Value::Unit)
-            .map_err(Into::into);
+            .map(|()| Value::Unit);
         }
         if matches!(namespace, "cli" | "cli.env") {
             return crate::commands::call(
