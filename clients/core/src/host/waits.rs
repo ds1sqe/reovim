@@ -128,6 +128,7 @@ impl Host {
     /// ```
     pub fn commanded(&self, on: bool) {
         self.patience.command.set(on.then(|| self.now()));
+        self.command_asks_once(on && self.patience.bounded.get());
     }
 
     pub(crate) fn as_command<T>(&self, run: impl FnOnce() -> T) -> T {
@@ -200,6 +201,9 @@ impl Host {
     pub(super) fn sent(&self, op: Op) -> Answer {
         if let Some(answer) = self.ahead(&op) {
             return answer;
+        }
+        if !self.reads(&op) {
+            self.changed();
         }
         let mut wire = self.asked();
         if self.gives_up(&wire) {

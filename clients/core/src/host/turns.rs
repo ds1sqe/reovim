@@ -200,6 +200,7 @@ impl Host {
         let mut state = self.state.borrow_mut();
         for event in events.iter().filter(|event| event.seq > after) {
             state.push(*event);
+            self.changed();
         }
     }
 

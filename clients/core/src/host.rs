@@ -626,7 +626,7 @@ impl Host {
 
     pub(crate) fn draft_completion(&self, id: RequestId) -> Option<Completion> {
         let before = self.wire.borrow().event_cursor();
-        let receipt = self.wire.borrow_mut().take_completion(id)?;
+        let receipt = self.change_ended(id)?;
         if let Ok(Out::Events { events, .. }) = &receipt.result {
             self.cache_events(events, before);
         }

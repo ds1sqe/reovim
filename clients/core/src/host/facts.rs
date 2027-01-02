@@ -2,8 +2,8 @@
 //! may not wait for it.
 
 use super::{
-    Answer, BTreeMap, Error, Host, ModuleId, Op, Out, ROOT, Rd, Reply,
-    RequestId, String, Vec, local, refused,
+    Answer, BTreeMap, Completion, Error, Host, ModuleId, Op, Out, ROOT, Rd,
+    Reply, RequestId, String, Vec, local, refused,
 };
 
 /// Answers kept. They are dropped together past this many.
@@ -67,10 +67,16 @@ impl About {
 
 #[derive(Default)]
 pub(super) struct Facts {
-    known: BTreeMap<About, Out>,
+    /// Each with the age it was learned in.
+    known: BTreeMap<About, (Out, u64)>,
     asked: Vec<(RequestId, About)>,
     /// While a start asks for each name once: the link it does so on.
     once: Option<u64>,
+    /// While a command runs: the link it does so on.
+    command: Option<u64>,
+    /// Goes up with each command and each change. What a command learned
+    /// in an earlier age it asks for again.
+    age: u64,
     /// Answers to what was asked together, until each is taken.
     ahead: Vec<(Op, Answer)>,
 }
@@ -84,7 +90,7 @@ impl Facts {
         if self.known.len() >= KEPT {
             self.known.clear();
         }
-        self.known.insert(about, out.clone());
+        self.known.insert(about, (out.clone(), self.age));
     }
 }
 
@@ -127,7 +133,32 @@ impl Host {
     }
 
     fn kept(&self, about: &About) -> Option<Out> {
-        self.starts().then(|| self.facts.borrow().known.get(about).cloned())?
+        let facts = self.facts.borrow();
+        let (out, age) = facts.known.get(about)?;
+        let breaks = self.wire.borrow().breaks();
+        let kept = facts.once == Some(breaks)
+            || facts.command == Some(breaks) && *age == facts.age;
+        kept.then(|| out.clone())
+    }
+
+    /// A command asks once for each name, until something changes: it
+    /// walks the same paths for each who wants them.
+    pub(super) fn command_asks_once(&self, on: bool) {
+        let breaks = self.wire.borrow().breaks();
+        self.facts.borrow_mut().command = on.then_some(breaks);
+        self.changed();
+    }
+
+    /// Something at the server is not what it was.
+    pub(super) fn changed(&self) {
+        self.facts.borrow_mut().age += 1;
+    }
+
+    /// The end of a request by which a draft may have changed something.
+    pub(super) fn change_ended(&self, id: RequestId) -> Option<Completion> {
+        let receipt = self.wire.borrow_mut().take_completion(id)?;
+        self.changed();
+        Some(receipt)
     }
 
     /// The reply to each of `ops`: those for the server go out together, and
@@ -193,7 +224,7 @@ impl Host {
             self.facts.borrow_mut().learned(about, &answer);
             return answer;
         }
-        if let Some(out) = self.facts.borrow().known.get(&about) {
+        if let Some((out, _)) = self.facts.borrow().known.get(&about) {
             return Ok(out.clone());
         }
         self.ask_about(op, about);

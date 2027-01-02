@@ -1,4 +1,5 @@
-//! While an editor starts, the server is asked once for each name.
+//! While an editor starts or a command runs, the server is asked once for
+//! each name.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -6,7 +7,7 @@ use std::rc::Rc;
 
 use reovim_client::{Carrier, Client, Fault, Host};
 use reovim_kernel_interface::wire::{self, Message};
-use reovim_kernel_interface::{Error, Op, Out, Rd, Reply};
+use reovim_kernel_interface::{Error, Event, Handle, Kind, Op, Out, Rd, Reply};
 use reovim_sdk::ops;
 
 const DIR: Rd = Rd(7);
@@ -18,6 +19,8 @@ struct Server {
     asked: Cell<u32>,
     /// The next answer is lost with its link.
     breaks: Cell<bool>,
+    /// Another Client changed something: the number of its event.
+    event: Cell<u64>,
 }
 
 struct Link {
@@ -69,13 +72,22 @@ impl Server {
             }
             Op::Lookup { .. } => Ok(Out::Rd(Rd(5))),
             Op::Parent { .. } => Ok(Out::Rd(DIR)),
+            Op::Write { bytes, .. } => {
+                Ok(Out::Len(u32::try_from(bytes.len()).unwrap()))
+            }
             Op::Since { cursor } => Ok(Out::Events {
-                events: vec![],
-                cursor: *cursor,
+                events: self.events(*cursor),
+                cursor: self.event.get().max(*cursor),
                 serve: vec![],
             }),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn events(&self, after: u64) -> Vec<Event> {
+        let seq = self.event.get();
+        let event = Event { seq, rd: DIR, kind: Kind::Move, child: None };
+        (seq > after).then_some(event).into_iter().collect()
     }
 
     fn puts(&self, name: &str, rd: u64) {
@@ -154,4 +166,43 @@ fn a_broken_link_ends_what_was_kept() {
         assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1), "{waits}");
         assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1), "{waits}");
     }
+}
+
+/// An editor whose first frame is out, and that runs a command.
+fn commanding() -> (Host, Rc<Server>) {
+    let (host, server) = starting();
+    host.shown();
+    host.bound_waits();
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(10)), 1));
+    host.commanded(true);
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(10)), 1));
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(10)), 0));
+    server.puts("note", 11);
+    (host, server)
+}
+
+#[test]
+fn a_command_asks_for_a_name_once() {
+    let (host, server) = commanding();
+    host.commanded(false);
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1));
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1));
+}
+
+/// What the command itself changes, or another Client, may be a name.
+#[test]
+fn a_change_ends_what_a_command_knew() {
+    let (host, server) = commanding();
+    ops::write(&host.own(), Handle(1), 0, b"text".to_vec()).unwrap();
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1), "its own");
+
+    let (host, server) = commanding();
+    server.event.set(1);
+    ops::since(&host.own(), 0).unwrap();
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1), "another's");
+
+    let (host, server) = commanding();
+    server.breaks.set(true);
+    assert_eq!(ops::parent(&host.own(), Rd(12)), Ok(DIR));
+    assert_eq!(server.finds(&host, "note"), (Ok(Rd(11)), 1), "a new link");
 }

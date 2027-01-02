@@ -26,6 +26,8 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
   many directories down in a quarter: while it starts, the editor asks for
   each name once, leaves the notices of the log for after the text, and asks
   for several things at once where none of them needs another.
+- `:e` and other commands ask a server over a slow link once for each name,
+  which takes about a third off the time in which `:e` shows a file.
 
 ### Fixed
 
