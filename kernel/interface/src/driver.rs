@@ -295,6 +295,20 @@ pub trait Calls {
 
     /// Any caller op on handles from `open`, as this Module.
     fn submit(&self, op: Op) -> Reply<Out>;
+
+    /// Ops that need nothing of each other, and the reply to each in their
+    /// order. Over a link they can share one wait; here each is submitted
+    /// after the last.
+    ///
+    /// ```
+    /// # use reovim_kernel_interface::{Calls, Op, Out, Rd, Reply};
+    /// fn name_and_parent(ctx: &dyn Calls, rd: Rd) -> Vec<Reply<Out>> {
+    ///     ctx.together(vec![Op::Info { rd }, Op::Parent { rd }])
+    /// }
+    /// ```
+    fn together(&self, ops: Vec<Op>) -> Vec<Reply<Out>> {
+        ops.into_iter().map(|op| self.submit(op)).collect()
+    }
 }
 
 /// A unit of loading: one `start`, one `stop`, zero or more Drivers.

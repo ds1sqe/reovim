@@ -577,6 +577,10 @@ fn drain(host: &Host) -> Result<(), Error> {
         host.request_events();
         return Ok(());
     }
+    // The first frame does not wait for them; the turn after it has them.
+    if host.starts() {
+        return Ok(());
+    }
     if host.patience.bounded.get() {
         host.drain_bounded();
         return Ok(());

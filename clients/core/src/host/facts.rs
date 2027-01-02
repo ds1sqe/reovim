@@ -2,7 +2,8 @@
 //! may not wait for it.
 
 use super::{
-    Answer, BTreeMap, Error, Host, Op, Out, ROOT, Rd, RequestId, String, Vec,
+    Answer, BTreeMap, Error, Host, ModuleId, Op, Out, ROOT, Rd, Reply,
+    RequestId, String, Vec, local, refused,
 };
 
 /// Answers kept. They are dropped together past this many.
@@ -70,6 +71,8 @@ pub(super) struct Facts {
     asked: Vec<(RequestId, About)>,
     /// While a start asks for each name once: the link it does so on.
     once: Option<u64>,
+    /// Answers to what was asked together, until each is taken.
+    ahead: Vec<(Op, Answer)>,
 }
 
 impl Facts {
@@ -113,12 +116,64 @@ impl Host {
     /// ```
     pub fn shown(&self) {
         self.facts.borrow_mut().once = None;
+        self.wire.borrow_mut().close_now();
+    }
+
+    /// Whether an editor starts on a link that is whole. What it has not to
+    /// know before the first frame does not wait for an answer.
+    pub(super) fn starts(&self) -> bool {
+        let breaks = self.wire.borrow().breaks();
+        self.facts.borrow().once == Some(breaks)
     }
 
     fn kept(&self, about: &About) -> Option<Out> {
-        let facts = self.facts.borrow();
-        let breaks = self.wire.borrow().breaks();
-        (facts.once == Some(breaks)).then(|| facts.known.get(about).cloned())?
+        self.starts().then(|| self.facts.borrow().known.get(about).cloned())?
+    }
+
+    /// The reply to each of `ops`: those for the server go out together, and
+    /// each is then done as if it were alone, with its answer there already.
+    /// A turn that may not wait for the server asks for one after the other.
+    pub(super) fn together(
+        &self,
+        module: ModuleId,
+        ops: Vec<Op>,
+    ) -> Vec<Reply<Out>> {
+        let waits = !self.in_frame() && !self.waits_bounded();
+        let asks = ops.iter().filter(|op| waits && self.goes_out(op));
+        let asks: Vec<_> = asks.cloned().collect();
+        if asks.len() > 1 {
+            let answers = self.wire.borrow_mut().requests(asks.clone());
+            let answers =
+                answers.into_iter().map(|out| out.map_err(|f| refused(&f)));
+            self.facts.borrow_mut().ahead =
+                asks.into_iter().zip(answers).collect();
+        }
+        let replies =
+            ops.into_iter().map(|op| self.submitted(module, op)).collect();
+        // Of two equal questions the second may have known its answer. What
+        // is left must not answer a later one.
+        self.facts.borrow_mut().ahead.clear();
+        replies
+    }
+
+    /// Whether `op` goes to the server as it is, with the next answer.
+    fn goes_out(&self, op: &Op) -> bool {
+        let known = || About::of(op).is_some_and(|a| self.kept(&a).is_some());
+        match op {
+            Op::Info { rd } | Op::Parent { rd } => !local(rd.0) && !known(),
+            Op::Read { h, .. } => !local(h.0),
+            Op::Call { h, api, method, .. } => {
+                !local(h.0) && !self.composition_call(*api, *method)
+            }
+            _ => false,
+        }
+    }
+
+    /// The answer to `op` where it was asked for together with others.
+    pub(super) fn ahead(&self, op: &Op) -> Option<Answer> {
+        let ahead = &mut self.facts.borrow_mut().ahead;
+        let at = ahead.iter().position(|(asked, _)| asked == op)?;
+        Some(ahead.remove(at).1)
     }
 
     /// A question about a name in the server's tree. Where the answer
@@ -164,7 +219,30 @@ impl Host {
             return;
         };
         let (_, about) = facts.asked.remove(0);
-        let answer = receipt.result.map_err(|fault| super::refused(&fault));
+        let answer = receipt.result.map_err(|fault| refused(&fault));
         facts.learned(about, &answer);
+    }
+}
+
+/// The server's `/sys/decls`, walked to once and kept. It is asked for
+/// only when a lookup names a hash this Host published, so no other
+/// local op pays a wire message for it; a reader that walked there
+/// itself has left the way in [`Fixed`] already.
+pub(super) fn decls_rd(host: &Host) -> Option<Rd> {
+    if let Some(rd) = host.state.borrow().fixed.decls {
+        return Some(rd);
+    }
+    let sys = found(host.sent(Op::Lookup { rd: ROOT, name: "sys".into() }))?;
+    let rd = found(host.sent(Op::Lookup { rd: sys, name: "decls".into() }))?;
+    let fixed = &mut host.state.borrow_mut().fixed;
+    (fixed.sys, fixed.decls) = (Some(sys), Some(rd));
+    Some(rd)
+}
+
+/// The rd a finished `Lookup` answered.
+fn found(answer: Answer) -> Option<Rd> {
+    match answer.ok()? {
+        Out::Rd(rd) => Some(rd),
+        _ => None,
     }
 }

@@ -98,11 +98,11 @@ fn shows(test: &str, name: &str, most: usize) {
 
 #[test]
 fn a_file_is_shown_after_few_answers() {
-    shows("opening-flat", "note", 82);
+    shows("opening-flat", "note", 73);
 }
 
 /// The names above a file cost one walk, not one for each who asks.
 #[test]
 fn a_file_far_down_is_shown_after_few_answers() {
-    shows("opening-deep", "a/b/c/d/e/f/g/note", 103);
+    shows("opening-deep", "a/b/c/d/e/f/g/note", 94);
 }

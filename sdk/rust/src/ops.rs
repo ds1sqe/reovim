@@ -303,15 +303,21 @@ pub fn where_is(ctx: &dyn Calls, rd: Rd) -> Result<String, Error> {
     let mut names: Vec<String> = Vec::new();
     let mut at = rd;
     while at != ROOT {
-        let Some(name) = info(ctx, at)?.name else {
+        // Both at once, for the two may be a slow link away.
+        let asks = alloc::vec![Op::Info { rd: at }, Op::Parent { rd: at }];
+        let mut replies = ctx.together(asks).into_iter().map(ready);
+        let name = match replies.next().ok_or(Error::Invalid)?? {
+            Out::Info(info) => info.name,
+            _ => return Err(Error::Invalid),
+        };
+        let Some(name) = name else {
             return Ok(format!("rd:{}", rd.0));
         };
         if names.len() == DEEP {
             return Ok(format!("rd:{}", rd.0));
         }
         names.push(name);
-        // `..` is the walk's own move to the parent.
-        at = cell::resolve(ctx, at, "..")?;
+        at = rd_of(&replies.next().ok_or(Error::Invalid)??)?;
     }
     names.reverse();
     Ok(format!("/{}", names.join("/")))

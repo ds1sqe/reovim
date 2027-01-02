@@ -39,7 +39,7 @@ mod turns;
 mod waits;
 
 use children::children;
-use facts::{Facts, Fixed};
+use facts::{Facts, Fixed, decls_rd};
 use pending::Pending;
 use posts::Posts;
 use turns::{Turns, since};
@@ -1195,6 +1195,10 @@ impl Calls for HostCalls<'_> {
     fn submit(&self, op: Op) -> Reply<Out> {
         self.host.submitted(self.module, op)
     }
+
+    fn together(&self, ops: Vec<Op>) -> Vec<Reply<Out>> {
+        self.host.together(self.module, ops)
+    }
 }
 
 /// `register` is allowed under `/self` and under any rd this Module
@@ -1314,21 +1318,6 @@ fn published(host: &Host, rd: Rd, name: &str) -> Option<Rd> {
     let name = format!("{:016x}", hash.0);
     let owner = Owner::Decl(hash);
     Some(s.insert(rd, Some(&name), owner, Flags::READ, now))
-}
-
-/// The server's `/sys/decls`, walked to once and kept. It is asked for
-/// only when a lookup names a hash this Host published, so no other
-/// local op pays a wire message for it; a reader that walked there
-/// itself has left the way in [`Fixed`] already.
-fn decls_rd(host: &Host) -> Option<Rd> {
-    if let Some(rd) = host.state.borrow().fixed.decls {
-        return Some(rd);
-    }
-    let sys = found(host.sent(Op::Lookup { rd: ROOT, name: "sys".into() }))?;
-    let rd = found(host.sent(Op::Lookup { rd: sys, name: "decls".into() }))?;
-    let fixed = &mut host.state.borrow_mut().fixed;
-    (fixed.sys, fixed.decls) = (Some(sys), Some(rd));
-    Some(rd)
 }
 
 fn info(host: &Host, rd: Rd) -> Answer {
@@ -1531,14 +1520,6 @@ fn ready<T>(reply: Reply<T>) -> Result<T, Error> {
     match reply {
         Reply::Ready(result) => result,
         Reply::Pending(_) => Err(Error::Invalid),
-    }
-}
-
-/// The rd a finished `Lookup` answered.
-fn found(answer: Answer) -> Option<Rd> {
-    match answer.ok()? {
-        Out::Rd(rd) => Some(rd),
-        _ => None,
     }
 }
 

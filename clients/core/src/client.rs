@@ -30,12 +30,44 @@ const CHUNK: u32 = 64 * 1024;
 /// and the start of the next on two threads, in either order.
 const REJOIN: u64 = 10_000_000_000;
 
+/// Requests on their way at one time. The server knows the last 64 answers
+/// again where the link breaks, so that nothing is done twice.
+const TOGETHER: usize = 64;
+/// Their bytes: a socket takes them all before the first reply is read.
+const TOGETHER_BYTES: usize = 64 * 1024;
+
 /// Moves one message out and brings the next reply in. The app gives a
 /// link; a test or the integrated form an in-process `Connection`.
 pub trait Carrier {
     /// # Errors
     /// `Carrier` when the other end is gone.
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault>;
+
+    /// Several messages, and the reply to each in their order, up to the
+    /// first failure. By default one goes out after the other is answered.
+    ///
+    /// ```
+    /// use reovim_client::{Carrier, Fault};
+    /// struct Echo;
+    /// impl Carrier for Echo {
+    ///     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+    ///         Ok(bytes.to_vec())
+    ///     }
+    /// }
+    /// let frames = [b"a".to_vec(), b"b".to_vec()];
+    /// assert_eq!(Echo.exchange_all(&frames), frames.map(Ok));
+    /// ```
+    fn exchange_all(
+        &mut self,
+        frames: &[Vec<u8>],
+    ) -> Vec<Result<Vec<u8>, Fault>> {
+        let mut whole = true;
+        let exchanges = frames.iter().map_while(|frame| {
+            let reply = whole.then(|| self.exchange(frame));
+            reply.inspect(|reply| whole = reply.is_ok())
+        });
+        exchanges.collect()
+    }
 
     /// Admit owned bytes without waiting or running a provider body.
     /// On refusal no bytes were sent. A successful admission has exactly
@@ -135,6 +167,8 @@ pub struct Tree {
     lost: bool,
     /// How often the link broke.
     breaks: u64,
+    /// Handles to close with the next request.
+    later: Vec<Handle>,
     broken_reply: Option<&'static str>,
     frame_depth: Rc<Cell<usize>>,
 }
@@ -178,6 +212,7 @@ impl Client {
             heard: 0,
             lost: false,
             breaks: 0,
+            later: Vec::new(),
             broken_reply: None,
             frame_depth: Rc::new(Cell::new(0)),
         };
@@ -392,7 +427,11 @@ impl Tree {
     /// Pending asks retain their token; every Ready error is terminal.
     /// Never serves Client operations while its wire is borrowed.
     fn exchange(&mut self, message: &Message) -> Result<Out, Fault> {
-        let mut reply = self.exchanged(message)?;
+        let reply = self.exchanged(message)?;
+        self.followed(reply)
+    }
+
+    fn followed(&mut self, mut reply: Reply<Out>) -> Result<Out, Fault> {
         while let Reply::Pending(token) = reply {
             reply = self.exchanged(&Message::Request(Op::Ask { token }))?;
             self.pause_pending(&reply);
@@ -411,27 +450,119 @@ impl Tree {
 
     /// One wire exchange without following a pending token recursively.
     fn exchanged(&mut self, message: &Message) -> Result<Reply<Out>, Fault> {
-        self.blocking_allowed()?;
-        let (seq, bytes) = self.endpoint.send_bounded(message)?;
-        let at = (self.clock)();
-        let reply = self.carrier.exchange(&bytes).and_then(|answer| {
-            self.counted(at, bytes.len(), answer.len());
-            self.reply(seq, &answer).ok_or(Fault::Wire)
-        });
-        match reply {
-            Ok(reply) => {
-                self.heard = (self.clock)();
-                return Ok(reply);
-            }
-            Err(Fault::Wire) => self.broken_reply = Some(operation(message)),
-            Err(Fault::Carrier) => {}
-            Err(other) => return Err(other),
+        self.replied(alloc::vec![message.clone()])?.pop().ok_or(Fault::Wire)
+    }
+
+    /// The answer to each of `ops`, which need nothing of each other. They
+    /// go out together, as many as the server can be asked for again. What
+    /// fails does so alone: nobody has to ask again for what was done.
+    pub(crate) fn requests(&mut self, ops: Vec<Op>) -> Vec<Result<Out, Fault>> {
+        let (mut answers, mut ops) = (Vec::new(), ops.into_iter().peekable());
+        while ops.peek().is_some() {
+            let group = group(&mut ops, TOGETHER - self.later.len());
+            self.grouped(group, &mut answers);
         }
-        // No further traffic on a link that returned untrusted bytes.
-        // Only the existing Session can replay an admitted effect.
-        let recovered = self.recover(seq);
-        self.lost = recovered.is_err();
-        recovered.map_err(|_| Fault::Carrier)
+        answers
+    }
+
+    fn grouped(
+        &mut self,
+        group: Vec<Message>,
+        answers: &mut Vec<Result<Out, Fault>>,
+    ) {
+        let asked = group.len();
+        match self.replied(group) {
+            Ok(replies) => {
+                answers.extend(replies.into_iter().map(|r| self.followed(r)));
+            }
+            Err(fault) => {
+                answers.extend((0..asked).map(|_| Err(fault.clone())));
+            }
+        }
+    }
+
+    /// `h` closed at the server with the next request, whose wait it shares.
+    pub(crate) fn close_later(&mut self, h: Handle) {
+        self.handles.retain(|open| *open != h);
+        self.later.push(h);
+        if self.later.len() == TOGETHER / 2 {
+            self.close_now();
+        }
+    }
+
+    /// What [`Self::close_later`] left. A handle that is gone is closed.
+    pub(crate) fn close_now(&mut self) {
+        if !self.later.is_empty() {
+            let _ = self.replied(Vec::new());
+        }
+    }
+
+    /// The replies to `messages`, sent together behind what is to be closed.
+    fn replied(
+        &mut self,
+        messages: Vec<Message>,
+    ) -> Result<Vec<Reply<Out>>, Fault> {
+        self.blocking_allowed()?;
+        let closed = self.later.len();
+        let later = self.later.iter().map(|h| Op::Close { h: *h });
+        let messages: Vec<_> =
+            later.map(Message::Request).chain(messages).collect();
+        let (seqs, frames) = self.framed(&messages)?;
+        self.later.clear();
+        let at = (self.clock)();
+        let answers = self.carrier.exchange_all(&frames);
+        let mut replies = Vec::new();
+        match self.taken(at, &seqs, &frames, answers, &mut replies) {
+            Ok(()) | Err(Fault::Carrier) => {}
+            Err(Fault::Wire) => {
+                self.broken_reply = messages.get(replies.len()).map(operation);
+            }
+            Err(refused) => return Err(refused),
+        }
+        if replies.len() == messages.len() {
+            self.heard = (self.clock)();
+        } else {
+            // No further traffic on a link that returned untrusted bytes.
+            // Only the existing Session can replay an admitted effect.
+            let recovered = self.recover(&seqs[replies.len()..]);
+            self.lost = recovered.is_err();
+            replies.extend(recovered.map_err(|_| Fault::Carrier)?);
+        }
+        Ok(replies.split_off(closed))
+    }
+
+    /// The replies in `answers`, up to the first that is none.
+    fn taken(
+        &mut self,
+        at: u64,
+        seqs: &[u64],
+        frames: &[Vec<u8>],
+        answers: Vec<Result<Vec<u8>, Fault>>,
+        replies: &mut Vec<Reply<Out>>,
+    ) -> Result<(), Fault> {
+        for (n, answer) in answers.into_iter().enumerate() {
+            let answer = answer?;
+            self.counted(at, frames[n].len(), answer.len());
+            replies.push(self.reply(seqs[n], &answer).ok_or(Fault::Wire)?);
+        }
+        Ok(())
+    }
+
+    /// Each message as it goes out, or none of them where one is too long.
+    fn framed(
+        &mut self,
+        messages: &[Message],
+    ) -> Result<(Vec<u64>, Vec<Vec<u8>>), Fault> {
+        let framed = messages.iter().map(|m| self.endpoint.send_bounded(m));
+        let framed: Vec<_> = framed.collect();
+        let refused = framed.iter().find_map(|sent| sent.as_ref().err());
+        let Some(refused) = refused.copied() else {
+            return Ok(framed.into_iter().flatten().unzip());
+        };
+        for (seq, _) in framed.into_iter().flatten() {
+            self.endpoint.withdraw_unsent(seq);
+        }
+        Err(refused.into())
     }
 
     fn reply(&mut self, seq: u64, bytes: &[u8]) -> Option<Reply<Out>> {
@@ -456,7 +587,7 @@ impl Tree {
     /// credential into the same Session, then everything unanswered
     /// again in order. A second failure is terminal, but for `Busy`:
     /// the server is then yet to hear that the old link ended.
-    fn recover(&mut self, seq: u64) -> Result<Reply<Out>, Fault> {
+    fn recover(&mut self, seqs: &[u64]) -> Result<Vec<Reply<Out>>, Fault> {
         self.breaks += 1;
         if !self.named() {
             return Err(Fault::Carrier);
@@ -466,8 +597,15 @@ impl Tree {
         while !self.rejoined(since)? {
             self.carrier.rejoining();
         }
-        let answer = resend(&mut self.endpoint, self.carrier.as_mut(), seq)?;
-        self.reply(seq, &answer).ok_or(Fault::Carrier)
+        let mut replies = Vec::new();
+        for (seq, bytes) in self.endpoint.unanswered().to_vec() {
+            let answer = self.carrier.exchange(&bytes)?;
+            let reply = self.reply(seq, &answer);
+            let asked = seqs.contains(&seq);
+            let reply = asked.then(|| reply.ok_or(Fault::Carrier));
+            replies.extend(reply.transpose()?);
+        }
+        Ok(replies)
     }
 
     /// One `Connect` as this caller, on the link opened at `since`;
@@ -722,23 +860,30 @@ impl Tree {
     }
 }
 
-/// Everything unanswered again, in order; the answer to `seq` raw, the
-/// others into the `Endpoint`.
-fn resend(
-    endpoint: &mut Endpoint,
-    carrier: &mut dyn Carrier,
-    seq: u64,
-) -> Result<Vec<u8>, Fault> {
-    let mut ours = None;
-    for (at, bytes) in endpoint.unanswered().to_vec() {
-        let answer = carrier.exchange(&bytes)?;
-        if at == seq {
-            ours = Some(answer);
-        } else {
-            endpoint.receive(&answer);
-        }
+/// The next of `ops` that go out together: at most `most`, and no more
+/// bytes than a socket takes, but always one.
+fn group(
+    ops: &mut core::iter::Peekable<impl Iterator<Item = Op>>,
+    most: usize,
+) -> Vec<Message> {
+    let (mut group, mut room) = (Vec::new(), TOGETHER_BYTES);
+    while group.len() < most
+        && let Some(op) = ops.next_if(|op| group.is_empty() || size(op) <= room)
+    {
+        room = room.saturating_sub(size(&op));
+        group.push(Message::Request(op));
     }
-    ours.ok_or(Fault::Carrier)
+    group
+}
+
+/// About as many bytes as `op` takes in a message.
+const fn size(op: &Op) -> usize {
+    64 + match op {
+        Op::Lookup { name, .. } => name.len(),
+        Op::Write { bytes, .. } => bytes.len(),
+        Op::Call { input, .. } => input.len(),
+        _ => 0,
+    }
 }
 
 /// `Out::Unit` or a wrong shape.

@@ -40,7 +40,7 @@ impl Host {
         if rights != Rights::WRITE || log != Some(rd) {
             return None;
         }
-        if !self.in_frame() && !self.waits_bounded() {
+        if !self.in_frame() && !self.waits_bounded() && !self.starts() {
             return None;
         }
         let mut state = self.state.borrow_mut();
@@ -90,7 +90,7 @@ impl Host {
     /// Lines sent now, as long as the server answers. Those of a frame or
     /// a silent server stay for later turns.
     fn send_posts(&self) {
-        if self.in_frame() || self.silent() {
+        if self.in_frame() || self.silent() || self.starts() {
             return;
         }
         while self.posts.borrow().log.is_some() && self.answers() {

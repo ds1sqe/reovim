@@ -120,6 +120,34 @@ fn held_socket_reply_does_not_block_send_or_try_receive() {
     finished(worker);
 }
 
+/// All are on their way before the first is answered, and a link that ends
+/// between two answers keeps the ones that came.
+#[test]
+fn requests_that_go_together_share_one_wait() {
+    let socket = Socket::new();
+    let listener = link::listen(&socket.0).unwrap();
+    let (mut remote, worker) =
+        Remote::open(&socket.0).unwrap_or_else(|e| panic!("{e}"));
+    let peer = link::accept(&listener).unwrap();
+    let frames = [b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
+    let asked = frames.clone();
+    let server = thread::spawn(move || {
+        let takes = || link::recv(&peer, MAX_FRAME_BYTES).unwrap();
+        assert_eq!([takes(), takes(), takes()], asked);
+        for reply in &asked {
+            link::send(&peer, reply, MAX_FRAME_BYTES).unwrap();
+        }
+        assert_eq!([takes(), takes(), takes()], asked);
+        link::send(&peer, b"a", MAX_FRAME_BYTES).unwrap();
+    });
+    assert_eq!(remote.exchange_all(&frames), frames.clone().map(Ok));
+    let cut = [Ok(b"a".to_vec()), Err(Fault::Carrier)];
+    assert_eq!(remote.exchange_all(&frames), cut);
+    server.join().unwrap();
+    drop(remote);
+    finished(worker);
+}
+
 #[test]
 fn repeated_drop_interrupts_a_held_receive_and_the_worker_exits() {
     let socket = Socket::new();

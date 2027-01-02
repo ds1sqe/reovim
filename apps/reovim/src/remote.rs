@@ -89,7 +89,8 @@ impl Silence {
 }
 
 enum Command {
-    Frame(Vec<u8>),
+    /// They go out together; the replies come in their order.
+    Frames(Vec<Vec<u8>>),
     Reconnect,
 }
 
@@ -209,7 +210,7 @@ impl Carrier for Remote {
         if bytes.len() > MAX_FRAME_BYTES {
             return Err(Error::Invalid.into());
         }
-        self.command(Command::Frame(bytes))?;
+        self.command(Command::Frames(vec![bytes]))?;
         self.follows();
         Ok(())
     }
@@ -230,14 +231,31 @@ impl Carrier for Remote {
     }
 
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-        if bytes.len() > MAX_FRAME_BYTES {
-            return Err(Error::Invalid.into());
+        let reply = self.exchange_all(&[bytes.to_vec()]).pop();
+        reply.unwrap_or(Err(Fault::Carrier))
+    }
+
+    fn exchange_all(
+        &mut self,
+        frames: &[Vec<u8>],
+    ) -> Vec<Result<Vec<u8>, Fault>> {
+        if frames.iter().any(|bytes| bytes.len() > MAX_FRAME_BYTES) {
+            return vec![Err(Error::Invalid.into())];
         }
         self.follows();
-        self.blocking_send(Command::Frame(bytes.to_vec()))?;
-        let receive = &self.receive;
-        let asked = term::asked();
-        wait_for_reply(&mut self.silence, asked, || receive.recv_timeout(TICK))
+        if let Err(fault) = self.blocking_send(Command::Frames(frames.to_vec()))
+        {
+            return vec![Err(fault)];
+        }
+        let mut replies = Vec::new();
+        while replies.len() < frames.len()
+            && replies.last().is_none_or(Result::is_ok)
+        {
+            let (receive, asked) = (&self.receive, term::asked());
+            let wait = || receive.recv_timeout(TICK);
+            replies.push(wait_for_reply(&mut self.silence, asked, wait));
+        }
+        replies
     }
 
     fn reconnect(&mut self) -> Result<(), Fault> {
@@ -295,18 +313,40 @@ fn io_loop(
 ) {
     let mut connected = true;
     while let Ok(command) = commands.recv() {
-        let result = match command {
+        let frames = match command {
             Command::Reconnect => {
                 connected = reconnect(&mut end, socket, control);
                 continue;
             }
-            Command::Frame(bytes) if connected => exchanged(&end, &bytes),
-            Command::Frame(_) => Err(Fault::Carrier),
+            Command::Frames(frames) => frames,
         };
-        if replies.send(result).is_err() {
+        let sent =
+            if connected { sent(&end, &frames) } else { Err(Fault::Carrier) };
+        if !answered(&end, &sent, frames.len(), replies) {
             return;
         }
     }
+}
+
+/// One reply for each of `frames`, up to the first failure. Whether anybody
+/// still takes them.
+fn answered(
+    end: &Link,
+    sent: &Result<(), Fault>,
+    frames: usize,
+    replies: &SyncSender<Reply>,
+) -> bool {
+    for _ in 0..frames {
+        let reply = sent.clone().and_then(|()| received(end));
+        let failed = reply.is_err();
+        if replies.send(reply).is_err() {
+            return false;
+        }
+        if failed {
+            break;
+        }
+    }
+    true
 }
 
 fn reconnect(
@@ -328,11 +368,15 @@ fn reconnect(
     true
 }
 
-fn exchanged(link: &Link, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-    link::send(link, bytes, MAX_FRAME_BYTES).map_err(|error| match error {
+fn sent(link: &Link, frames: &[Vec<u8>]) -> Result<(), Fault> {
+    let send = |bytes: &Vec<u8>| link::send(link, bytes, MAX_FRAME_BYTES);
+    frames.iter().try_for_each(send).map_err(|error| match error {
         link::FrameError::Invalid => Fault::Kernel(Error::Invalid),
         link::FrameError::Host(_) => Fault::Carrier,
-    })?;
+    })
+}
+
+fn received(link: &Link) -> Result<Vec<u8>, Fault> {
     link::recv(link, MAX_FRAME_BYTES).map_err(|error| match error {
         link::FrameError::Invalid => Fault::Wire,
         link::FrameError::Host(_) => Fault::Carrier,

@@ -5,8 +5,8 @@
 //! take that edit at a wrong place.
 
 use alloc::vec::Vec;
-use reovim_kernel_interface::{Calls, Error, Handle};
-use reovim_sdk::ops;
+use reovim_kernel_interface::{Calls, Error, Handle, Op, Out};
+use reovim_sdk::{decode, encode, ops};
 use reovim_text_api::{bytes, history};
 
 use super::Conflict;
@@ -20,6 +20,9 @@ pub(super) const TRIES: usize = 8;
 pub(super) const SPOILT: usize = 4 << 20;
 /// The most that one request reads, and that no edit can come between.
 pub(super) const PIECE: u32 = 65_536;
+
+/// How many of them one wait brings, half of what may be spoilt.
+const TOGETHER: usize = 32;
 
 /// What a draft reads from, and what the Buffer there offers.
 #[derive(Clone, Copy)]
@@ -119,11 +122,10 @@ impl Source {
             return Err(Error::Stale);
         }
         let mut text = Vec::new();
-        let read = self.filled(ctx, &shape, &mut text);
+        let read = self.filled(ctx, &shape, &mut text, spoilt);
         if read != Err(Error::Stale) {
             return read.map(|()| (text, None));
         }
-        *spoilt += text.len();
         if *spoilt <= SPOILT {
             return Err(Error::Stale);
         }
@@ -133,19 +135,38 @@ impl Source {
         Ok((text, Some(Conflict::Torn)))
     }
 
+    /// The pieces need nothing of each other, so the first try asks for
+    /// many at once. Beside a peer who edits that is in vain, and the next
+    /// tries stop at the first piece refused.
     fn filled(
         self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         shape: &bytes::Snapshot,
         text: &mut Vec<u8>,
+        spoilt: &mut usize,
     ) -> Result<(), Error> {
+        let most = if *spoilt == 0 { TOGETHER } else { 1 };
         while (text.len() as u64) < shape.length {
-            let next = piece(shape, text.len());
-            let piece = bytes::Call(&mut ctx, self.h).read(next)?;
-            (!piece.is_empty()).then_some(()).ok_or(Error::Invalid)?;
-            text.extend(piece);
+            let (from, pieces) = (text.len(), self.asks(shape, text.len()));
+            let asks: Vec<_> = pieces.take(most).collect();
+            let asked = asks.len() * PIECE as usize;
+            append(ctx, asks, text).inspect_err(|_| *spoilt += from + asked)?;
         }
         Ok(())
+    }
+
+    fn asks(
+        self,
+        shape: &bytes::Snapshot,
+        from: usize,
+    ) -> impl Iterator<Item = Op> {
+        let length = usize::try_from(shape.length).unwrap_or(usize::MAX);
+        (from..length).step_by(PIECE as usize).map(move |at| Op::Call {
+            h: self.h,
+            api: bytes::hash(),
+            method: 1,
+            input: encode(&piece(shape, at)),
+        })
     }
 
     /// The text as it comes, of no revision in particular. A page is still
@@ -162,6 +183,23 @@ impl Source {
         rest(ctx, self.h, &mut text)?;
         Ok(text)
     }
+}
+
+/// The pieces that `asks` are answered with, behind `text`.
+fn append(
+    ctx: &dyn Calls,
+    asks: Vec<Op>,
+    text: &mut Vec<u8>,
+) -> Result<(), Error> {
+    for reply in ctx.together(asks) {
+        let Out::Bytes(piece) = ops::ready(reply)? else {
+            return Err(Error::Invalid);
+        };
+        let piece: Vec<u8> = decode(&piece)?;
+        (!piece.is_empty()).then_some(()).ok_or(Error::Invalid)?;
+        text.extend(piece);
+    }
+    Ok(())
 }
 
 /// What follows `text`. A short piece is the last: to wait for an empty

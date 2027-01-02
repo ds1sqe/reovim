@@ -198,6 +198,9 @@ impl Host {
     /// something is `Cancelled` then: it may be done there all the same,
     /// and to ask it again on its handle is to ask for that answer.
     pub(super) fn sent(&self, op: Op) -> Answer {
+        if let Some(answer) = self.ahead(&op) {
+            return answer;
+        }
         let mut wire = self.asked();
         if self.gives_up(&wire) {
             drop(wire);
@@ -214,6 +217,10 @@ impl Host {
     pub(super) fn closed(&self, h: Handle) -> Answer {
         let op = Op::Close { h };
         self.turns.borrow_mut().disowned(h);
+        if self.starts() && !self.in_frame() {
+            self.wire.borrow_mut().close_later(h);
+            return Ok(Out::Unit);
+        }
         let mut wire = self.asked();
         if self.gives_up(&wire) {
             drop(wire);

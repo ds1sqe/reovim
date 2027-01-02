@@ -840,5 +840,8 @@ mod socket_tests;
 #[cfg(test)]
 mod rejoin_tests;
 
+#[cfg(test)]
+mod together_tests;
+
 #[cfg(all(test, target_os = "linux"))]
 mod signal_tests;
