@@ -306,8 +306,8 @@ class Editor:
         sequence = self.frame_sequence + len(arrivals)
         first = unseen = self.frame_sequence + 1
         services = attempt.setdefault("continuation_service_ns", [])
-        deadline = time.monotonic() + 5
         saving = attempt["operation"] == "save" and not self.baseline
+        deadline = time.monotonic() + (60 if saving else 5)  # As disk-wait.sh.
         probing = not self.baseline and any(self.active.values())
         while True:
             if saving and save_written(frame):
@@ -341,7 +341,7 @@ class Editor:
             if settled and written and not ready and sequence == emitted:
                 break
             if time.monotonic() >= deadline:
-                raise TimeoutError("syntax/save did not settle within 5 seconds")
+                raise TimeoutError("syntax/save did not settle in time")
             while True:
                 frame = self.frame(deadline)
                 self.signature = self.semantic(frame)
