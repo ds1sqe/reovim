@@ -553,6 +553,14 @@ fn keys_go_on_while_the_server_says_nothing() {
                 (":wq<CR>", "file"),
                 (":w other<CR>", "other"),
                 (":1,1w! other<CR>", "other"),
+                (
+                    ":w a-name-for-which-the-row-has-no-room-beside-the-reason<CR>",
+                    "…-room-beside-the-reason",
+                ),
+                (
+                    ":1w a-name-for-which-the-row-has-no-room-beside-the-reason<CR>",
+                    "…-room-beside-the-reason",
+                ),
             ] {
                 typed(tui, save);
                 let shown = tui.frame(80, 24).unwrap().status;

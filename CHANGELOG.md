@@ -41,6 +41,8 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
   Without `--socket` the editor then takes a name of its own and starts.
 - A file that another window changes without a rest opens over a slow link. The
   editor read its text again for each letter typed there, without an end.
+- The row of a save that a silent server did not take keeps its reason in sight
+  behind a long file name. The name filled the row.
 
 ## [0.16.0-alpha.2] - 2027-01-01
 

@@ -218,7 +218,7 @@ impl Editor {
         }
         let left = self.unwritten.borrow();
         let names: Vec<_> =
-            left.names.iter().map(|(name, _)| name.as_str()).collect();
+            left.names.iter().map(|(name, _)| cut(name)).collect();
         let names = names.join(", ");
         drop(left);
         self.fails(&unanswered(&names));
@@ -229,7 +229,7 @@ impl Editor {
     /// knows its end until the word comes, and nothing waits for that.
     pub(super) fn start_unheard(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let mut writing = self.writing.take().ok_or(Error::Closed)?;
-        let name = self.write_name(ctx, &writing);
+        let name = cut(&self.write_name(ctx, &writing));
         let word =
             format!("not known whether {name} was written: {SILENT} yet");
         self.fails(&word);
@@ -279,7 +279,7 @@ impl Editor {
         let busy = gave_up || self.vim.borrow().notice().2.ends_with(": Busy");
         let silent = (busy || self.other_waits(path)) && self.unanswered(ctx);
         if silent {
-            self.fails(&unanswered(&name));
+            self.fails(&unanswered(&cut(&name)));
         }
         // It may answer again by now, and the lines are still not written.
         if busy || silent {
