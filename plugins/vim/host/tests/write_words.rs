@@ -344,8 +344,24 @@ fn a_file_of_many_mib_grows_too() {
     assert_eq!(scene.says(":w! >> new<CR>"), "appended");
     assert!(scene.has("new", &text));
     let said = scene.says(":1w >><CR>");
-    assert!(said.contains("old would be over 16 MiB"), "{said}");
+    assert!(said.contains("old would reach 16 MiB"), "{said}");
     assert!(scene.has("old", &text));
+}
+
+/// The message needs some room itself, so the limit is a little below.
+#[test]
+fn the_own_file_grows_up_to_one_message() {
+    const LARGEST: usize = (16 << 20) - 4096;
+    let mut scene = Scene::new("one-message");
+    let mut had = b"0123456789abcde\n".repeat(LARGEST / 16 - 1);
+    scene.rig.file("old", &had);
+    scene.go(":e old<CR>");
+    assert_eq!(scene.says(":1w >><CR>"), "appended");
+    had.extend(b"0123456789abcde\n");
+    assert!(scene.has("old", &had));
+    let said = scene.says(":1w >><CR>");
+    assert!(said.contains("old would reach 16 MiB"), "{said}");
+    assert!(scene.has("old", &had));
 }
 
 /// The parts are guarded as the one message is.

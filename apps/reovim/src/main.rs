@@ -109,6 +109,7 @@ usage: reovim server [--socket PATH] [--root DIR] [--log PATH] [--sys N=V]
        reovim tui [--socket PATH] [+N] [FILE...]
        reovim view [--socket PATH] [--color[=WHEN]] DISPLAY
        reovim [--socket PATH] [--log PATH] [--sys N=V] [+N] [FILE...]
+       reovim --version | --help
 defaults: --socket <runtime dir>/reovim.sock, --root <working directory>;
 the bare form edits every FILE, or none; the first is shown and +N is
 its line; it listens at the default socket, or at reovim-<pid>.sock
@@ -232,6 +233,15 @@ fn colored(when: When) -> bool {
 }
 
 fn run(args: Vec<String>) -> Result<ExitCode, Fail> {
+    // Alone they are no name of a file; `./--help` is.
+    if args == ["--version"] {
+        let version = concat!("reovim ", env!("CARGO_PKG_VERSION"), "\n");
+        return cli::write(version.as_bytes()).map(|()| ExitCode::SUCCESS);
+    }
+    if args == ["--help"] {
+        let usage = format!("{USAGE}\n");
+        return cli::write(usage.as_bytes()).map(|()| ExitCode::SUCCESS);
+    }
     let mut args = args.into_iter().peekable();
     let command = match args.peek().map(String::as_str) {
         Some("server" | "cli" | "tui" | "view") => args.next(),

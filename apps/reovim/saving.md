@@ -15,7 +15,7 @@ one goes on it, as in Vim. If another program changes the file meanwhile, it
 keeps its bytes and the row says to give the command again. A read-only file is
 refused with E505, and `:w! >> NAME` appends to it. A file over 64 MiB and
 lines of a view such as Hex are refused, also with `!`. Two limits come sooner,
-where the file would be over 16 MiB with the new lines: `:w >>` to the buffer's
+where the file would reach 16 MiB with the new lines: `:w >>` to the buffer's
 own file is refused, and so is a file with other hard links. `:w >> NAME` to
 any other file goes on up to 64 MiB, if its directory takes a new file.
 

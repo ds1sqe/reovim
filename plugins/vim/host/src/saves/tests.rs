@@ -222,3 +222,15 @@ fn an_edit_elsewhere_asked_for_in_vain_is_not_written_over() {
     };
     asked_in_vain("vain-edit", &asks, change, "W12: ");
 }
+
+#[test]
+fn an_escaped_name_is_read_back() {
+    let ends = ["a", "!a", ">a", ">>a", "$A", "%", "a!", "a\\$b", "#\\"];
+    for name in ends
+        .iter()
+        .flat_map(|end| (0..4).map(move |count| "\\".repeat(count) + end))
+    {
+        let typed = super::escaped(&name);
+        assert_eq!(super::file_name(&typed), Ok(name), "{typed}");
+    }
+}

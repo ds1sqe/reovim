@@ -161,6 +161,21 @@ fn cd_above_a_link_is_where_a_shell_stands() {
     }
 }
 
+#[test]
+fn the_version_and_the_usage_need_no_terminal_and_no_server() {
+    let (dir, _) = common::place("version");
+    let says = |args: &[&str]| {
+        let output = common::app(&dir).args(args).output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.success(), text)
+    };
+    let version = concat!("reovim ", env!("CARGO_PKG_VERSION"), "\n");
+    assert_eq!(says(&["--version"]), (true, version.into()));
+    let (helped, usage) = says(&["--help"]);
+    assert!(helped && usage.starts_with("usage: reovim server "), "{usage}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `reovim cli` without a server: what a run could not do, and
 /// `--help`, which needs no link at all.
 #[test]

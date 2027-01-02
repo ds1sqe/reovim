@@ -10,6 +10,8 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
   A read-only file needs `:w! >> NAME`.
 - Tab behind `:w`, `:up`, `:wq` and `:x`, also with a `!`, writes the backslash
   that a file name with `%`, `#` or a leading `$`, `!` or `>` needs.
+- `reovim --version` and `reovim --help`. Both said `host: Io` without a
+  terminal, and opened a file of that name in one.
 
 ### Changed
 

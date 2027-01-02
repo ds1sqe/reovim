@@ -198,7 +198,7 @@ impl Editor {
         let large = bytes.len() > MESSAGE;
         if large && own {
             self.fails(&format!(
-                "{E212}: {name} would be over 16 MiB, \
+                "{E212}: {name} would reach 16 MiB, \
                  and :w >> to the own file ends there"
             ));
             return Ok(false);

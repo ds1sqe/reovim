@@ -194,7 +194,8 @@ run_case() {
             [[ -n "$SAVING" ]] \
                 || { echo "$name: cannot tell whether it saves"; return 1; }
             limit="$QUIT_SECONDS" ;;
-        ':q<CR>') [[ "$keys" == *:*w* ]] || limit="$QUIT_SECONDS" ;;
+        ':q<CR>') [[ "$keys" == *:*w* || "$keys" == *:up* ]] \
+            || limit="$QUIT_SECONDS" ;;
     esac
     # The count the row shows, read before the quit takes it: nvim's
     # own `searchcount()`, recorded beside the case.

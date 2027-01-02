@@ -9,7 +9,7 @@ use alloc::{format, string::String};
 /// # Errors
 /// What to say of a word that is no name.
 pub fn file_name(typed: &str) -> Result<String, String> {
-    let begins = |text: &str| text.starts_with(['!', '>', '$']);
+    let begins = |text: &str| text.starts_with('$') || guarded(text);
     let escaped = typed.strip_prefix('\\').filter(|rest| begins(rest));
     if escaped.is_none() {
         begins_name(typed)?;
@@ -25,6 +25,12 @@ pub fn file_name(typed: &str) -> Result<String, String> {
         }
     }
     Ok(name)
+}
+
+/// Whether a backslash in front of `text` stands for no character: behind
+/// it comes a `!` or `>`, or more backslashes before one.
+fn guarded(text: &str) -> bool {
+    text.trim_start_matches('\\').starts_with(['!', '>'])
 }
 
 fn begins_name(typed: &str) -> Result<(), String> {
@@ -53,12 +59,14 @@ fn expands(ch: char) -> String {
 /// `name` as [`file_name`] reads it back.
 pub fn escaped(name: &str) -> String {
     let mut typed = String::new();
+    if guarded(name) {
+        typed.push('\\');
+    }
     let mut before = None;
     for ch in name.chars() {
         let special = match ch {
             '%' | '#' => true,
             '$' => matches!(before, None | Some('\\')),
-            '!' | '>' => before.is_none(),
             _ => false,
         };
         if special {
