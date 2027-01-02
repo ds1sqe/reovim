@@ -8,7 +8,7 @@
 mod common;
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use reovim_client::dev::{self, Clip, Table};
 use reovim_client_tui::{Step, Tui};
@@ -188,6 +188,26 @@ fn replay(case: &Path) -> Result<u64, String> {
     Err(report)
 }
 
+/// How many cases are played at a time. One by one they take minutes.
+const JOBS: usize = 16;
+
+type Played<'a> = Vec<(&'a PathBuf, Result<u64, String>)>;
+
+/// Every case played. Each has a Host and a directory of its own.
+fn played(cases: &[PathBuf]) -> Played<'_> {
+    let share = |job| -> Played<'_> {
+        let own = cases.iter().skip(job).step_by(JOBS);
+        own.map(|case| (case, replay(case))).collect()
+    };
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for job in 0..JOBS {
+            jobs.push(scope.spawn(move || share(job)));
+        }
+        jobs.into_iter().flat_map(|job| job.join().unwrap()).collect()
+    })
+}
+
 #[test]
 fn every_case_ends_as_nvim_ended() {
     // The corpus is the engine crate's own directory still: every
@@ -203,8 +223,8 @@ fn every_case_ends_as_nvim_ended() {
     let mut failed = Vec::new();
     let mut covered = Vec::new();
     let mut calls = 0;
-    for case in &cases {
-        match replay(case) {
+    for (case, ended) in played(&cases) {
+        match ended {
             Ok(0) => {}
             Ok(count) => {
                 calls += count;
