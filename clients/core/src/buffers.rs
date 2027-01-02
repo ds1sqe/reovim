@@ -402,20 +402,29 @@ impl Buffers {
         }
         let source = if source.is_some() && source != Some(over) {
             let pointer = ops::lookup(ctx, over, "source")?;
-            Some(reovim_sdk::decode(&ops::bytes(ctx, pointer)?)?)
+            let h = ctx.open(pointer, Rights::READ)?;
+            let rd = ops::read(ctx, h, 0, 8);
+            ops::shut(ctx, &[h]);
+            Some(reovim_sdk::decode(&rd?)?)
         } else {
             source
         };
-        let readonly = !ops::info(ctx, over)?.flags.contains(Flags::WRITE);
+        let info = ops::info(ctx, over)?;
+        let readonly = !info.flags.contains(Flags::WRITE);
         let rights = if readonly {
             Rights::READ
         } else {
             Rights::READ.union(Rights::WRITE)
         };
-        let h = ctx.open(over, rights)?;
-        // The handle is the draft's, and there is no draft but the one
-        // below: no path out of here leaves it open.
-        self.kept(ctx, over, source, h).inspect_err(|_| ops::shut(ctx, &[h]))
+        // The anchor is opened before the head is read, which could have
+        // moved on. The handles are the draft's, and there is no draft but
+        // the one below: no path out of here leaves them open.
+        let versioned = info.apis.contains(&history::hash());
+        let (h, anchor) = refreshes::handles(ctx, over, rights, versioned)?;
+        self.kept(ctx, (over, &info), source, (h, anchor)).inspect_err(|_| {
+            ops::shut(ctx, &[h]);
+            ops::shut(ctx, anchor.as_slice());
+        })
     }
 
     /// The draft the open stands on: the rd it is registered at, the
@@ -423,30 +432,23 @@ impl Buffers {
     fn kept(
         &self,
         ctx: &dyn Calls,
-        over: Rd,
+        (over, info): (Rd, &reovim_kernel_interface::Info),
         source: Option<Rd>,
-        h: Handle,
+        (h, anchor): (Handle, Option<Handle>),
     ) -> Result<Rd, Error> {
         let list = self.state.borrow().list.ok_or(Error::Invalid)?;
-        let info = ops::info(ctx, over)?;
         let byte_source = info.apis.contains(&bytes::hash())
             && !info.apis.contains(&text::hash());
         let versioned = info.apis.contains(&history::hash());
         let readback = info.apis.contains(&readback::hash());
         let raw = info.apis.contains(&reovim_text_api::bytes::hash());
         let edits = seen::api(&info.apis);
-        // The anchor is opened first: a head read before it could have
-        // moved on.
-        let anchor =
-            versioned.then(|| refreshes::anchor(ctx, over)).transpose()?;
-        let failed = |_: &Error| ops::shut(ctx, anchor.as_slice());
         let source_text =
             reading::Source { h, sized: byte_source, versioned, raw };
-        let reading::Taken { bytes, paging, tree, behind } = source_text
-            .taken(ctx, || paging::admit(ctx, h, &info.apis))
-            .inspect_err(failed)?;
+        let reading::Taken { bytes, paging, tree, behind } =
+            source_text.taken(ctx, || paging::admit(ctx, h, &info.apis))?;
         if readback && core::str::from_utf8(&bytes).is_err() {
-            return Err(Error::Invalid).inspect_err(failed);
+            return Err(Error::Invalid);
         }
         let name = {
             let mut s = self.state.borrow_mut();
@@ -454,8 +456,7 @@ impl Buffers {
             (s.made - 1).to_string()
         };
         let syntax = if tree.is_some() && !byte_source && paging.is_none() {
-            Syntax::for_source(ctx, source, over, h, &self.notices)
-                .inspect_err(failed)?
+            Syntax::for_source(ctx, source, over, h, &self.notices)?
                 .map(Box::new)
         } else {
             None
@@ -514,8 +515,7 @@ impl Buffers {
             apis.push(self.decls[7].clone());
         }
         let draft = Node::Draft(draft);
-        let rd = self.add(ctx, list, &name, NODE, &apis, draft);
-        let rd = rd.inspect_err(failed)?;
+        let rd = self.add(ctx, list, &name, NODE, &apis, draft)?;
         if has_syntax {
             let decls = &self.decls[6..7];
             let read = Flags::READ;

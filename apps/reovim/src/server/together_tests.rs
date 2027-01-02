@@ -143,6 +143,8 @@ fn each_of_several_requests_has_its_own_answer() {
         Op::Parent { rd: file },
         Op::Parent { rd: gone },
         Op::Info { rd: root },
+        Op::Open { rd: gone, rights: Rights::READ },
+        Op::Open { rd: file, rights: Rights::READ },
     ]);
     assert_eq!(seen.waits.get(), waits + 1, "one wait for all");
     assert_eq!(replies[0], Reply::ok(Out::Rd(root)));
@@ -151,6 +153,12 @@ fn each_of_several_requests_has_its_own_answer() {
         panic!("{replies:?}");
     };
     assert_eq!(info.name.as_deref(), Some("root"));
+    assert!(matches!(replies[3], Reply::Ready(Err(Error::Invalid))));
+    let Reply::Ready(Ok(Out::Handle(h))) = replies[4] else {
+        panic!("{replies:?}");
+    };
+    assert_eq!(ops::read(&ctx, h, 0, 8).unwrap(), b"text\n");
+    ops::close(&ctx, h).unwrap();
 }
 
 /// A request that is too long to send does not have the others made again.
@@ -243,5 +251,5 @@ fn the_pieces_of_a_long_file_share_their_waits() {
     let short = waits("together-short", b"text\n");
     let long = waits("together-long", "text\n".repeat(600_000).as_bytes());
     assert!(long <= short + 1, "46 pieces: {long} and {short}");
-    assert!(short <= 38, "{short}");
+    assert!(short <= 35, "{short}");
 }

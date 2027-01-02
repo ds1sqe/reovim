@@ -16,18 +16,12 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 - `:w !cmd`, `:w $VAR/x` and `:w %.bak` no longer make a file of that name.
   They are refused; a backslash, as in `:w \%.bak`, names such a file. `:up`,
   `:wq` and `:x` do the same.
-- A file opens in about half the time over a slow link, and a file many
-  directories down in less: the editor asks for each name once while it
-  starts.
-- A file opens in less than half the time over a slow link, and a file many
-  directories down in a third: while it starts, the editor asks for each name
-  once and leaves the notices of the log for after the text.
-- A file opens in a third of the time over a slow link, and a long file or one
-  many directories down in a quarter: while it starts, the editor asks for
-  each name once, leaves the notices of the log for after the text, and asks
-  for several things at once where none of them needs another.
 - `:e` and other commands ask a server over a slow link once for each name,
   which takes about a third off the time in which `:e` shows a file.
+- A file opens in a quarter of the time over a slow link, and a long file or
+  one many directories down in a fifth: while it starts, the editor asks for
+  each name once, leaves the notices of the log for after the text, and asks
+  for several things at once where none of them needs another.
 
 ### Fixed
 

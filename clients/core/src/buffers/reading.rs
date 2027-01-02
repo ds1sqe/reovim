@@ -5,7 +5,7 @@
 //! take that edit at a wrong place.
 
 use alloc::vec::Vec;
-use reovim_kernel_interface::{Calls, Error, Handle, Op, Out};
+use reovim_kernel_interface::{Calls, Error, Handle, Op, Out, Reply};
 use reovim_sdk::{decode, encode, ops};
 use reovim_text_api::{bytes, history};
 
@@ -74,9 +74,17 @@ impl Source {
         page: &impl Fn() -> Result<Option<Paging>, Error>,
         spoilt: &mut usize,
     ) -> Result<Taken, Error> {
-        let (tree, paging) = (self.tree(ctx)?, page()?);
-        let head = tree.as_ref().map(|tree| tree.head);
-        let (bytes, behind) = self.read(ctx, paging.as_ref(), head, spoilt)?;
+        let (tree, shape) = self.head(ctx)?;
+        let paging = page()?;
+        let (bytes, behind) = match (&tree, shape) {
+            (Some(tree), Some(shape)) if paging.is_none() => {
+                self.pieces(ctx, tree.head, &shape, spoilt)?
+            }
+            _ => {
+                let head = tree.as_ref().map(|tree| tree.head);
+                (self.read(ctx, paging.as_ref(), head)?, None)
+            }
+        };
         Ok(Taken { bytes, paging, tree, behind })
     }
 
@@ -90,39 +98,51 @@ impl Source {
             .transpose()
     }
 
+    /// The history, and the length where the text is read in pieces.
+    fn head(
+        self,
+        ctx: &dyn Calls,
+    ) -> Result<(Option<history::Tree>, Option<bytes::Snapshot>), Error> {
+        if !self.versioned || !self.plain(None) {
+            return Ok((self.tree(ctx)?, None));
+        }
+        let ask =
+            |api| Op::Call { h: self.h, api, method: 0, input: Vec::new() };
+        let asks = alloc::vec![ask(history::hash()), ask(bytes::hash())];
+        let mut replies = ctx.together(asks).into_iter().map(output);
+        let mut next = || replies.next().ok_or(Error::Invalid)?;
+        Ok((Some(decode(&next()?)?), Some(decode(&next()?)?)))
+    }
+
     /// The text at `head`, or `Stale` where the Buffer went on.
     fn read(
         self,
         mut ctx: &dyn Calls,
         page: Option<&Paging>,
         head: Option<u64>,
-        spoilt: &mut usize,
-    ) -> Result<(Vec<u8>, Option<Conflict>), Error> {
-        if let Some(head) = head.filter(|_| self.plain(page)) {
-            return self.pieces(ctx, head, spoilt);
-        }
+    ) -> Result<Vec<u8>, Error> {
         let bytes = presentation(ctx, self.h, self.sized, page)?;
         if let Some(head) = head
             && history::Call(&mut ctx, self.h).current()?.head != head
         {
             return Err(Error::Stale);
         }
-        Ok((bytes, None))
+        Ok(bytes)
     }
 
     /// The Server refuses each piece that is not of the revision `head`.
     fn pieces(
         self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         head: u64,
+        shape: &bytes::Snapshot,
         spoilt: &mut usize,
     ) -> Result<(Vec<u8>, Option<Conflict>), Error> {
-        let shape = bytes::Call(&mut ctx, self.h).snapshot()?;
         if shape.revision != head {
             return Err(Error::Stale);
         }
         let mut text = Vec::new();
-        let read = self.filled(ctx, &shape, &mut text, spoilt);
+        let read = self.filled(ctx, shape, &mut text, spoilt);
         if read != Err(Error::Stale) {
             return read.map(|()| (text, None));
         }
@@ -185,6 +205,14 @@ impl Source {
     }
 }
 
+/// What a call answered.
+fn output(reply: Reply<Out>) -> Result<Vec<u8>, Error> {
+    match ops::ready(reply)? {
+        Out::Bytes(bytes) => Ok(bytes),
+        _ => Err(Error::Invalid),
+    }
+}
+
 /// The pieces that `asks` are answered with, behind `text`.
 fn append(
     ctx: &dyn Calls,
@@ -192,10 +220,7 @@ fn append(
     text: &mut Vec<u8>,
 ) -> Result<(), Error> {
     for reply in ctx.together(asks) {
-        let Out::Bytes(piece) = ops::ready(reply)? else {
-            return Err(Error::Invalid);
-        };
-        let piece: Vec<u8> = decode(&piece)?;
+        let piece: Vec<u8> = decode(&output(reply)?)?;
         (!piece.is_empty()).then_some(()).ok_or(Error::Invalid)?;
         text.extend(piece);
     }

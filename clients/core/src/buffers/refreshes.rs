@@ -5,7 +5,7 @@ use super::{
     Rights, String, Syntax, Vec, draft, encode, history, ops, part,
 };
 use reovim_client_api::outside;
-use reovim_kernel_interface::Op;
+use reovim_kernel_interface::{Op, Out};
 use reovim_sdk::decode;
 use reovim_text_api::{bytes, recovery, refresh};
 
@@ -195,6 +195,33 @@ pub(super) fn inherited(tree: &history::Tree) -> Option<Inherited> {
 /// the link, so a Client that is gone holds nothing.
 pub(super) fn anchor(ctx: &dyn Calls, over: Rd) -> Result<Handle, Error> {
     ctx.open(over, Rights::READ.union(Rights::LINK))
+}
+
+/// The handle that reads and edits the Buffer, and the anchor where it has
+/// a history. Both or none stay open.
+pub(super) fn handles(
+    ctx: &dyn Calls,
+    over: Rd,
+    rights: Rights,
+    versioned: bool,
+) -> Result<(Handle, Option<Handle>), Error> {
+    let anchor = Rights::READ.union(Rights::LINK);
+    let opens = [Some(rights), versioned.then_some(anchor)];
+    let opens = opens.into_iter().flatten();
+    let opens = opens.map(|rights| Op::Open { rd: over, rights }).collect();
+    let opened =
+        ctx.together(opens).into_iter().map(|reply| match ops::ready(reply)? {
+            Out::Handle(h) => Ok(h),
+            _ => Err(Error::Invalid),
+        });
+    let opened: Vec<Result<Handle, Error>> = opened.collect();
+    if let Some(Err(error)) = opened.iter().find(|one| one.is_err()) {
+        let open: Vec<_> = opened.iter().copied().flatten().collect();
+        ops::shut(ctx, &open);
+        return Err(*error);
+    }
+    let mut open = opened.into_iter().flatten();
+    Ok((open.next().ok_or(Error::Invalid)?, open.next()))
 }
 
 impl Draft {
@@ -765,3 +792,6 @@ fn validate_local(draft: &Draft, job: &Refresh) -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

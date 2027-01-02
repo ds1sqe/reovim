@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use reovim_fs_api::fs_native;
-use reovim_kernel_interface::Rights;
+use reovim_kernel_interface::{Op, Out, Rd, Rights};
+use reovim_sdk::{decode, encode};
 
 use super::{
     Calls, EDITOR_PREFIX, Error, Fail, Names, ROOT, Remote, cell, expand_home,
@@ -159,13 +160,19 @@ impl Found {
         home: Option<&str>,
         files: &[String],
     ) -> Result<Self, Fail> {
-        let dir = work.and_then(|work| seen(ctx, work));
+        let natives = files.iter().map(|file| native(work, file, home));
+        let natives: Vec<_> = natives.collect::<Result<_, _>>()?;
+        let asked = work.into_iter().chain(home);
+        let asked: Vec<_> =
+            asked.chain(natives.iter().map(String::as_str)).collect();
+        let mut seen = seen(ctx, &asked).into_iter();
+        let dir = work.and_then(|_| seen.next()?);
+        let home_seen = home.and_then(|_| seen.next()?);
         let mut own = Vec::new();
         let mut paths = Vec::new();
-        for file in files {
-            let native = native(work, file, home)?;
+        for (file, native) in files.iter().zip(natives) {
             let typed = expand_home(file, home);
-            let path = seen(ctx, &native);
+            let path = seen.next().flatten();
             let hidden = path.is_none();
             let theirs = || servers(ctx, file, &typed, &native);
             paths.push(path.map_or_else(theirs, Ok)?);
@@ -178,10 +185,9 @@ impl Found {
             }),
             (_, own) => Some(owned(own)),
         };
-        let home = home.and_then(|home| seen(ctx, home));
         Ok(Self {
             dir: dir.unwrap_or_default(),
-            home: home.map(|home| format!("/{home}")),
+            home: home_seen.map(|home| format!("/{home}")),
             paths,
             told: told.into_iter().collect(),
         })
@@ -216,31 +222,57 @@ fn servers(
     Ok(path)
 }
 
-/// The name below the server's root of the absolute `path` here, or
+/// The name below the server's root of each absolute path here, or
 /// `None` where the server does not see it. A path that is not there yet
 /// is judged by the closest directory that is, as a new file's is; one
 /// only this machine has is not the server's to open.
-fn seen(ctx: &dyn Calls, path: &str) -> Option<String> {
+fn seen(ctx: &dyn Calls, paths: &[&str]) -> Vec<Option<String>> {
+    let there: Vec<_> = paths.iter().map(|path| nearest(path)).collect();
+    let asked = there.iter().map(|at| at.unwrap_or_default());
+    let Ok(found) = looked_up(ctx, asked) else {
+        return paths.iter().map(|_| None).collect();
+    };
+    let place = |((path, there), rd): ((&&str, Option<&str>), _)| {
+        let (there, rd): (_, Result<Rd, Error>) = (there?, rd);
+        let place = ops::where_is(ctx, rd.ok()?).ok()?;
+        let place = place.strip_prefix(MIRROR)?;
+        Some(under("", &format!("{place}{}", &path[there.len()..])))
+    };
+    paths.iter().zip(there).zip(found).map(place).collect()
+}
+
+/// The longest start of `path` that is there.
+fn nearest(path: &str) -> Option<&str> {
     let exists =
         |name| Ok::<_, Error>(Path::new(name).exists().then_some(name));
     let file = find(path, exists).ok()?.map_or(path, |(file, _)| file);
     let there = Path::new(file).ancestors().find(|at| at.exists())?;
-    let there = there.to_str()?;
-    let rd = looked_up(ctx, there).ok()?;
-    let place = ops::where_is(ctx, rd).ok()?;
-    let place = place.strip_prefix(MIRROR)?;
-    Some(under("", &format!("{place}{}", &path[there.len()..])))
+    there.to_str()
 }
 
-fn looked_up(
-    mut ctx: &dyn Calls,
-    path: &str,
-) -> Result<reovim_kernel_interface::Rd, Error> {
+/// What the server has at each of `paths`, asked for at once.
+fn looked_up<'p>(
+    ctx: &dyn Calls,
+    paths: impl Iterator<Item = &'p str>,
+) -> Result<Vec<Result<Rd, Error>>, Error> {
     let root = cell::resolve(ctx, ROOT, MIRROR)?;
     let h = ctx.open(root, Rights::READ)?;
-    let found = fs_native::Call(&mut ctx, h).lookup(format!("{path}/"));
+    let asks = paths.map(|path| Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: encode(&format!("{path}/")),
+    });
+    let found =
+        ctx.together(asks.collect()).into_iter().map(|reply| match ops::ready(
+            reply,
+        )? {
+            Out::Bytes(rd) => Ok(decode(&rd)?),
+            _ => Err(Error::Invalid),
+        });
+    let found = found.collect();
     ops::close(ctx, h)?;
-    found
+    Ok(found)
 }
 
 #[cfg(test)]

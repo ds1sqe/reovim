@@ -3,7 +3,7 @@
 
 use super::{
     Answer, BTreeMap, Completion, Error, Host, ModuleId, Op, Out, ROOT, Rd,
-    Reply, RequestId, String, Vec, local, refused,
+    Reply, RequestId, Rights, String, Vec, local, refused,
 };
 
 /// Answers kept. They are dropped together past this many.
@@ -193,6 +193,12 @@ impl Host {
         match op {
             Op::Info { rd } | Op::Parent { rd } => !local(rd.0) && !known(),
             Op::Read { h, .. } => !local(h.0),
+            // The log and what stands at home open otherwise.
+            Op::Open { rd, rights } => {
+                !local(rd.0)
+                    && self.home(*rd) == *rd
+                    && *rights != Rights::WRITE
+            }
             Op::Call { h, api, method, .. } => {
                 !local(h.0) && !self.composition_call(*api, *method)
             }
