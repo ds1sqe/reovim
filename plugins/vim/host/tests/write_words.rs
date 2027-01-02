@@ -422,6 +422,18 @@ fn tab_writes_the_backslash_that_a_name_needs() {
     }
 }
 
+/// `:w! ab ` writes `ab`, so Tab behind `ab` does not offer `ab `, nor one
+/// with another blank there.
+#[test]
+fn tab_offers_no_name_with_a_blank_at_its_edge() {
+    let mut scene = Scene::new("tab-edge");
+    for name in ["ab\t", "ab ", "ab\u{3000}", "abc", " b"] {
+        scene.rig.file(name, b"");
+    }
+    assert_eq!(scene.says(":w! ab<Tab><CR>"), "written");
+    assert_eq!(scene.rig.disk("abc"), ALL);
+}
+
 #[test]
 fn a_file_over_64_mib_is_left_alone() {
     let mut scene = Scene::new("large");

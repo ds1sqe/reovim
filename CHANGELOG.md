@@ -42,7 +42,9 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 - A file that another window changes without a rest opens over a slow link. The
   editor read its text again for each letter typed there, without an end.
 - The row of a save that a silent server did not take keeps its reason in sight
-  behind a long file name. The name filled the row.
+  behind long file names. They filled the row; `:messages` has them whole.
+- Tab offers no file name with a blank at its edge. `:w! ` and `:e` drop that
+  blank, so they wrote or opened another file.
 
 ## [0.16.0-alpha.2] - 2027-01-01
 

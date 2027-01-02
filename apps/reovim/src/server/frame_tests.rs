@@ -548,19 +548,15 @@ fn keys_go_on_while_the_server_says_nothing() {
             assert!(begun.elapsed() < Duration::from_secs(2), "a key waited");
             // A save refused in the end says so by name, and the editor
             // stays.
+            let long = "a-name-beside-which-the-row-has-no-room";
+            let cut = "…ich-the-row-has-no-room";
             for (save, name) in [
                 (":w<CR>", "file"),
                 (":wq<CR>", "file"),
                 (":w other<CR>", "other"),
                 (":1,1w! other<CR>", "other"),
-                (
-                    ":w a-name-for-which-the-row-has-no-room-beside-the-reason<CR>",
-                    "…-room-beside-the-reason",
-                ),
-                (
-                    ":1w a-name-for-which-the-row-has-no-room-beside-the-reason<CR>",
-                    "…-room-beside-the-reason",
-                ),
+                (&*format!(":w {long}<CR>"), cut),
+                (&*format!(":1w {long}<CR>"), cut),
             ] {
                 typed(tui, save);
                 let shown = tui.frame(80, 24).unwrap().status;
@@ -770,8 +766,7 @@ fn unheard(host: &Host, tui: &mut Tui, server: &AtomicU8, save: &str) {
 fn unknown(host: &Host, tui: &mut Tui, server: &AtomicU8, save: &str) {
     typed(tui, save);
     let shown = tui.frame(80, 24).unwrap().status;
-    let word = "not known whether \"file\" was written: \
-                the server does not answer yet";
+    let word = "not known if \"file\" was written: the server does not answer";
     assert!(shown.contains(word), "{save} {shown}");
     // On a loaded machine it may read the request only now.
     falls_silent(host, tui, server);

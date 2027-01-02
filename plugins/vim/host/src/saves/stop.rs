@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_client_api::keyboard::Press;
-use reovim_client_api::one_line;
+use reovim_client_api::{one_line, width};
 use reovim_plugin_vim::keyed;
 use reovim_sdk::walk::ROOT;
 use reovim_text_api::SAVE_CANCELLED;
@@ -26,8 +26,10 @@ pub const SILENT: &str = "the server does not answer";
 
 const UNFINISHED: &str = "The last save is still finishing";
 
-/// The longest file name the row shows whole, with its quotes.
+/// The longest file name the row shows whole, in cells with its quotes.
 const NAME: usize = 26;
+/// The room for several names beside [`UNWRITTEN`] and [`SILENT`].
+const NAMES: usize = 39;
 
 /// A draft and its newest change.
 pub(super) type Whole = (Rd, u64);
@@ -218,10 +220,15 @@ impl Editor {
         }
         let left = self.unwritten.borrow();
         let names: Vec<_> =
-            left.names.iter().map(|(name, _)| cut(name)).collect();
-        let names = names.join(", ");
+            left.names.iter().map(|(name, _)| name.as_str()).collect();
+        let word = unanswered(&names);
+        if names.iter().any(|name| !word.contains(name)) {
+            // The row cuts long names. `:messages` has them whole.
+            let line = format!("Not written: {}", names.join(", "));
+            let _ = self.messages.borrow().push(ctx, 3, &line);
+        }
         drop(left);
-        self.fails(&unanswered(&names));
+        self.fails(&word);
         true
     }
 
@@ -229,9 +236,7 @@ impl Editor {
     /// knows its end until the word comes, and nothing waits for that.
     pub(super) fn start_unheard(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let mut writing = self.writing.take().ok_or(Error::Closed)?;
-        let name = cut(&self.write_name(ctx, &writing));
-        let word =
-            format!("not known whether {name} was written: {SILENT} yet");
+        let word = unheard(&self.write_name(ctx, &writing));
         self.fails(&word);
         (writing.let_go, writing.unheard) = (true, Some(word));
         self.writing.replace(Some(writing));
@@ -279,7 +284,7 @@ impl Editor {
         let busy = gave_up || self.vim.borrow().notice().2.ends_with(": Busy");
         let silent = (busy || self.other_waits(path)) && self.unanswered(ctx);
         if silent {
-            self.fails(&unanswered(&cut(&name)));
+            self.fails(&unanswered(&[&name]));
         }
         // It may answer again by now, and the lines are still not written.
         if busy || silent {
@@ -699,8 +704,24 @@ fn gone(ctx: &dyn Calls) -> bool {
     matches!(ops::info(ctx, ROOT), Err(Error::Gone))
 }
 
-fn unanswered(names: &str) -> String {
-    format!("{UNWRITTEN}{names}: {SILENT}")
+/// The row of the files that a silent server did not take. The reason
+/// stays in sight on 80 columns: the names share what it leaves.
+pub(super) fn unanswered(names: &[&str]) -> String {
+    let all: Vec<_> = names.iter().map(|name| cut(name)).collect();
+    let all = match &all[..] {
+        [first, more @ ..]
+            if !more.is_empty() && cells(&all.join(", ")) > NAMES =>
+        {
+            format!("{first} and {} more", more.len())
+        }
+        all => all.join(", "),
+    };
+    format!("{UNWRITTEN}{all}: {SILENT}")
+}
+
+/// The row of a save whose end nobody knows, as wide at most.
+pub(super) fn unheard(name: &str) -> String {
+    format!("not known if {} was written: {SILENT}", cut(name))
 }
 
 fn quoted(name: Option<&str>) -> String {
@@ -710,10 +731,20 @@ fn quoted(name: Option<&str>) -> String {
 
 /// The end of a long name says more than its start.
 pub(super) fn cut(name: &str) -> String {
-    let long = name.chars().count().saturating_sub(NAME);
-    if long == 0 {
+    if cells(name) <= NAME {
         return name.into();
     }
-    let end: String = name.chars().skip(long + 2).collect();
-    format!("\"…{end}")
+    let mut room = NAME - 2;
+    let fits = |&(_, letter): &(usize, char)| {
+        let left = room.checked_sub(width(letter));
+        room = left.unwrap_or(0);
+        left.is_some()
+    };
+    let end = name.char_indices().rev().take_while(fits).last();
+    format!("\"…{}", end.map_or("", |(at, _)| &name[at..]))
+}
+
+/// What `text` takes on the screen, where a wide letter has two cells.
+fn cells(text: &str) -> usize {
+    text.chars().map(width).sum()
 }

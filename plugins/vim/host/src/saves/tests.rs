@@ -234,3 +234,27 @@ fn an_escaped_name_is_read_back() {
         assert_eq!(super::file_name(&typed), Ok(name), "{typed}");
     }
 }
+
+#[test]
+fn a_silent_server_is_named_within_80_columns() {
+    use super::stop::{SILENT, unanswered, unheard};
+    // A Hangul syllable takes two cells.
+    for (name, cells) in [("a/long/name", 1), ("긴이름", 2)] {
+        let long = name.repeat(9);
+        let long = long.as_str();
+        let rows = [
+            unanswered(&[long]),
+            unanswered(&[long, long]),
+            unanswered(&[long; 100]),
+            unheard(long),
+        ];
+        for row in rows {
+            let wide = row.chars().filter(|&letter| letter >= '가').count();
+            assert!(row.ends_with(SILENT), "{row}");
+            assert!(row.chars().count() + wide * (cells - 1) <= 80, "{row}");
+            assert!(row.contains(&name[name.len() - 3..]), "{row}");
+        }
+    }
+    let short = unanswered(&["\"one\"", "\"other\""]);
+    assert!(short.contains("\"one\", \"other\": "), "{short}");
+}

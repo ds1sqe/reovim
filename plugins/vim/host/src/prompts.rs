@@ -255,7 +255,7 @@ impl Editor {
         let normalized = format!("{name}{bang} {rest}");
         let from = normalized.rfind(' ').map_or(0, |at| at + 1);
         let word = &normalized[from..];
-        let candidates = match name {
+        let mut candidates = match name {
             "set" => options(word),
             "write" | "update" | "xit" | "exit" | "wq" => {
                 let begun = saves::file_name(word);
@@ -265,6 +265,8 @@ impl Editor {
             "edit" | "explore" => self.names(ctx, word),
             _ => Vec::new(),
         };
+        // A command drops a blank at the edge, so none names such a file.
+        candidates.retain(|name| name.trim() == name);
         Ok(prompt::Completion {
             text: normalized,
             from: from as u64,

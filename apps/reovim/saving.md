@@ -293,11 +293,11 @@ typed during the silence are lost.
 If the server answers but is so slow that the keys wait five seconds for an
 undo, the row says `The server is slow. Ctrl-C twice leaves.` until they run.
 
-If the server got the start of a save and then says nothing, the row says
-`not known whether "NAME" was written: the server does not answer yet`. The
-save is followed. When the answer comes, the text is marked saved, or the row
-says why not. Until then another save is refused with `The last save is still
-finishing`, and `:q!` leaves.
+If the server got the start of a save and then says nothing, the row says `not
+known if "NAME" was written: the server does not answer`. The save is followed.
+When the answer comes, the text is marked saved, or the row says why not. Until
+then another save is refused with `The last save is still finishing`, and `:q!`
+leaves.
 
 An editor that is only starting reads no key until the server answers. The
 keys typed meanwhile then run once, in order. The row and Ctrl-C are the same.
