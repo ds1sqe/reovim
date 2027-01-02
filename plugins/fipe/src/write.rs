@@ -2,11 +2,13 @@
 
 mod buffer;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use fipe::value::Value;
 use reovim_fs_api::climb::{climbed, parent_in_tree};
-use reovim_kernel_interface::{Calls, Error, Rd, Rights};
+use reovim_kernel_interface::{Calls, Error, Handle, Rd, Rights};
+use reovim_sdk::store::appending;
 use reovim_sdk::{cell, decode, encode, env, ops, walk::ROOT};
 
 use crate::value::CallError;
@@ -31,7 +33,15 @@ pub fn write(
     let target = target(ctx, cwd, path)?;
     if command == "append" {
         if let Some(buffer) = buffer::Buffer::at(ctx, target)? {
-            let refused = buffer.append(ctx, &bytes)?;
+            let refused = buffer.append(ctx, &bytes, 0)?;
+            return refused.map_or(Ok(()), |words| Err(CallError::Said(words)));
+        }
+        if takes_appends(ctx, target)? {
+            let h = ctx.open(target, Rights::WRITE)?;
+            let done = put_behind(ctx, h, bytes, 0);
+            let closed = ops::close(ctx, h);
+            let refused = done?;
+            closed?;
             return refused.map_or(Ok(()), |words| Err(CallError::Said(words)));
         }
         let mut held = ops::bytes(ctx, target)?;
@@ -46,6 +56,28 @@ pub fn write(
         return Err(Error::Busy.into());
     }
     Ok(closed?)
+}
+
+/// Whether `target` puts bytes behind what it has by itself, as a file does.
+fn takes_appends(ctx: &dyn Calls, target: Rd) -> Result<bool, Error> {
+    Ok(ops::info(ctx, target)?.apis.contains(&appending::hash()))
+}
+
+/// The words when a part of a stream got in: `before` and some of `bytes`.
+fn put_behind(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    bytes: Vec<u8>,
+    before: usize,
+) -> Result<Option<String>, Error> {
+    let all = before + bytes.len();
+    let (why, done) = match appending::Call(&mut ctx, h).append(bytes) {
+        Err(error) if before == 0 => return Err(error),
+        Err(error) => (format!("{error:?}"), before),
+        Ok(more) if before + more as usize == all => return Ok(None),
+        Ok(more) => ("the disk took no more".into(), before + more as usize),
+    };
+    Ok(Some(buffer::refusal(&why, done, all)))
 }
 
 fn target(ctx: &dyn Calls, cwd: Rd, path: &str) -> Result<Rd, Error> {
@@ -119,7 +151,7 @@ pub fn pour(
         reovim_kernel_interface::DriverId(0),
         parent,
         Vec::new(),
-        alloc::boxed::Box::new(Pour { source, target, output, end }),
+        alloc::boxed::Box::new(Pour { source, target, output, end, before: 0 }),
     )
 }
 
@@ -127,7 +159,7 @@ fn destination(
     ctx: &dyn Calls,
     surface: &str,
     path: &str,
-) -> Result<(Rd, reovim_kernel_interface::Handle), Error> {
+) -> Result<(Rd, Handle), Error> {
     let cwd = from(ctx, surface, path)?;
     let rd = target(ctx, cwd, path)?;
     Ok((rd, ctx.open(rd, Rights::WRITE)?))
@@ -136,16 +168,18 @@ fn destination(
 struct Pour {
     source: cell::Open,
     target: Rd,
-    output: reovim_kernel_interface::Handle,
+    output: Handle,
     end: End,
+    /// The bytes that got in so far.
+    before: usize,
 }
 
 /// Where the next piece of a stream goes.
 enum End {
     /// Behind the text that a Buffer has at that moment.
     Buffer(buffer::Buffer),
-    /// At this place of a file.
-    File(u64),
+    /// Behind what a file has at that moment.
+    File,
     /// Behind what the target holds, all of it written again.
     Whole,
     /// Nowhere: a piece was refused. The words for it need a pause behind
@@ -159,7 +193,7 @@ fn end(ctx: &dyn Calls, target: Rd) -> Result<End, Error> {
     if let Some(buffer) = buffer::Buffer::at(ctx, target)? {
         return Ok(End::Buffer(buffer));
     }
-    Ok(file_offset(ctx, target)?.map_or(End::Whole, End::File))
+    Ok(if takes_appends(ctx, target)? { End::File } else { End::Whole })
 }
 
 impl cell::Follow for Pour {
@@ -172,12 +206,14 @@ impl cell::Follow for Pour {
             return Ok(Some(Vec::new()));
         }
         let (bytes, ended) = self.source.more(ctx)?;
-        if !bytes.is_empty()
+        let more = bytes.len();
+        if more > 0
             && let Some(words) = self.append(ctx, bytes)?
         {
             self.end = End::Refused;
             return Ok(Some((words + "\n").into_bytes()));
         }
+        self.before += more;
         Ok(if ended { None } else { Some(Vec::new()) })
     }
     fn end(&mut self, ctx: &dyn Calls) {
@@ -189,44 +225,28 @@ impl cell::Follow for Pour {
 impl Pour {
     /// The words for a piece that did not get in.
     fn append(
-        &mut self,
+        &self,
         ctx: &dyn Calls,
         bytes: Vec<u8>,
     ) -> Result<Option<String>, Error> {
-        let (at, bytes) = match &self.end {
-            End::Buffer(buffer) => return buffer.append(ctx, &bytes),
-            End::File(at) => (*at, bytes),
-            End::Whole => {
-                let mut held = ops::bytes(ctx, self.target)?;
-                held.extend(bytes);
-                (0, held)
+        match &self.end {
+            End::Buffer(buffer) => {
+                return buffer.append(ctx, &bytes, self.before);
             }
+            End::File => {
+                return put_behind(ctx, self.output, bytes, self.before);
+            }
+            End::Whole => {}
             End::Refused | End::Told => return Err(Error::Stale),
-        };
-        let expected = bytes.len();
-        let written = ops::write(ctx, self.output, at, bytes)?;
+        }
+        let mut held = ops::bytes(ctx, self.target)?;
+        held.extend(bytes);
+        let expected = held.len();
+        let written = ops::write(ctx, self.output, 0, held)?;
         if usize::try_from(written).ok() != Some(expected) {
             return Err(Error::Busy);
         }
-        if let End::File(at) = &mut self.end {
-            *at += u64::from(written);
-        }
         Ok(None)
-    }
-}
-
-fn file_offset(ctx: &dyn Calls, target: Rd) -> Result<Option<u64>, Error> {
-    let root = match cell::resolve(ctx, ROOT, "/module/fs/root") {
-        Ok(root) => root,
-        Err(Error::Invalid | Error::Unsupported) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    match writable(ctx, root, target) {
-        Ok(()) => u64::try_from(ops::bytes(ctx, target)?.len())
-            .map(Some)
-            .map_err(|_| Error::NoSpace),
-        Err(Error::Denied) => Ok(None),
-        Err(error) => Err(error),
     }
 }
 

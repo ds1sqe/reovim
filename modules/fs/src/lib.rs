@@ -256,6 +256,7 @@ impl Fs {
             store::version::decl(),
             store::admission::decl(),
             store::guarded::decl(),
+            store::appending::decl(),
         ];
         let (flags, own, other): (_, &[Decl], &[Decl]) = if dir {
             (DIR, &self.decls, &file_apis)
@@ -406,9 +407,18 @@ impl Fs {
             host::write(&path, at, bytes)
         };
         let count = count.map_err(map)?;
-        self.record(rd, Observation::Present(host::stat(&path).map_err(map)?))?;
-        ctx.changed(rd, Kind::Modify)?;
+        self.written(ctx, rd, &path)?;
         Ok(count)
+    }
+
+    fn written(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: &str,
+    ) -> Result<(), Error> {
+        self.record(rd, Observation::Present(host::stat(path).map_err(map)?))?;
+        ctx.changed(rd, Kind::Modify)
     }
 
     /// A new file, or a new directory, under the directory `rd`.
@@ -571,6 +581,10 @@ impl Driver for Fs {
             return store::guarded::dispatch(&issuer, ctx, rd, number, input)
                 .into();
         }
+        if api == store::appending::hash() {
+            return store::appending::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
         if api == store::version::hash() {
             return store::version::dispatch(self, ctx, rd, number, input)
                 .into();
@@ -607,6 +621,21 @@ impl Driver for Fs {
             return entry::dispatch(self, ctx, rd, number, input).into();
         }
         fs::dispatch(self, ctx, rd, number, input).into()
+    }
+}
+
+impl store::appending::Api for Fs {
+    fn append(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: Vec<u8>,
+    ) -> Result<u32, Error> {
+        let path = self.checked(ctx, rd, false)?;
+        self.idle(ctx, &path)?;
+        let done = host::append(&path, &bytes).map_err(map)?;
+        self.written(ctx, rd, &path)?;
+        u32::try_from(done).map_err(|_| Error::Invalid)
     }
 }
 

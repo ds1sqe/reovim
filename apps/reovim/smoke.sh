@@ -299,15 +299,15 @@ ended follow
 [[ "$ENDED" == 0 ]] || fail "dmesg_follow did not end on SIGINT"
 
 # A redirect belongs to the run and not to its first batch: a follower
-# through pour goes on writing into the target for as long as it runs, so
-# the file holds what came after the first read too.
+# through pour writes as long as it runs, behind what a shell adds too.
 printf 'first\n' > "$DIR/tail"
 : > "$DIR/poured"
 tailed="/module/fs/root$DIR/tail"
 start pours "$DIR" "$BIN cli follow $tailed '|' pour /module/fs/root$DIR/poured"
 holds "$DIR/poured" first
+printf 'shell\n' >> "$DIR/poured"
 "$BIN" cli -c "\"second\" | append $tailed" >/dev/null
-holds "$DIR/poured" $'first\nsecond'
+holds "$DIR/poured" $'first\nshell\nsecond'
 pkill -INT -f "^$BIN cli follow $tailed \| pour /module/fs/root$DIR/poured\$"
 ended pours
 [[ "$ENDED" == 0 ]] || fail \

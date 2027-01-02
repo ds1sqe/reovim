@@ -500,6 +500,16 @@ pub mod fs {
         backend::write(path, at, bytes)
     }
 
+    /// Put `bytes` behind what the file has when they are written, whoever
+    /// else writes to it. Says how many: a disk that fills up takes a part,
+    /// which stays, as another program may have written behind it.
+    ///
+    /// # Errors
+    /// As [`list`]; `NotFound` where there is no file.
+    pub fn append(path: &str, bytes: &[u8]) -> Result<usize, Error> {
+        backend::append(path, bytes)
+    }
+
     /// Follow symlinks and sync a sibling before replacing a file.
     /// Shared files require a sibling for recovery. A plain file can
     /// still be written in place without one, risking partial bytes.

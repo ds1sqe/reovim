@@ -141,6 +141,21 @@ crate::declare! {
 
 crate::declare! {
     #[allow(unused_imports)]
+    /// Put bytes behind what a source has when they are written. What
+    /// another program adds beside it stays, before them or behind. Says
+    /// how many got in: fewer than all where the disk filled up.
+    ///
+    /// ```
+    /// use reovim_sdk::store::appending;
+    /// assert_eq!(appending::decl().method(0).unwrap().name, "append");
+    /// ```
+    api appending ver 1 {
+        0 append(bytes: [u8; u32::MAX]) -> u32: WRITE;
+    }
+}
+
+crate::declare! {
+    #[allow(unused_imports)]
     /// Replace a source only while it holds a captured [`version`].
     ///
     /// `start` and `begin` return the jobs of [`Api::start`] and

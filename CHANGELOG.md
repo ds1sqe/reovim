@@ -45,6 +45,11 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
   behind long file names. They filled the row; `:messages` has them whole.
 - Tab offers no file name with a blank at its edge. `:w! ` and `:e` drop that
   blank, so they wrote or opened another file.
+- The command language's `append` and `pour` into a file put their bytes behind
+  what it has at that moment. `pour` cut off what another program had added
+  since it began, and `append` could write over it. Neither reads the file any
+  more, so a line is added to a long one at once. Where the disk fills up, they
+  say how much got in; that part stays in the file.
 
 ## [0.16.0-alpha.2] - 2027-01-01
 

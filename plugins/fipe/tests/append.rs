@@ -1,6 +1,7 @@
 //! An append to a shared Buffer leaves the edits made beside it.
 
 use std::cell::{Cell, RefCell};
+use std::io::Write as _;
 use std::rc::Rc;
 
 use reovim_client::Client;
@@ -251,4 +252,112 @@ fn an_append_that_runs_out_of_room_says_how_much_got_in() {
     let said = format!("NoSpace: {added} of 300000 bytes were appended\n");
     assert_eq!(String::from_utf8(told).unwrap(), said);
     assert!(stream.more(ctx).is_err());
+}
+
+/// Another program adds a `Z` to the file `note` behind each request but a
+/// read: who reads to the end would never come to it.
+fn added_beside(rig: &Rig) -> Rc<Cell<usize>> {
+    let made = Rc::new(Cell::new(0));
+    let (path, count) = (rig.dir().join("note"), made.clone());
+    rig.observe(move |op| {
+        if matches!(op, Op::Read { .. }) {
+            return;
+        }
+        let mut file =
+            std::fs::File::options().append(true).open(&path).unwrap();
+        file.write_all(b"Z").unwrap();
+        count.set(count.get() + 1);
+    });
+    made
+}
+
+/// Every `Z`, and `rest` once and in order between them.
+fn file_holds(rig: &Rig, made: usize, rest: &str) {
+    let held = String::from_utf8(rig.disk("note")).unwrap();
+    assert!(made > 0, "nobody wrote beside it");
+    assert_eq!(held.matches('Z').count(), made, "{held}");
+    assert_eq!(held.replace('Z', ""), rest);
+}
+
+#[test]
+fn an_append_to_a_file_keeps_what_another_program_adds() {
+    for content in ["", "one\n"] {
+        let rig = Rig::new("append-file");
+        rig.file("note", content.as_bytes());
+        let host = rig.scripted();
+        let made = added_beside(&rig);
+        let run = "\"two\\n\" | append /module/fs/root/note";
+        let done = line(&host.own(), run);
+        assert_eq!(done.tier, 0, "{done:?}");
+        file_holds(&rig, made.get(), &format!("{content}two\n"));
+    }
+}
+
+#[test]
+fn a_pour_into_a_file_keeps_what_another_program_adds() {
+    let rig = Rig::new("pour-file");
+    rig.file("note", b"one");
+    rig.file("tail", b"first");
+    let host = rig.utilities();
+    let ctx = &host.own();
+    let run = "follow /module/fs/root/tail | pour /module/fs/root/note";
+    let result = line(ctx, run);
+    assert_eq!(result.tier, 0, "{result:?}");
+    let mut stream = Open::stream(ctx, result.stream).unwrap();
+    let tail = cell::resolve(ctx, ROOT, "/module/fs/root/tail").unwrap();
+    let made = added_beside(&rig);
+    for (now, then) in [("first", "onefirst"), ("firstnext", "onefirstnext")] {
+        ops::put(ctx, tail, now.into()).unwrap();
+        assert_eq!(stream.more(ctx).unwrap(), (Vec::new(), false));
+        file_holds(&rig, made.get(), then);
+    }
+    stream.close(ctx).unwrap();
+}
+
+/// A file that the system lets grow to 4 KiB stands for a full disk.
+#[test]
+fn an_append_that_fills_the_disk_says_how_much_got_in() {
+    const INSIDE: &str = "REOVIM_TEST_FULL_DISK";
+    if std::env::var_os(INSIDE).is_none() {
+        let limited = "trap '' XFSZ; ulimit -f 8; exec \"$0\" --exact \
+                       an_append_that_fills_the_disk_says_how_much_got_in";
+        // Through a pipe: the limit holds for a log file as well.
+        let run = std::process::Command::new("sh")
+            .args(["-c", limited])
+            .arg(std::env::current_exe().unwrap())
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(said.contains("1 passed"), "{run:?}");
+        return;
+    }
+    let rig = Rig::new("append-full");
+    rig.file("note", b"one\n");
+    let host = rig.scripted();
+    let run =
+        format!("\"{}\" | append /module/fs/root/note", "x".repeat(20_000));
+    let failed = line(&host.own(), &run);
+    let added = rig.disk("note").len() - b"one\n".len();
+    assert!(added > 0 && added < 20_000, "{added}");
+    let said = format!("no more: {added} of 20000 bytes were appended");
+    assert_eq!(failed.tier, 2, "{failed:?}");
+    assert!(failed.fault.contains(&said), "{failed:?}");
+
+    // A stream counts its earlier pieces as well.
+    rig.file("note", &[b'n'; 1000]);
+    rig.file("tail", &[b'a'; 1000]);
+    let run = "follow /module/fs/root/tail | pour /module/fs/root/note";
+    let host = rig.utilities();
+    let ctx = &host.own();
+    let result = line(ctx, run);
+    let mut stream = Open::stream(ctx, result.stream).unwrap();
+    assert_eq!(stream.more(ctx).unwrap(), (Vec::new(), false));
+    let tail = cell::resolve(ctx, ROOT, "/module/fs/root/tail").unwrap();
+    ops::put(ctx, tail, vec![b'a'; 4000]).unwrap();
+    let (told, _) = stream.more(ctx).unwrap();
+    let added = rig.disk("note").len() - 1000;
+    assert!(added > 1000 && added < 4000, "{added}");
+    let said = format!("no more: {added} of 4000 bytes were appended\n");
+    assert!(String::from_utf8(told).unwrap().ends_with(&said));
 }

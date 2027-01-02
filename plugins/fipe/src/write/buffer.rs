@@ -40,14 +40,16 @@ impl Buffer {
 
     /// Puts `added` behind the text and nothing else, so an undo takes back
     /// nothing else. The words say how much got in when somebody changed the
-    /// text at every try, or when an error came after a part of it.
+    /// text at every try, or when an error came after a part of it. They
+    /// count the bytes `before`, earlier pieces of the same stream, too.
     pub fn append(
         &self,
         ctx: &dyn Calls,
         added: &[u8],
+        before: usize,
     ) -> Result<Option<String>, Error> {
         let h = ctx.open(self.rd, Rights::READ.union(Rights::WRITE))?;
-        let done = insert(ctx, h, self.text, added);
+        let done = insert(ctx, h, self.text, added, before);
         let closed = ops::close(ctx, h);
         let done = done?;
         closed.map(|()| done)
@@ -59,17 +61,18 @@ fn insert(
     h: Handle,
     text: bool,
     added: &[u8],
+    before: usize,
 ) -> Result<Option<String>, Error> {
-    let all = added.len();
+    let all = before + added.len();
     if text
-        && all > PIECE
+        && added.len() > PIECE
         && let Ok(added) = core::str::from_utf8(added)
         && let Some(pieces) = pieces(added)
     {
         let done = at_end(ctx, h, |ctx, end| many(ctx, h, end, &pieces))?;
-        return Ok((!done).then(|| refusal(CROWDED, 0, all)));
+        return Ok((!done).then(|| refusal(CROWDED, before, all)));
     }
-    let mut done = 0;
+    let mut done = before;
     for piece in added.chunks(PIECE) {
         match at_end(ctx, h, |ctx, end| one(ctx, h, end, piece)) {
             Ok(true) => done += piece.len(),
@@ -84,7 +87,7 @@ fn insert(
 }
 
 /// The words for an append of which only `added` of `all` bytes got in.
-fn refusal(why: &str, added: usize, all: usize) -> String {
+pub fn refusal(why: &str, added: usize, all: usize) -> String {
     format!("{why}: {added} of {all} bytes were appended")
 }
 

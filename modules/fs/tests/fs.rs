@@ -10,6 +10,8 @@ use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
 use reovim_module_fs::fs;
 use reovim_sdk::{decode, encode};
 
+#[path = "fs/appending.rs"]
+mod appending;
 #[path = "fs/climb.rs"]
 mod climb;
 

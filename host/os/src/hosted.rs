@@ -192,6 +192,20 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
     Ok(bytes.len())
 }
 
+pub fn append(path: &str, bytes: &[u8]) -> Result<usize, Error> {
+    let mut file = OpenOptions::new().append(true).open(path)?;
+    let mut done = 0;
+    while done < bytes.len() {
+        match file.write(&bytes[done..]) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if done == 0 => return Err(error.into()),
+            Ok(0) | Err(_) => break,
+            Ok(more) => done += more,
+        }
+    }
+    Ok(done)
+}
+
 /// Whole and streamed saves share installation and recovery.
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
     let reservation = REPLACING.reserved(path)?;
