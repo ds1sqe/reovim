@@ -46,18 +46,9 @@ fn disk(host: &Host, name: &str) -> Vec<u8> {
         if !matches!(read, Err(Error::Busy)) || Instant::now() >= end {
             return read.unwrap();
         }
+        // Behind a late answer all asks are refused until a turn takes it.
+        host.poll_owned();
         std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Turns until the row says `word`.
-fn says(host: &Host, tui: &mut Tui, word: &str) {
-    let end = Instant::now() + DISK_WAIT;
-    let mut shown = String::new();
-    while !shown.contains(word) || shown.contains("not known") {
-        assert!(Instant::now() < end, "{word}: {shown}");
-        turn(host, tui);
-        shown = tui.frame(80, 24).unwrap().lines.join("");
     }
 }
 
@@ -193,9 +184,7 @@ fn behind(host: &Host, tui: &mut Tui, server: &AtomicU8) {
     server.store(SILENT, Ordering::SeqCst);
     typed(tui, "rB");
     server.store(PEERS, Ordering::SeqCst);
-    turns(host, tui);
-    let shown = tui.frame(80, 24).unwrap().status;
-    assert!(shown.contains("W12"), "{shown}");
+    says(host, tui, "W12");
 }
 
 /// No save of the window behind starts while another has no answer. The

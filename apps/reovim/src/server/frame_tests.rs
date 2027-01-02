@@ -580,6 +580,18 @@ fn written(host: &Host, tui: &mut Tui) {
     }
 }
 
+/// Turns until the row says `word`.
+fn says(host: &Host, tui: &mut Tui, word: &str) {
+    let end = Instant::now() + DISK_WAIT;
+    let mut shown = String::new();
+    while !shown.contains(word) || shown.contains("not known") {
+        assert!(Instant::now() < end, "{word}: {shown}");
+        turn(host, tui);
+        let frame = tui.frame(80, 24).unwrap();
+        shown = frame.lines.join("") + &frame.status;
+    }
+}
+
 /// Turns until the save under way has ended, however long the disk takes.
 fn save_ends(host: &Host, tui: &mut Tui) {
     let end = Instant::now() + 3 * DISK_WAIT;
@@ -753,7 +765,8 @@ fn unknown(host: &Host, tui: &mut Tui, server: &AtomicU8, save: &str) {
     let word = "not known whether \"file\" was written: \
                 the server does not answer yet";
     assert!(shown.contains(word), "{save} {shown}");
-    assert_eq!(server.load(Ordering::SeqCst), SILENT);
+    // On a loaded machine it may read the request only now.
+    falls_silent(host, tui, server);
     turns(host, tui);
 }
 

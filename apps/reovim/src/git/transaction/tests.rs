@@ -151,7 +151,7 @@ fn closing_prepared_work_aborts_and_closing_committed_work_keeps_it() {
     let mut transaction = fixture.index().begin(fixture.request()).unwrap();
     assert_eq!(settled(&mut *transaction), Status::Prepared);
     drop(transaction);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     while fixture.root.join(".git/index.lock").exists() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(1));

@@ -19,7 +19,7 @@ fn lines_that_a_silent_server_got_are_appended_once() {
                 turns(host, tui);
                 at.store(GETS, Ordering::SeqCst);
                 typed(tui, keys);
-                assert_eq!(at.load(Ordering::SeqCst), SILENT, "{keys}");
+                falls_silent(host, tui, at);
                 turns(host, tui);
                 at.store(SPEAKS, Ordering::SeqCst);
                 save_ends(host, tui);

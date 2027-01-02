@@ -32,6 +32,23 @@ fn shows(host: &Host, tui: &mut Tui, wanted: &str) {
     }
 }
 
+/// As [`shows`], behind a silence that cut nothing.
+fn uncut(host: &Host, tui: &mut Tui, cut: u8, wanted: &str) {
+    if cut + 1 == ASKS {
+        shows(host, tui, wanted);
+    }
+}
+
+/// Turns until the row tells of the edit of the other Client.
+fn told(host: &Host, tui: &mut Tui) {
+    let end = Instant::now() + DISK_WAIT;
+    let tells = |row: &str| row.contains("keeps mine") || row.contains("W12");
+    while !tells(&first(tui).1) {
+        assert!(Instant::now() < end, "{:?}", first(tui));
+        turn(host, tui);
+    }
+}
+
 /// The text of the other Client is shown once the server speaks, whichever
 /// ask the silence cuts.
 #[test]
@@ -41,7 +58,7 @@ fn a_followed_text_is_shown_after_a_silence() {
         for cut in 0..ASKS {
             at.store(PEER_CUTS + cut, Ordering::SeqCst);
             turns(host, tui);
-            assert!(cut + 1 < ASKS || first(tui).0 == "PEER abc");
+            uncut(host, tui, cut, "PEER abc");
             at.store(SPEAKS, Ordering::SeqCst);
             shows(host, tui, "PEER abc");
             typed(tui, "5x");
@@ -65,31 +82,35 @@ fn an_edit_that_is_kept_across_a_silence_tells_what_it_is_over() {
             typed(tui, "rB");
             at.store(PEER_CUTS + cut, Ordering::SeqCst);
             turns(host, tui);
-            assert!(cut + 1 < ASKS || first(tui).1.contains("keeps mine"));
+            uncut(host, tui, cut, "keeps mine");
             at.store(SPEAKS, Ordering::SeqCst);
-            turns(host, tui);
-            let (text, row) = first(tui);
-            assert_eq!(text, "Bbc", "{cut} {row}");
-            let told = row.contains("keeps mine") || row.contains("W12");
-            assert!(told, "{cut} {row}");
+            told(host, tui);
+            assert_eq!(first(tui).0, "Bbc", "{cut}");
             typed(tui, ":w<CR>");
             shows(host, tui, OVER);
             typed(tui, "u");
-            turns(host, tui);
-            assert_eq!(first(tui).0, "PEER abc", "{cut}");
+            shows(host, tui, "PEER abc");
         });
     }
 }
 
 /// Nobody can have read the row of a `save` yet, so the quit says it again.
-fn stays_once(tui: &mut Tui, save: &str) {
+fn stays_once(host: &Host, tui: &mut Tui, save: &str) {
     if save == LINES {
         return; // They leave the text unsaved.
     }
     typed(tui, "<Esc>:nosuch<CR>");
     assert_ne!(typed(tui, "<Esc>:q<CR>"), Step::Quit(0), "{save}");
     assert!(first(tui).1.contains(OVER), "{save} {:?}", first(tui));
-    assert_eq!(typed(tui, ":q<CR>"), Step::Quit(0), "{save}");
+    let end = Instant::now() + DISK_WAIT;
+    let mut step = typed(tui, ":q<CR>");
+    // A server unheard for a moment puts the quit off to a later turn.
+    while step != Step::Quit(0) {
+        assert!(Instant::now() < end, "{save} {:?}", first(tui));
+        host.poll_owned();
+        host.serve();
+        step = tui.tick().unwrap();
+    }
 }
 
 #[test]
@@ -103,15 +124,14 @@ fn a_kept_edit_saved_across_a_silence_stays_once_to_tell() {
                 typed(tui, "rB");
                 at.store(PEERS, Ordering::SeqCst);
                 turns(host, tui);
-                let shown = first(tui);
-                assert!(shown.1.contains("keeps mine"), "{shown:?}");
+                shows(host, tui, "keeps mine");
                 at.store(GETS, Ordering::SeqCst);
                 typed(tui, save);
                 let shown = first(tui).1;
                 assert!(shown.contains("not known"), "{save} {shown}");
                 at.store(SPEAKS, Ordering::SeqCst);
                 shows(host, tui, OVER);
-                stays_once(tui, save);
+                stays_once(host, tui, save);
             });
         assert_eq!(rig.disk("other"), b"Bbc\n", "{save}");
     }

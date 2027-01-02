@@ -48,8 +48,7 @@ fn an_edit_of_another_in_that_silence_is_told_and_taken() {
             turns(host, tui);
             typed(tui, "lr5");
             turns(host, tui);
-            let shown = tui.frame(80, 24).unwrap().status;
-            assert!(shown.contains("W12"), "{cut} asks: {shown}");
+            says(host, tui, "W12");
             typed(tui, ":e!<CR>");
             turns(host, tui);
             let shown = tui.frame(80, 24).unwrap();
