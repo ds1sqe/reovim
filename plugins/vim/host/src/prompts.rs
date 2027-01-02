@@ -8,6 +8,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use reovim_plugin_vim::ex_parts;
+
 impl Editor {
     pub(super) fn interrupted_inputs(
         &self,
@@ -162,11 +164,7 @@ impl Editor {
         self.slicing(&command.line, true);
         let result = self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
         self.slices.asked.set(false);
-        self.finish_effect(
-            ctx,
-            reovim_plugin_vim::ex_parts(&command.line).1,
-            result,
-        )?;
+        self.finish_effect(ctx, ex_parts(&command.line).1, result)?;
         self.drop_behind_lacking(ctx)
     }
 
@@ -226,7 +224,12 @@ impl Editor {
         line: &str,
     ) -> Result<prompt::Completion, Error> {
         let shell = self.shell.borrow().clone();
-        let Some((first, rest)) = line.split_once(' ') else {
+        // A range in front of a command is no part of its name.
+        let (range, own, ..) = ex_parts(line);
+        let ours = !range.is_empty() && self.vims_own(ctx, own)?.is_some();
+        let range = if ours { range } else { "" };
+        let command = line.split_once(range).map_or(line, |(_, rest)| rest);
+        let Some((first, rest)) = command.trim_start().split_once(' ') else {
             let found = sh::complete(ctx, &shell, line);
             let candidates = canonical_only(found.candidates);
             let vi = self.vim.borrow().shown("vi").as_deref() == Some("1\n");
@@ -252,9 +255,16 @@ impl Editor {
                 form: String::new(),
             });
         };
-        let normalized = format!("{name}{bang} {rest}");
-        let from = normalized.rfind(' ').map_or(0, |at| at + 1);
-        let word = &normalized[from..];
+        let normalized = format!("{range}{name}{bang} {rest}");
+        let rest = rest.trim_start();
+        let word = match name {
+            "write" | "update" => rest.strip_prefix(">>").unwrap_or(rest),
+            "xit" | "exit" | "wq" | "edit" | "explore" => rest,
+            _ => &rest[rest.rfind(' ').map_or(0, |at| at + 1)..],
+        };
+        // A file's name is all that is left, with the spaces in it.
+        let word = word.trim_start();
+        let from = normalized.len() - word.len();
         let mut candidates = match name {
             "set" => options(word),
             "write" | "update" | "xit" | "exit" | "wq" => {

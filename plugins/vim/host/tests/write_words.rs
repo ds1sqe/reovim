@@ -434,6 +434,54 @@ fn tab_offers_no_name_with_a_blank_at_its_edge() {
     assert_eq!(scene.rig.disk("abc"), ALL);
 }
 
+/// A name has the spaces that are typed in it, so no Tab begins another.
+#[test]
+fn tab_completes_one_name_with_its_spaces() {
+    for (keys, name) in [
+        ("ab<Tab><Tab><Tab>", "abc"),
+        ("two w<Tab><Tab>", "two words"),
+        (">> ab<Tab><Tab>", "abc"),
+        (">>two w<Tab>", "two words"),
+        (" >> ab<Tab><Tab>", "abc"),
+    ] {
+        let mut scene = Scene::new("tab-spaces");
+        for file in ["abc", "two words", "words"] {
+            scene.rig.file(file, b"");
+        }
+        let names = scene.names();
+        for range in ["1,2", ""] {
+            scene.rig.file(name, b"");
+            scene.go(&format!(":{range}w! {keys}<CR>"));
+            assert_eq!(scene.names(), names, "{range} {keys}");
+            assert_eq!(scene.rig.disk(name), ALL, "{range} {keys}");
+        }
+        scene.rig.file(name, b"here\n");
+        let keys = keys.trim_start_matches(['>', ' ']);
+        scene.go(&format!(":w<CR>:e {keys}<CR>"));
+        assert_eq!(scene.editor.text(), "here\n", "{keys}");
+    }
+}
+
+#[test]
+fn tab_completes_the_word_that_a_command_takes() {
+    let mut scene = Scene::new("tab-commands");
+    scene.rig.file("abc", b"");
+    std::fs::create_dir(scene.rig.dir().join("my dir")).unwrap();
+    for (keys, shown) in [
+        ("wq ab", "wq abc"),
+        ("x ab", "xit abc"),
+        ("%up ab", "%update abc"),
+        ("explore my d", "explore my dir/"),
+        ("set number relativen", "set number relativenumber"),
+    ] {
+        scene.go(&format!(":{keys}<Tab>"));
+        let frame = scene.tui.frame(80, 24).unwrap();
+        let row = frame.lines.last().unwrap().trim();
+        assert_eq!(row, format!(":{shown}"), "{keys}");
+        scene.go("<Esc>");
+    }
+}
+
 #[test]
 fn a_file_over_64_mib_is_left_alone() {
     let mut scene = Scene::new("large");

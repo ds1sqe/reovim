@@ -50,6 +50,9 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
   since it began, and `append` could write over it. Neither reads the file any
   more, so a line is added to a long one at once. Where the disk fills up, they
   say how much got in; that part stays in the file.
+- Tab behind `:w`, `:e` and the like completes one name, with the spaces in it.
+  A second Tab behind a complete name began another: `:w ab`, Tab, Tab, Enter
+  made a file named `abc other` and said `written`.
 
 ## [0.16.0-alpha.2] - 2027-01-01
 
