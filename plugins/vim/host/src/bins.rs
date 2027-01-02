@@ -188,13 +188,20 @@ impl Editor {
             Ok(lines) => lines,
             Err(text) => return Ok(text),
         };
-        if canonical(&named(ctx, rd)?) == "update" && !self.outdated(ctx)? {
+        let update = canonical(&named(ctx, rd)?) == "update";
+        let writes = if update { self.outdated(ctx) } else { Ok(true) };
+        if let Err(error) = writes {
+            let name = path.strip_prefix(">>").unwrap_or(&path).trim_start();
+            self.tell_silent_lines(ctx, name, Err(error))?;
+            return Ok(self.vim.borrow_mut().saying());
+        }
+        if writes == Ok(false) {
             return Ok(String::new());
         }
         if let Some(name) = path.strip_prefix(">>") {
             let name = name.trim_start();
-            self.append(ctx, lines, name, bang)?;
-            self.tell_silent_lines(ctx, name)?;
+            let tried = self.append(ctx, lines, name, bang);
+            self.tell_silent_lines(ctx, name, tried)?;
             return Ok(self.vim.borrow_mut().saying());
         }
         if let Some(lines) = lines {
@@ -256,13 +263,13 @@ fn wrote(
     // file that is there already is E13, and the bang is the whole of
     // the difference.
     if bang && path.is_empty() {
-        editor.lines_over(ctx, bang, text)?;
-        editor.tell_silent_lines(ctx, path)?;
+        let tried = editor.lines_over(ctx, bang, text);
+        editor.tell_silent_lines(ctx, path, tried)?;
     } else if path.is_empty() {
         editor.fails(E140);
     } else if let Some(path) = editor.written_here(ctx, path) {
-        editor.lines_to(ctx, &path, bang, text)?;
-        editor.tell_silent_lines(ctx, &path)?;
+        let tried = editor.lines_to(ctx, &path, bang, text);
+        editor.tell_silent_lines(ctx, &path, tried)?;
     }
     let said = editor.vim.borrow_mut().saying();
     Ok(said)

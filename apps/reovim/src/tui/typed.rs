@@ -14,10 +14,14 @@ use super::{Editor, Fail, Frame, Host, Serve, Step, input::stops, term, wake};
 /// Input read from the terminal that the editor has not taken yet.
 pub type Ahead = VecDeque<term::Event>;
 
+/// What was typed while a command waited for the server. It comes after all
+/// that was read before.
+pub type Behind = Rc<RefCell<Ahead>>;
+
 /// What every frame of one run is drawn with: the last two say what to
 /// measure.
 pub type Drawing<'a> =
-    (&'a Host, &'a Editor, bool, Option<crate::frame_trace::Trace>);
+    (&'a Host, &'a Editor, bool, Option<crate::frame_trace::Trace>, &'a Behind);
 
 pub fn pending_input(
     ahead: &mut Ahead,
@@ -106,20 +110,19 @@ pub fn command_waits(
     host: &Rc<Host>,
     editor: &Editor,
     attached: bool,
-) -> Rc<RefCell<Ahead>> {
-    let ahead = Rc::new(RefCell::new(Ahead::new()));
+    behind: &Behind,
+) {
     if !attached {
-        return ahead;
+        return;
     }
     host.bound_waits();
-    let (behind, held) = (ahead.clone(), Rc::downgrade(host));
+    let (behind, held) = (behind.clone(), Rc::downgrade(host));
     host.stop_waits(move || stop_typed(&mut behind.borrow_mut()));
     editor.on_command(move |runs| {
         if let Some(host) = held.upgrade() {
             host.commanded(runs);
         }
     });
-    ahead
 }
 
 /// How long a silent server leaves the last row to what a key showed.
@@ -214,11 +217,15 @@ fn fault_text(fault: &Fault) -> String {
 
 /// Drop once what was typed behind a save before its refusal is drawn.
 /// A key read after this may answer the refusal, so it runs.
-pub fn drop_refused(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
+pub fn drop_refused(
+    ahead: &mut Ahead,
+    behind: &Behind,
+    editor: &Editor,
+) -> Result<(), Fail> {
     if !editor.take_save_refused() {
         return Ok(());
     }
-    read_typed(ahead)?;
+    read_typed(ahead, behind)?;
     if ahead.iter().any(typed) {
         editor.keys_dropped();
     }
@@ -226,7 +233,8 @@ pub fn drop_refused(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
     Ok(())
 }
 
-fn read_typed(ahead: &mut Ahead) -> Result<(), Fail> {
+fn read_typed(ahead: &mut Ahead, behind: &Behind) -> Result<(), Fail> {
+    ahead.append(&mut behind.borrow_mut());
     while let Some(event) = term::poll(0)? {
         ahead.push_back(event);
     }
@@ -246,10 +254,11 @@ pub fn painted(ahead: &Ahead, editor: &Editor, frame: &Frame) {
 pub fn drop_unchanged(
     step: Step,
     ahead: &mut Ahead,
+    behind: &Behind,
     editor: &Editor,
 ) -> Result<Step, Fail> {
     if matches!(step, Step::Same) {
-        drop_refused(ahead, editor)?;
+        drop_refused(ahead, behind, editor)?;
     }
     Ok(step)
 }
@@ -261,9 +270,13 @@ const fn typed(event: &term::Event) -> bool {
 /// Read what was typed before a frame, where that counts: behind a refusal,
 /// which drawing can be the one to find, or where a quit in it is to stay
 /// for a row that this frame is the first to show.
-pub fn read_before(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
-    drop_refused(ahead, editor)?;
-    if editor.row_unpainted() { read_typed(ahead) } else { Ok(()) }
+pub fn read_before(
+    ahead: &mut Ahead,
+    behind: &Behind,
+    editor: &Editor,
+) -> Result<(), Fail> {
+    drop_refused(ahead, behind, editor)?;
+    if editor.row_unpainted() { read_typed(ahead, behind) } else { Ok(()) }
 }
 
 #[cfg(test)]

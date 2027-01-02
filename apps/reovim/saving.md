@@ -8,16 +8,16 @@ nothing is made; `./x1c:~/a.rs` is a file here
 ([references](references.md#between-hosts)).
 
 `:w >> NAME` puts the lines behind what the file has, `:2,3w >> NAME` some of
-them, and `:w >>` uses the file of the buffer. `:up` takes `>>` too. The
-buffer keeps its name and its changes. A file that is not there is refused;
-`:w! >> NAME` makes it. If the last line of the file has no end, the first
-new one goes on it, as in Vim. If another program changes the file meanwhile,
-it keeps its bytes and the row says to give the command again. A read-only
-file is refused with E505, and `:w! >> NAME` appends to it. A file over 64 MiB
-and lines of a view such as Hex are refused, also with `!`. Two limits come sooner, where the file
-would be over 16 MiB with the new lines: `:w >>` to the buffer's own file is
-refused, and so is a file with other hard links. `:w >> NAME` to any other
-file goes on up to 64 MiB.
+them, and `:w >>` uses the file of the buffer. `:up` takes `>>` too. The buffer
+keeps its name and its changes. A file that is not there is refused;
+`:w! >> NAME` makes it. If the last line of the file has no end, the first new
+one goes on it, as in Vim. If another program changes the file meanwhile, it
+keeps its bytes and the row says to give the command again. A read-only file is
+refused with E505, and `:w! >> NAME` appends to it. A file over 64 MiB and
+lines of a view such as Hex are refused, also with `!`. Two limits come sooner,
+where the file would be over 16 MiB with the new lines: `:w >>` to the buffer's
+own file is refused, and so is a file with other hard links. `:w >> NAME` to
+any other file goes on up to 64 MiB, if its directory takes a new file.
 
 Vim gives some words of a `:w` another meaning. They make no file here:
 `:w !cmd` runs no command, and `$VAR`, `%` and `#` are not expanded. The row
@@ -201,14 +201,15 @@ Every save you ask for finishes before the keys typed after it run. `ZQ`,
 save. `:q!` throws away only changes that nobody asked to save, and
 `:wqa` writes every file even if `:qa!` follows it at once.
 
-If a save is refused or fails, the keys typed behind it are dropped, a
-paste as a whole, and the editor stays open. The other files of a `:wa` or `:wqa` are still
-written. The row says `not written: "NAME"` until the next key, even if
+If a save is refused or fails, the keys typed behind it are dropped, a paste as
+a whole, and the editor stays open. The other files of a `:wa` or `:wqa` are
+still written. The row says `not written: "NAME"` until the next key, even if
 another file is written in the meantime. While a message says why, the names
 stand beside it only if there is room for both. A long name loses its start, so
-that the words stay. A buffer with no name is an exception: `:wa` passes
-over it with E141, and the keys behind it run. A refused write of some lines,
-such as `:2,3w NAME`, is no save of the buffer and drops nothing.
+that the words stay. A buffer with no name is an exception: `:wa` passes over
+it with E141, and the keys behind it run. A refused write of some lines, such
+as `:2,3w NAME`, is no save of the buffer and drops nothing, unless the server
+does not answer.
 
 An edit can be refused too, when the server has no room for its history.
 The text stays on the screen, unsaved, and keys typed behind it run. A save
@@ -277,16 +278,17 @@ are named too, as `not written: "NAME"`. A server that ends leaves the line
 `link gone, changes that were not saved are lost`, after those for the saves
 if any.
 
-A remote editor goes on with keys and edits while its server does not
-answer, for example when the server has been stopped. A command such as `:w`
-waits up to two seconds for the answer. Then it is refused and says so. After
-two seconds without a key the last row says `The server does not answer.
-Ctrl-C twice leaves.` If the server answers again, the row goes and each edit
-made meanwhile is sent, in order. Once the row has been there, two Ctrl-C in
-a row leave with code 1. The first one is a key like any other. SIGTERM,
-SIGHUP and SIGINT sent from outside leave at any time. The server keeps every
-finished change that it was sent, while it lives. Text not ended with Esc and
-what was typed during the silence are lost.
+A remote editor goes on with keys and edits while its server does not answer,
+for example when the server has been stopped. A command such as `:w` waits up
+to two seconds for the answer. Then it is refused and says so, and what was
+typed behind a save is dropped, a quit too, so the editor stays. After two
+seconds without a key the last row says `The server does not answer. Ctrl-C
+twice leaves.` If the server answers again, the row goes and each edit made
+meanwhile is sent, in order. Once the row has been there, two Ctrl-C in a row
+leave with code 1. The first one is a key like any other. SIGTERM, SIGHUP and
+SIGINT sent from outside leave at any time. The server keeps every finished
+change that it was sent, while it lives. Text not ended with Esc and what was
+typed during the silence are lost.
 
 If the server answers but is so slow that the keys wait five seconds for an
 undo, the row says `The server is slow. Ctrl-C twice leaves.` until they run.

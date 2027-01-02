@@ -57,6 +57,13 @@ impl Server {
         server
     }
 
+    /// Send the server a signal: `STOP` makes it silent, `CONT` ends that.
+    pub fn signal(&self, name: &str) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-s", name, &pid]).status();
+        assert!(sent.unwrap().success());
+    }
+
     /// A connected Client for calls that keep handles open.
     pub fn host(&self) -> Host {
         let carrier = Socket(link::open(&self.socket).unwrap());

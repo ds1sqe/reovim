@@ -263,21 +263,29 @@ impl Editor {
     }
 
     /// `:{range}w PATH` is no save and keeps no name. It is named here
-    /// where the server does not answer.
+    /// where the server does not answer, and what was typed behind it goes.
     pub(crate) fn tell_silent_lines(
         &self,
         ctx: &dyn Calls,
         path: &str,
+        tried: Result<(), Error>,
     ) -> Result<(), Error> {
         let name = match path {
             "" => self.file_name(ctx, self.stay()?.draft),
             path => quoted(Some(path)),
         };
-        let busy = self.vim.borrow().notice().2.ends_with(": Busy");
-        if (busy || self.other_waits(path)) && self.unanswered(ctx) {
+        // Some of its asks say so in the row, others with the error.
+        let gave_up = tried == Err(Error::Busy);
+        let busy = gave_up || self.vim.borrow().notice().2.ends_with(": Busy");
+        let silent = (busy || self.other_waits(path)) && self.unanswered(ctx);
+        if silent {
             self.fails(&unanswered(&name));
         }
-        Ok(())
+        // It may answer again by now, and the lines are still not written.
+        if busy || silent {
+            self.drop_typed(ctx)?;
+        }
+        if gave_up && silent { Ok(()) } else { tried }
     }
 
     /// Why an ask failed, in the words of the row.

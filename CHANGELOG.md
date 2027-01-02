@@ -21,6 +21,9 @@ For old changelog, see `changelog/CHANGELOG-{version}.md`
 
 - `:w! NAME` says so when another program has made that file meanwhile. It
   said `Gone`.
+- A save that an editor on a server gives up, because the server does not
+  answer for two seconds, drops what was typed behind it. `:w! copy` and `:wq`
+  typed in one go left with 0 and without the copy.
 - `:1,2w!` over an edit of another editor says so, as `:w!` does.
 - `:w` and `:bd` typed in one go on a server no longer say `abandon draft:
   Invalid`.

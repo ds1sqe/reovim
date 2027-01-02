@@ -17,6 +17,7 @@ pub fn refusal(code: &str, name: &str, error: Error) -> String {
     let why = match error {
         Error::Invalid => "outside the server's directory:",
         Error::Denied => "permission denied:",
+        Error::Busy => return format!("{code}: \"{name}\": Busy"),
         _ => "no directory before \"..\" in",
     };
     format!("{code}: {why} \"{name}\"")

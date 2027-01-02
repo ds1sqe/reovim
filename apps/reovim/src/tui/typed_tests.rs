@@ -15,7 +15,7 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use super::history_tests::{
     CHILD, EditorRig, SOCKET, Session, accept, editor_rig, launch, marker,
 };
-use super::typed::{allowed, drop_refused, drop_unchanged};
+use super::typed::{Behind, allowed, drop_refused, drop_unchanged};
 use super::{Ahead, Editor, Fail, Step, save_stop};
 
 const TEST: &str =
@@ -160,7 +160,7 @@ fn refused(control: &mut UnixStream) {
     std::thread::sleep(Duration::from_millis(300));
     let mut ahead = Ahead::from([first()]);
     let drop = |ahead: &mut Ahead| {
-        drop_refused(ahead, &app.editor)
+        drop_refused(ahead, &Behind::default(), &app.editor)
             .unwrap_or_else(|error| panic!("{error}"));
     };
     drop(&mut ahead);
@@ -193,7 +193,9 @@ fn refused(control: &mut UnixStream) {
     typed(&mut app.tui, ":w taken<CR>");
     let mut keys = Ahead::from([term::Event::Key(term::Key::Char('k'))]);
     for (step, left) in [(Step::Changed, 1), (Step::Same, 0)] {
-        assert!(drop_unchanged(step, &mut keys, &app.editor).is_ok());
+        let behind = Behind::default();
+        let step = drop_unchanged(step, &mut keys, &behind, &app.editor);
+        assert!(step.is_ok());
         assert_eq!(keys.len(), left);
     }
     typed(&mut app.tui, "<Esc>");

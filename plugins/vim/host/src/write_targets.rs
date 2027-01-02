@@ -137,7 +137,7 @@ impl Editor {
     }
 
     /// Whether `:update` writes: the draft is changed, or its file is
-    /// not there.
+    /// not there. `Busy` where a silent server leaves that open.
     pub(super) fn outdated(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let stay = self.stay()?;
         if self.unsaved_draft(ctx, stay.draft)? {
@@ -145,7 +145,10 @@ impl Editor {
         }
         let source = self.vim.borrow().source();
         let Some(source) = source else { return Ok(stay.name.is_some()) };
-        Ok(matches!(Target::read(ctx, source), Ok(None)))
+        match Target::read(ctx, source) {
+            Err(Error::Busy) if self.commanded.attached() => Err(Error::Busy),
+            read => Ok(matches!(read, Ok(None))),
+        }
     }
 
     pub(super) fn admitted(

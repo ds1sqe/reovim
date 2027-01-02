@@ -39,7 +39,7 @@ mod services;
 use services::Services;
 mod typed;
 use typed::{
-    Ahead, Drawing, Said, command_waits, drop_unchanged, painted,
+    Ahead, Behind, Drawing, Said, command_waits, drop_unchanged, painted,
     pending_input, read_before, save_stop, terminal_input,
 };
 
@@ -515,7 +515,7 @@ fn terminal_step(
     if let Some(lookup) = editor.take_diagnostic_lookup() {
         tui.service("lookup diagnostics", lookup);
     }
-    drop_unchanged(step, queued, editor)
+    Ok(step)
 }
 
 fn drive(
@@ -535,8 +535,8 @@ fn drive(
     let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     let mut said = Said::default();
-    let with = (&**host, editor, probes, trace);
-    let mut queued = Ahead::new();
+    let (mut queued, behind) = (Ahead::new(), Behind::default());
+    let with = (&**host, editor, probes, trace, &behind);
     let mut drawn = draw(tui, &mut shape, with, said.word(), &mut queued)?;
     match initialize(tui, host, editor)? {
         Step::Changed => {
@@ -545,7 +545,7 @@ fn drive(
         Step::Quit(code) => return Ok(code),
         Step::Same => {}
     }
-    let behind = command_waits(host, editor, attached);
+    command_waits(host, editor, attached, &behind);
     let mut idle = Instant::now();
     let mut served = None;
     let mut pick_slice = Duration::from_millis(4);
@@ -598,7 +598,7 @@ fn drive(
         if step.is_err() && host.wire().server_lost() {
             return Err(Fault::Carrier.into());
         }
-        let step = step?;
+        let step = drop_unchanged(step?, &mut queued, &behind, editor)?;
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
@@ -667,7 +667,7 @@ fn prepare_idle(editor: &Editor, ctx: &dyn Calls, idle: Duration) {
 fn draw(
     tui: &mut Tui,
     shape: &mut Option<u64>,
-    (host, editor, probes, trace): Drawing,
+    (host, editor, probes, trace, behind): Drawing,
     fault: Option<&str>,
     queued: &mut Ahead,
 ) -> Result<(u16, u16), Fail> {
@@ -680,7 +680,7 @@ fn draw(
     });
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
-    read_before(queued, editor)?;
+    read_before(queued, behind, editor)?;
     let traced =
         traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
